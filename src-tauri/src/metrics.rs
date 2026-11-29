@@ -360,11 +360,17 @@ struct DesktopHardwareState {
     #[cfg(unix)]
     components: Option<Components>,
     disks: Option<Disks>,
+    last_net_refresh: Option<Instant>,
     last_slow_refresh: Option<Instant>,
     last_disk_read: u64,
     last_disk_write: u64,
     last_net_rx: u64,
     last_net_tx: u64,
+    cached_net_rx_per_sec: f64,
+    cached_net_tx_per_sec: f64,
+    cached_net_total_rx: u64,
+    cached_net_total_tx: u64,
+    cached_interfaces: Vec<NetIfaceMetric>,
     cached_threads: usize,
     cached_handles: u32,
     cached_disks: Vec<DiskVolumeMetric>,
@@ -383,11 +389,17 @@ impl Default for DesktopHardwareState {
             #[cfg(unix)]
             components: None,
             disks: None,
+            last_net_refresh: None,
             last_slow_refresh: None,
             last_disk_read: 0,
             last_disk_write: 0,
             last_net_rx: 0,
             last_net_tx: 0,
+            cached_net_rx_per_sec: 0.0,
+            cached_net_tx_per_sec: 0.0,
+            cached_net_total_rx: 0,
+            cached_net_total_tx: 0,
+            cached_interfaces: Vec::new(),
             cached_threads: 0,
             cached_handles: 0,
             cached_disks: Vec::new(),
@@ -1000,47 +1012,63 @@ fn sample_hardware(g: &mut SamplerState, now: Instant, dt: f64) -> CmdResult<Har
         )
     };
 
-    let networks = hw.networks.get_or_insert_with(Networks::new_with_refreshed_list);
-    networks.refresh(false);
-    let mut net_total_rx = 0u64;
-    let mut net_total_tx = 0u64;
-    let mut interfaces = Vec::new();
-    for (name, data) in networks.iter() {
-        let rx_t = data.total_received();
-        let tx_t = data.total_transmitted();
-        net_total_rx = net_total_rx.saturating_add(rx_t);
-        net_total_tx = net_total_tx.saturating_add(tx_t);
-        let (rx_rate, tx_rate) = if dt > 0.002 {
-            (data.received() as f64 / dt, data.transmitted() as f64 / dt)
-        } else {
-            (0.0, 0.0)
-        };
-        if rx_t > 0 || tx_t > 0 || rx_rate > 0.0 || tx_rate > 0.0 {
-            interfaces.push(NetIfaceMetric {
-                name: name.clone(),
-                rx_per_sec: rx_rate,
-                tx_per_sec: tx_rate,
-                total_rx: rx_t,
-                total_tx: tx_t,
-                packets_rx: data.total_packets_received(),
-                packets_tx: data.total_packets_transmitted(),
-                errors_rx: data.total_errors_on_received(),
-                errors_tx: data.total_errors_on_transmitted(),
-            });
+    let net_due = hw.last_net_refresh.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(90));
+    if net_due {
+        let net_dt = hw.last_net_refresh.map(|t| now.saturating_duration_since(t).as_secs_f64()).unwrap_or(0.0);
+        let networks = hw.networks.get_or_insert_with(Networks::new_with_refreshed_list);
+        networks.refresh(false);
+        let mut net_total_rx = 0u64;
+        let mut net_total_tx = 0u64;
+        let mut interfaces = Vec::new();
+        for (name, data) in networks.iter() {
+            let rx_t = data.total_received();
+            let tx_t = data.total_transmitted();
+            net_total_rx = net_total_rx.saturating_add(rx_t);
+            net_total_tx = net_total_tx.saturating_add(tx_t);
+            let (rx_rate, tx_rate) = if net_dt > 0.01 {
+                (data.received() as f64 / net_dt, data.transmitted() as f64 / net_dt)
+            } else {
+                (0.0, 0.0)
+            };
+            if rx_t > 0 || tx_t > 0 || rx_rate > 0.0 || tx_rate > 0.0 {
+                interfaces.push(NetIfaceMetric {
+                    name: name.clone(),
+                    rx_per_sec: rx_rate,
+                    tx_per_sec: tx_rate,
+                    total_rx: rx_t,
+                    total_tx: tx_t,
+                    packets_rx: data.total_packets_received(),
+                    packets_tx: data.total_packets_transmitted(),
+                    errors_rx: data.total_errors_on_received(),
+                    errors_tx: data.total_errors_on_transmitted(),
+                });
+            }
         }
-    }
-    interfaces.sort_by(|a, b| (b.rx_per_sec + b.tx_per_sec).total_cmp(&(a.rx_per_sec + a.tx_per_sec)).then_with(|| a.name.cmp(&b.name)));
+        interfaces.sort_by(|a, b| (b.rx_per_sec + b.tx_per_sec).total_cmp(&(a.rx_per_sec + a.tx_per_sec)).then_with(|| a.name.cmp(&b.name)));
 
-    let net_rx_per_sec = if dt > 0.002 && had_prev {
-        net_total_rx.saturating_sub(hw.last_net_rx) as f64 / dt
-    } else {
-        0.0
-    };
-    let net_tx_per_sec = if dt > 0.002 && had_prev {
-        net_total_tx.saturating_sub(hw.last_net_tx) as f64 / dt
-    } else {
-        0.0
-    };
+        hw.cached_net_rx_per_sec = if net_dt > 0.01 && hw.last_net_refresh.is_some() {
+            net_total_rx.saturating_sub(hw.last_net_rx) as f64 / net_dt
+        } else {
+            0.0
+        };
+        hw.cached_net_tx_per_sec = if net_dt > 0.01 && hw.last_net_refresh.is_some() {
+            net_total_tx.saturating_sub(hw.last_net_tx) as f64 / net_dt
+        } else {
+            0.0
+        };
+        hw.last_net_rx = net_total_rx;
+        hw.last_net_tx = net_total_tx;
+        hw.cached_net_total_rx = net_total_rx;
+        hw.cached_net_total_tx = net_total_tx;
+        hw.cached_interfaces = interfaces;
+        hw.last_net_refresh = Some(now);
+    }
+
+    let net_rx_per_sec = hw.cached_net_rx_per_sec;
+    let net_tx_per_sec = hw.cached_net_tx_per_sec;
+    let net_total_rx = hw.cached_net_total_rx;
+    let net_total_tx = hw.cached_net_total_tx;
+    let interfaces = hw.cached_interfaces.clone();
 
     let app_disk_read_per_sec = if dt > 0.002 && had_prev {
         disk_read_total.saturating_sub(hw.last_disk_read) as f64 / dt
@@ -1093,8 +1121,6 @@ fn sample_hardware(g: &mut SamplerState, now: Instant, dt: f64) -> CmdResult<Har
 
     hw.last_disk_read = disk_read_total;
     hw.last_disk_write = disk_write_total;
-    hw.last_net_rx = net_total_rx;
-    hw.last_net_tx = net_total_tx;
 
     let (os_name, kernel_version) = cached_static_sys_info();
     Ok(HardwareSample {

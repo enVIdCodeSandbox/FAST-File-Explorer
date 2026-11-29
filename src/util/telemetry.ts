@@ -111,7 +111,7 @@ export function startFrameMonitor(onRead: (stats: FrameStats) => void): () => vo
       frameDeltas.push(dt);
       if (frameDeltas.length > 90) frameDeltas.shift();
     }
-    if (now - lastEmit >= 120) {
+    if (now - lastEmit >= 16) {
       lastEmit = now;
       const domNodes = typeof document !== "undefined" ? document.getElementsByTagName("*").length : 0;
       const mem = (performance as Performance & {

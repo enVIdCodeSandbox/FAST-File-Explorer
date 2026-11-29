@@ -149,12 +149,19 @@ export function MetricsPanel({
     let inFlight = false;
     let timer: number | null = null;
     let writeQueue = Promise.resolve();
-    let lastChartPush = 0;
+    let nextDue = performance.now();
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const nowMs = performance.now();
+      while (nextDue <= nowMs) nextDue += configuredRefreshMs;
+      timer = window.setTimeout(() => void tick(), Math.max(0, nextDue - nowMs));
+    };
 
     const tick = async () => {
       if (cancelled) return;
       if (inFlight) {
-        timer = window.setTimeout(tick, configuredRefreshMs);
+        scheduleNext();
         return;
       }
       inFlight = true;
@@ -163,16 +170,12 @@ export function MetricsPanel({
         if (cancelled) return;
         setSnap(next);
         setRenderStats(renderRef.current);
-        const nowMs = performance.now();
-        if (nowMs - lastChartPush >= Math.max(100, configuredRefreshMs)) {
-          lastChartPush = nowMs;
-          setCpuHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.cpuPercent]);
-          setFpsHist((h) => [...h.slice(-(HISTORY_LEN - 1)), renderRef.current.fps]);
-          setMemHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.appMemoryBytes]);
-          setNetRxHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.netRxPerSec]);
-          setNetTxHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.netTxPerSec]);
-          setDiskHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.appDiskReadPerSec + next.appDiskWritePerSec]);
-        }
+        setCpuHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.cpuPercent]);
+        setFpsHist((h) => [...h.slice(-(HISTORY_LEN - 1)), renderRef.current.fps]);
+        setMemHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.appMemoryBytes]);
+        setNetRxHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.netRxPerSec]);
+        setNetTxHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.netTxPerSec]);
+        setDiskHist((h) => [...h.slice(-(HISTORY_LEN - 1)), next.appDiskReadPerSec + next.appDiskWritePerSec]);
 
         if (loggingRef.current && logDirRef.current.trim()) {
           const line = serializeJsonlLine({
@@ -201,9 +204,7 @@ export function MetricsPanel({
         /* ignore transient sampling errors */
       } finally {
         inFlight = false;
-        if (!cancelled) {
-          timer = window.setTimeout(tick, configuredRefreshMs);
-        }
+        scheduleNext();
       }
     };
 
