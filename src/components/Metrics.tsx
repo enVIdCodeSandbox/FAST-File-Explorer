@@ -144,7 +144,6 @@ export function MetricsPanel({
     const stopFrames = startFrameMonitor((stats) => {
       if (cancelled) return;
       renderRef.current = stats;
-      setRenderStats(stats);
     });
 
     let inFlight = false;
@@ -163,6 +162,7 @@ export function MetricsPanel({
         const next = await api.metricsSnapshot();
         if (cancelled) return;
         setSnap(next);
+        setRenderStats(renderRef.current);
         const nowMs = performance.now();
         if (nowMs - lastChartPush >= Math.max(100, configuredRefreshMs)) {
           lastChartPush = nowMs;
@@ -1151,7 +1151,7 @@ export function MetricsModal() {
   const close = () => useStore.getState().closeMetrics();
   if (!open) return null;
   return (
-    <div className="settings-backdrop" onMouseDown={close}>
+    <div className="modal-backdrop" onMouseDown={close}>
       <div
         className="settings metrics-modal"
         role="dialog"

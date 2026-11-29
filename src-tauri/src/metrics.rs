@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
-use sysinfo::Components;
+use sysinfo::{Components, ProcessRefreshKind, ProcessesToUpdate, System};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Disks, Networks};
 use tauri::State;
 
 static RTT_PROBING: AtomicBool = AtomicBool::new(false);
@@ -25,7 +25,13 @@ static RTT_PROBING: AtomicBool = AtomicBool::new(false);
 fn cached_static_sys_info() -> (&'static str, &'static str) {
     static INFO: OnceLock<(String, String)> = OnceLock::new();
     let (os, kern) = INFO.get_or_init(|| {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(windows)]
+        {
+            let name = fast_core::platform::os_name().to_string();
+            let build = win_hw::kernel_build().unwrap_or_default();
+            (name, build)
+        }
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
         {
             (
                 System::long_os_version().unwrap_or_else(|| platform::os_name().to_string()),
@@ -40,8 +46,315 @@ fn cached_static_sys_info() -> (&'static str, &'static str) {
     (os.as_str(), kern.as_str())
 }
 
+#[cfg(windows)]
+mod win_hw {
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    impl FileTime {
+        fn as_u64(self) -> u64 {
+            ((self.high as u64) << 32) | (self.low as u64)
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct PerformanceInfo {
+        cb: u32,
+        commit_total: usize,
+        commit_limit: usize,
+        commit_peak: usize,
+        physical_total: usize,
+        physical_available: usize,
+        system_cache: usize,
+        kernel_total: usize,
+        kernel_paged: usize,
+        kernel_nonpaged: usize,
+        page_size: usize,
+        handle_count: u32,
+        process_count: u32,
+        thread_count: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_op: u64,
+        write_op: u64,
+        other_op: u64,
+        read_bytes: u64,
+        write_bytes: u64,
+        other_bytes: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SysProcPerfInfo {
+        idle_time: i64,
+        kernel_time: i64,
+        user_time: i64,
+        dpc_time: i64,
+        interrupt_time: i64,
+        interrupt_count: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetTickCount64() -> u64;
+        fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
+        fn K32GetPerformanceInfo(info: *mut PerformanceInfo, cb: u32) -> i32;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCountersEx, cb: u32) -> i32;
+        fn GetProcessIoCounters(process: *mut c_void, counters: *mut IoCounters) -> i32;
+        fn GetProcessTimes(process: *mut c_void, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
+        fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQuerySystemInformation(class: u32, info: *mut c_void, len: u32, ret_len: *mut u32) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            sub: *const u16,
+            val: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    pub fn kernel_build() -> Option<String> {
+        const HKEY_LOCAL_MACHINE: isize = -2147483646; // 0x80000002
+        const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+        let sub: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\0".encode_utf16().collect();
+        let val: Vec<u16> = "CurrentBuildNumber\0".encode_utf16().collect();
+        let mut buf = [0u16; 64];
+        let mut bytes = (buf.len() * 2) as u32;
+        // SAFETY: buffers are NUL-terminated and caller owns output slice.
+        let status = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, sub.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut bytes) };
+        if status != 0 || bytes < 2 {
+            return None;
+        }
+        let n = (bytes as usize / 2).min(buf.len());
+        let end = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+
+    pub fn cached_cpu_mhz() -> u64 {
+        static MHZ: OnceLock<u64> = OnceLock::new();
+        *MHZ.get_or_init(|| {
+            const HKEY_LOCAL_MACHINE: isize = -2147483646;
+            const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+            let sub: Vec<u16> = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0\0".encode_utf16().collect();
+            let val: Vec<u16> = "~MHz\0".encode_utf16().collect();
+            let mut mhz = 0u32;
+            let mut bytes = 4u32;
+            // SAFETY: scalar u32 output buffer matches `RRF_RT_REG_DWORD`.
+            let status = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, sub.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut mhz as *mut u32).cast(), &mut bytes) };
+            if status == 0 { mhz as u64 } else { 0 }
+        })
+    }
+
+    #[derive(Default)]
+    pub struct WinCpuState {
+        prev_sys: Option<(u64, u64, u64)>,
+        prev_proc: Option<(u64, Instant)>,
+        prev_cores: Vec<(i64, i64, i64)>,
+    }
+
+    pub struct WinSample {
+        pub uptime_secs: u64,
+        pub cpu_percent: f32,
+        pub per_core_cpu: Vec<f32>,
+        pub cpu_freq_mhz: u64,
+        pub logical_cores: usize,
+        pub mem_total: u64,
+        pub mem_used: u64,
+        pub mem_avail: u64,
+        pub swap_total: u64,
+        pub swap_used: u64,
+        pub app_pid: u32,
+        pub app_cpu_percent: f32,
+        pub app_memory_bytes: u64,
+        pub app_virtual_bytes: u64,
+        pub app_disk_read_total: u64,
+        pub app_disk_write_total: u64,
+    }
+
+    pub fn sample(state: &mut WinCpuState, now: Instant) -> WinSample {
+        let logical_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        // SAFETY: Win32 structs zero-initialized and populated by kernel32/ntdll calls.
+        unsafe {
+            let proc_h = GetCurrentProcess();
+            let uptime_secs = GetTickCount64() / 1000;
+
+            let mut mem = MemoryStatusEx { length: size_of::<MemoryStatusEx>() as u32, ..Default::default() };
+            let _ = GlobalMemoryStatusEx(&mut mem);
+            let mem_total = mem.total_phys;
+            let mem_avail = mem.avail_phys;
+            let mem_used = mem_total.saturating_sub(mem_avail);
+
+            let mut perf = PerformanceInfo { cb: size_of::<PerformanceInfo>() as u32, ..Default::default() };
+            let (swap_total, swap_used) = if K32GetPerformanceInfo(&mut perf, perf.cb) != 0 {
+                let page = perf.page_size as u64;
+                let tot = page.saturating_mul((perf.commit_limit as u64).saturating_sub(perf.physical_total as u64));
+                let used = page.saturating_mul((perf.commit_total as u64).saturating_sub(perf.physical_total as u64));
+                (tot, used)
+            } else {
+                (0, 0)
+            };
+
+            let mut pmc = ProcessMemoryCountersEx { cb: size_of::<ProcessMemoryCountersEx>() as u32, ..Default::default() };
+            let (app_memory_bytes, app_virtual_bytes) = if K32GetProcessMemoryInfo(proc_h, &mut pmc, pmc.cb) != 0 {
+                (pmc.working_set_size as u64, pmc.private_usage as u64)
+            } else {
+                (0, 0)
+            };
+
+            let mut io = IoCounters::default();
+            let (app_disk_read_total, app_disk_write_total) = if GetProcessIoCounters(proc_h, &mut io) != 0 {
+                (io.read_bytes, io.write_bytes)
+            } else {
+                (0, 0)
+            };
+
+            let (mut idle_ft, mut kern_ft, mut user_ft) = (FileTime::default(), FileTime::default(), FileTime::default());
+            let mut cpu_percent = 0.0f32;
+            if GetSystemTimes(&mut idle_ft, &mut kern_ft, &mut user_ft) != 0 {
+                let cur = (idle_ft.as_u64(), kern_ft.as_u64(), user_ft.as_u64());
+                if let Some(prev) = state.prev_sys {
+                    let di = cur.0.saturating_sub(prev.0);
+                    let dk = cur.1.saturating_sub(prev.1);
+                    let du = cur.2.saturating_sub(prev.2);
+                    let total = dk.saturating_add(du);
+                    if total > 0 {
+                        let busy = total.saturating_sub(di);
+                        cpu_percent = ((busy as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32;
+                    }
+                }
+                state.prev_sys = Some(cur);
+            }
+
+            let (mut c_ft, mut e_ft, mut pk_ft, mut pu_ft) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+            let mut app_cpu_percent = 0.0f32;
+            if GetProcessTimes(proc_h, &mut c_ft, &mut e_ft, &mut pk_ft, &mut pu_ft) != 0 {
+                let cpu_100ns = pk_ft.as_u64().saturating_add(pu_ft.as_u64());
+                if let Some((prev_cpu, prev_at)) = state.prev_proc {
+                    let wall_100ns = now.saturating_duration_since(prev_at).as_secs_f64() * 10_000_000.0;
+                    if wall_100ns > 1.0 {
+                        let delta = cpu_100ns.saturating_sub(prev_cpu) as f64;
+                        app_cpu_percent = ((delta / (wall_100ns * logical_cores as f64)) * 100.0).clamp(0.0, 100.0) as f32;
+                    }
+                }
+                state.prev_proc = Some((cpu_100ns, now));
+            }
+
+            // Per-core CPU usage via SystemProcessorPerformanceInformation (class 8, ~48B per logical core, zero PDH DLLs).
+            let mut core_buf = vec![zeroed::<SysProcPerfInfo>(); logical_cores];
+            let mut ret_bytes = 0u32;
+            let mut per_core_cpu = Vec::with_capacity(logical_cores);
+            const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION: u32 = 8;
+            let status = NtQuerySystemInformation(
+                SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION,
+                core_buf.as_mut_ptr().cast(),
+                (core_buf.len() * size_of::<SysProcPerfInfo>()) as u32,
+                &mut ret_bytes,
+            );
+            if status >= 0 {
+                let count = (ret_bytes as usize / size_of::<SysProcPerfInfo>()).min(core_buf.len());
+                if state.prev_cores.len() != count {
+                    state.prev_cores.resize(count, (0, 0, 0));
+                    for _ in 0..count {
+                        per_core_cpu.push(0.0);
+                    }
+                    for (i, item) in core_buf[..count].iter().enumerate() {
+                        state.prev_cores[i] = (item.idle_time, item.kernel_time, item.user_time);
+                    }
+                } else {
+                    for (i, item) in core_buf[..count].iter().enumerate() {
+                        let prev = state.prev_cores[i];
+                        let di = (item.idle_time - prev.0).max(0) as f64;
+                        let dk = (item.kernel_time - prev.1).max(0) as f64;
+                        let du = (item.user_time - prev.2).max(0) as f64;
+                        let total = dk + du;
+                        let pct = if total > 0.0 { (((total - di).max(0.0)) / total * 100.0).clamp(0.0, 100.0) as f32 } else { 0.0 };
+                        per_core_cpu.push(pct);
+                        state.prev_cores[i] = (item.idle_time, item.kernel_time, item.user_time);
+                    }
+                }
+            }
+
+            WinSample {
+                uptime_secs,
+                cpu_percent,
+                per_core_cpu,
+                cpu_freq_mhz: cached_cpu_mhz(),
+                logical_cores,
+                mem_total,
+                mem_used,
+                mem_avail,
+                swap_total,
+                swap_used,
+                app_pid: std::process::id(),
+                app_cpu_percent,
+                app_memory_bytes,
+                app_virtual_bytes,
+                app_disk_read_total,
+                app_disk_write_total,
+            }
+        }
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct DesktopHardwareState {
+    #[cfg(windows)]
+    win: Option<win_hw::WinCpuState>,
+    #[cfg(unix)]
     sys: Option<System>,
     networks: Option<Networks>,
     #[cfg(unix)]
@@ -62,6 +375,9 @@ struct DesktopHardwareState {
 impl Default for DesktopHardwareState {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            win: None,
+            #[cfg(unix)]
             sys: None,
             networks: None,
             #[cfg(unix)]
@@ -577,38 +893,112 @@ struct HardwareSample {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn sample_hardware(g: &mut SamplerState, now: Instant, dt: f64) -> CmdResult<HardwareSample> {
-    let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
     let had_prev = g.last_sample.is_some();
     let hw = &mut g.hw;
     let do_slow = hw.last_slow_refresh.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2));
 
-    // Use `System::new()` (empty, < 1 MB) rather than `System::new_all()`, which
-    // enumerates every OS process and pins hundreds of MB of heap/PEB state.
-    let sys = hw.sys.get_or_insert_with(System::new);
-    sys.refresh_memory();
-    sys.refresh_cpu_usage();
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().with_cpu().with_memory().with_disk_usage(),
-    );
+    #[cfg(windows)]
+    let (
+        uptime_secs,
+        load_avg,
+        cpu_percent,
+        per_core_cpu,
+        cpu_freq_mhz,
+        physical_cores,
+        logical_cores,
+        mem_total,
+        mem_used,
+        mem_avail,
+        swap_total,
+        swap_used,
+        app_pid,
+        app_cpu_percent,
+        app_memory_bytes,
+        app_virtual_bytes,
+        disk_read_total,
+        disk_write_total,
+    ) = {
+        let win_state = hw.win.get_or_insert_with(Default::default);
+        let ws = win_hw::sample(win_state, now);
+        (
+            ws.uptime_secs,
+            [0.0, 0.0, 0.0],
+            ws.cpu_percent,
+            ws.per_core_cpu,
+            ws.cpu_freq_mhz,
+            ws.logical_cores,
+            ws.logical_cores,
+            ws.mem_total,
+            ws.mem_used,
+            ws.mem_avail,
+            ws.swap_total,
+            ws.swap_used,
+            ws.app_pid,
+            ws.app_cpu_percent,
+            ws.app_memory_bytes,
+            ws.app_virtual_bytes,
+            ws.app_disk_read_total,
+            ws.app_disk_write_total,
+        )
+    };
 
-    let p = sys.process(pid).ok_or("Could not inspect current process.")?;
-    let proc_disk = p.disk_usage();
-    let app_cpu_percent = p.cpu_usage();
-    let app_memory_bytes = p.memory();
-    let app_virtual_bytes = p.virtual_memory();
-
-    let cpu_percent = sys.global_cpu_usage();
-    let per_core_cpu: Vec<f32> = sys.cpus().iter().map(|c| c.cpu_usage()).collect();
-    let cpu_freq_mhz = sys.cpus().first().map(|c| c.frequency()).unwrap_or(0);
-    let physical_cores = sys.physical_core_count().unwrap_or(per_core_cpu.len().max(1));
-    let logical_cores = per_core_cpu.len().max(1);
-    let mem_total = sys.total_memory();
-    let mem_avail = sys.available_memory();
-    let mem_used = mem_total.saturating_sub(mem_avail);
-    let swap_total = sys.total_swap();
-    let swap_used = sys.used_swap();
+    #[cfg(unix)]
+    let (
+        uptime_secs,
+        load_avg,
+        cpu_percent,
+        per_core_cpu,
+        cpu_freq_mhz,
+        physical_cores,
+        logical_cores,
+        mem_total,
+        mem_used,
+        mem_avail,
+        swap_total,
+        swap_used,
+        app_pid,
+        app_cpu_percent,
+        app_memory_bytes,
+        app_virtual_bytes,
+        disk_read_total,
+        disk_write_total,
+    ) = {
+        let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
+        let sys = hw.sys.get_or_insert_with(System::new);
+        sys.refresh_memory();
+        sys.refresh_cpu_usage();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_cpu().with_memory().with_disk_usage(),
+        );
+        let p = sys.process(pid).ok_or("Could not inspect current process.")?;
+        let proc_disk = p.disk_usage();
+        let per_core: Vec<f32> = sys.cpus().iter().map(|c| c.cpu_usage()).collect();
+        let mem_t = sys.total_memory();
+        let mem_a = sys.available_memory();
+        let load = System::load_average();
+        (
+            System::uptime(),
+            [load.one, load.five, load.fifteen],
+            sys.global_cpu_usage(),
+            per_core.clone(),
+            sys.cpus().first().map(|c| c.frequency()).unwrap_or(0),
+            sys.physical_core_count().unwrap_or(per_core.len().max(1)),
+            per_core.len().max(1),
+            mem_t,
+            mem_t.saturating_sub(mem_a),
+            mem_a,
+            sys.total_swap(),
+            sys.used_swap(),
+            pid.as_u32(),
+            p.cpu_usage(),
+            p.memory(),
+            p.virtual_memory(),
+            proc_disk.total_read_bytes,
+            proc_disk.total_written_bytes,
+        )
+    };
 
     let networks = hw.networks.get_or_insert_with(Networks::new_with_refreshed_list);
     networks.refresh(false);
@@ -653,12 +1043,12 @@ fn sample_hardware(g: &mut SamplerState, now: Instant, dt: f64) -> CmdResult<Har
     };
 
     let app_disk_read_per_sec = if dt > 0.002 && had_prev {
-        proc_disk.total_read_bytes.saturating_sub(hw.last_disk_read) as f64 / dt
+        disk_read_total.saturating_sub(hw.last_disk_read) as f64 / dt
     } else {
         0.0
     };
     let app_disk_write_per_sec = if dt > 0.002 && had_prev {
-        proc_disk.total_written_bytes.saturating_sub(hw.last_disk_write) as f64 / dt
+        disk_write_total.saturating_sub(hw.last_disk_write) as f64 / dt
     } else {
         0.0
     };
@@ -701,18 +1091,17 @@ fn sample_hardware(g: &mut SamplerState, now: Instant, dt: f64) -> CmdResult<Har
         hw.last_slow_refresh = Some(now);
     }
 
-    hw.last_disk_read = proc_disk.total_read_bytes;
-    hw.last_disk_write = proc_disk.total_written_bytes;
+    hw.last_disk_read = disk_read_total;
+    hw.last_disk_write = disk_write_total;
     hw.last_net_rx = net_total_rx;
     hw.last_net_tx = net_total_tx;
 
     let (os_name, kernel_version) = cached_static_sys_info();
-    let load = System::load_average();
     Ok(HardwareSample {
         os_name: os_name.to_string(),
         kernel_version: kernel_version.to_string(),
-        uptime_secs: System::uptime(),
-        load_avg: [load.one, load.five, load.fifteen],
+        uptime_secs,
+        load_avg,
         cpu_percent,
         per_core_cpu,
         cpu_freq_mhz,
@@ -723,7 +1112,7 @@ fn sample_hardware(g: &mut SamplerState, now: Instant, dt: f64) -> CmdResult<Har
         mem_avail,
         swap_total,
         swap_used,
-        app_pid: pid.as_u32(),
+        app_pid,
         app_cpu_percent,
         app_memory_bytes,
         app_virtual_bytes,
@@ -731,8 +1120,8 @@ fn sample_hardware(g: &mut SamplerState, now: Instant, dt: f64) -> CmdResult<Har
         app_handles: hw.cached_handles,
         app_disk_read_per_sec,
         app_disk_write_per_sec,
-        app_disk_read_total: proc_disk.total_read_bytes,
-        app_disk_write_total: proc_disk.total_written_bytes,
+        app_disk_read_total: disk_read_total,
+        app_disk_write_total: disk_write_total,
         net_rx_per_sec,
         net_tx_per_sec,
         net_total_rx,
@@ -1133,11 +1522,30 @@ mod tests {
         {
             let mut g = sampler().lock();
             let hw = sample_hardware(&mut g, Instant::now(), 0.1).unwrap();
+            #[cfg(unix)]
             assert_eq!(g.hw.sys.as_ref().unwrap().processes().len(), 1);
             assert!(hw.app_memory_bytes > 0);
             assert!(hw.app_memory_bytes < 150 * 1024 * 1024, "unexpectedly high test process RSS: {}", hw.app_memory_bytes);
         }
         set_active("test-mem", false);
+        #[cfg(windows)]
+        assert!(sampler().lock().hw.win.is_none());
+        #[cfg(unix)]
         assert!(sampler().lock().hw.sys.is_none());
+    }
+
+    #[test]
+    fn run_helper_routes_admin_metrics_flag_and_writes_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("admin-test.json");
+        let code = crate::run_helper(&[
+            "fast-file-explorer".into(),
+            "--admin-metrics".into(),
+            out.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(code, 0);
+        let raw = std::fs::read_to_string(&out).unwrap();
+        let parsed: PrivilegedMetrics = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.collected_at_ms > 0);
     }
 }
