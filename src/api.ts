@@ -1374,6 +1374,7 @@ export interface BackendEvents {
   "dir-chunk": DirChunk;
   "folder-size": FolderSize;
   "fs-changed": string[];
+  "fs-activity": { dirs: string[]; files: string[] };
   "index-status": IndexStatus;
   "budget-changed": Budget;
   "rendering-changed": RenderingStatus;

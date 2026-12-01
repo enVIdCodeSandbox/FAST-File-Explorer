@@ -106,9 +106,9 @@ pub fn run() {
                 remotes: Mutex::new(HashMap::new()),
                 watcher: {
                     let handle = app.handle().clone();
-                    fast_core::watch::Watcher::new(move |dirs| {
+                    fast_core::watch::Watcher::new(move |batch| {
                         let st = handle.state::<state::Shared>();
-                        commands::fs_changed(&handle, &st, dirs);
+                        commands::fs_watched(&handle, &st, batch);
                     })
                 },
                 watch_sets: Mutex::new(HashMap::new()),

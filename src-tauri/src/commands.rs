@@ -397,20 +397,30 @@ pub struct LiveStat {
 }
 
 #[tauri::command]
-pub async fn stat_many(paths: Vec<String>) -> Vec<LiveStat> {
-    tauri::async_runtime::spawn_blocking(move || {
-        paths
-            .into_iter()
-            .take(64)
-            .map(|path| {
-                let meta = std::fs::metadata(&path).ok();
-                let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
-                LiveStat { exists: meta.is_some(), size: meta.as_ref().map_or(0, |m| m.len()), modified, path }
-            })
-            .collect()
+pub async fn stat_many(state: State<'_, Shared>, paths: Vec<String>) -> CmdResult<Vec<LiveStat>> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let budget = st.budget.read().clone();
+        let limit = (budget.io_threads.max(1) * 16).clamp(16, 128);
+        let slice: Vec<String> = paths.into_iter().take(limit).collect();
+        let stat_one = |path: String| {
+            let meta = std::fs::metadata(&path).ok();
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64);
+            LiveStat { exists: meta.is_some(), size: meta.as_ref().map_or(0, |m| m.len()), modified, path }
+        };
+        let out = if slice.len() > 16 && budget.io_threads > 1 && !budget.background {
+            use rayon::prelude::*;
+            slice.into_par_iter().map(stat_one).collect()
+        } else {
+            slice.into_iter().map(stat_one).collect()
+        };
+        Ok(out)
     })
     .await
-    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1530,6 +1540,22 @@ pub fn analyze_cancel(state: State<'_, Shared>, path: String) {
 // ---------------------------------------------------------------------------
 // File operations
 // ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FsActivity {
+    pub dirs: Vec<String>,
+    pub files: Vec<String>,
+}
+
+pub(crate) fn fs_watched(app: &AppHandle, st: &Shared, batch: fast_core::watch::WatchBatch) {
+    let dirs_str: Vec<String> = batch.dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+    let files_str: Vec<String> = batch.files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    fs_changed(app, st, batch.dirs);
+    if !files_str.is_empty() {
+        let _ = app.emit("fs-activity", FsActivity { dirs: dirs_str, files: files_str });
+    }
+}
 
 pub(crate) fn fs_changed(app: &AppHandle, st: &Shared, dirs: Vec<PathBuf>) {
     {
