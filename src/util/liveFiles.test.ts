@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyStats, changedSince, intervalFor, liveKey, liveSummary, maxFollowed, rateOf, type LiveFile } from "./liveFiles";
+import { applyStats, changedSince, folderLiveKey, folderLiveSummary, intervalFor, liveKey, liveSummary, maxFollowed, rateOf, type LiveFile } from "./liveFiles";
 
 const stat = (path: string, size: number, modified: number | null = 1) => ({ path, exists: true, size, modified });
 
@@ -76,5 +76,46 @@ describe("liveKey and liveSummary", () => {
     expect(r.added).toBe(10000);
     expect(r.average).toBe(2000);
     expect(r.sinceChange).toBe(1);
+  });
+});
+
+describe("budget scaling & folder live activity", () => {
+  const s = (o: Record<string, unknown>) => ({ advanced: o }) as never;
+  const fullBudget = { tier: "full", intensity: 95, background: false } as never;
+  const bgBudget = { tier: "full", intensity: 50, background: true } as never;
+
+  it("scales active interval faster when budget is high and throttles in background", () => {
+    expect(intervalFor(s({ "live.interval": "auto" }), fullBudget, true)).toBe(150);
+    expect(intervalFor(s({ "live.interval": "auto" }), bgBudget, true)).toBe(2000);
+    expect(maxFollowed(s({ "live.maxFiles": 40 }), fullBudget)).toBe(38);
+    expect(maxFollowed(s({ "live.maxFiles": 40 }), bgBudget)).toBe(4);
+  });
+
+  it("aggregates active file count, write rate, peak, and written bytes for a folder", () => {
+    const mkLive = (path: string, startSize: number, size: number, rate: number, peak: number, growing = true): LiveFile => ({
+      path,
+      since: 0,
+      startSize,
+      size,
+      modified: 1000,
+      lastChange: 1000,
+      rate,
+      peak,
+      growing,
+      samples: [],
+    });
+    const files = {
+      "C:\\out\\a.bin": mkLive("C:\\out\\a.bin", 100, 1100, 500, 800, true),
+      "C:\\out\\b.bin": mkLive("C:\\out\\b.bin", 0, 2000, 1500, 2000, true),
+      "C:\\other\\c.bin": mkLive("C:\\other\\c.bin", 0, 5000, 9999, 9999, true),
+    };
+    const sum = folderLiveSummary(files, "C:\\out", 1200);
+    expect(sum.activeCount).toBe(2);
+    expect(sum.totalRate).toBe(2000);
+    expect(sum.totalPeak).toBe(2800);
+    expect(sum.totalWritten).toBe(3000);
+    expect(sum.activeFiles.map((f) => f.path)).toEqual(["C:\\out\\b.bin", "C:\\out\\a.bin"]);
+    expect(folderLiveKey(files, "C:\\out")).toContain("a.bin:1100:500");
+    expect(folderLiveKey(files, "C:\\other")).not.toContain("a.bin");
   });
 });

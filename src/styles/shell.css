@@ -1850,3 +1850,40 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 .metrics-dormant-icon {
   color: var(--accent);
 }
+
+/* Live file / folder activity in Details pane */
+.details-section[data-live] strong {
+  display: block;
+  margin-bottom: 6px;
+}
+.live-rows dd,
+.live-folder-files {
+  font-variant-numeric: tabular-nums;
+}
+.live-folder-files {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.live-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--font-size-small);
+}
+.live-file-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-file-stat {
+  flex: none;
+  color: var(--text-muted);
+  white-space: nowrap;
+}

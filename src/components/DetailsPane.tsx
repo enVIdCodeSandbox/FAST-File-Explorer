@@ -5,7 +5,16 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type Details, type FolderStats } from "../api";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
-import { isLiveAt, liveKey, liveSummary, useLive, type LiveFile } from "../util/liveFiles";
+import {
+  folderLiveKey,
+  folderLiveSummary,
+  isLiveAt,
+  liveKey,
+  liveSummary,
+  setInspectedFolder,
+  useLive,
+  type LiveFile,
+} from "../util/liveFiles";
 import { loadingNotice } from "../util/progressive";
 import { formatCount, formatDate, formatDuration, formatSize, kindOf, typeLabel } from "../util/format";
 import { baseName, isArchiveLoc, isRemote, maskAddresses, parentPath, parseLocation } from "../util/path";
@@ -81,6 +90,8 @@ function transferFor(path: string) {
 function LiveRows({ file, name }: { file: LiveFile; name?: string }) {
   const sum = liveSummary(file, Date.now());
   const t = transferFor(file.path);
+  const paceMs = useLive((st) => st.meta.paceMs);
+  const budgetLabel = useLive((st) => st.meta.budgetLabel);
   return (
     <dl className="details-list live-rows" data-live>
       {name && <div className="details-row"><dt>File</dt><dd>{name}</dd></div>}
@@ -91,6 +102,7 @@ function LiveRows({ file, name }: { file: LiveFile; name?: string }) {
       <Row label="Fastest" value={file.peak > 0 ? `${formatSize(file.peak)}/s` : null} />
       <Row label="Followed for" value={formatDuration(sum.seconds)} />
       <Row label="Last change" value={sum.sinceChange < 1.5 ? "just now" : `${Math.round(sum.sinceChange)} s ago`} />
+      <Row label="Update pace" value={`${paceMs} ms · ${budgetLabel}`} />
       {t && t.bytesTotal > 0 && <Row label="This copy" value={`${Math.min(100, Math.round((t.bytesDone / t.bytesTotal) * 100))}% of ${formatSize(t.bytesTotal)}${t.etaSecs ? `, about ${formatDuration(t.etaSecs)} left` : ""}`} />}
     </dl>
   );
@@ -295,6 +307,18 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const growing = useGrowing(target ? [target] : [], liveOn);
   const live = growing[0];
   const blockHash = !!settings && adv<boolean>(settings, "live.blockHash") && !!target && (!!live || isLiveAt(target));
+  const isFolderTarget = liveOn && autoKind === "folder" && !!target && autoPath === target && !isRemote(target) && !isArchiveLoc(target);
+  useEffect(() => {
+    setInspectedFolder(isFolderTarget ? target : null);
+    return () => setInspectedFolder(null);
+  }, [isFolderTarget, target]);
+  const folderKey = useLive((st) => (isFolderTarget && target ? folderLiveKey(st.files, target) : ""));
+  const folderActivity = useMemo(
+    () => (folderKey && target ? folderLiveSummary(useLive.getState().files, target, Date.now()) : null),
+    [folderKey, target],
+  );
+  const paceMs = useLive((st) => st.meta.paceMs);
+  const budgetLabel = useLive((st) => st.meta.budgetLabel);
 
   useEffect(() => {
     if (!target) return;
@@ -390,6 +414,32 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
         <div className="details-section" data-live>
           <strong>Being written now</strong>
           <LiveRows file={live} />
+        </div>
+      )}
+
+      {isDir && liveOn && folderActivity && folderActivity.activeCount > 0 && (
+        <div className="details-section" data-live>
+          <strong>Folder activity now</strong>
+          <dl className="details-list live-rows">
+            <Row label="Files modifying" value={`${formatCount(folderActivity.activeCount)} (${paceMs} ms · ${budgetLabel})`} />
+            <Row label="Write speed now" value={folderActivity.totalRate > 0 ? `${formatSize(folderActivity.totalRate)}/s` : "paused"} />
+            <Row label="Peak write speed" value={folderActivity.totalPeak > 0 ? `${formatSize(folderActivity.totalPeak)}/s` : null} />
+            <Row label="Written in burst" value={folderActivity.totalWritten > 0 ? `+${formatSize(folderActivity.totalWritten)}` : null} />
+          </dl>
+          <ul className="live-folder-files">
+            {folderActivity.activeFiles.slice(0, 6).map((f) => {
+              const written = Math.max(0, f.size - f.startSize);
+              return (
+                <li key={f.path} className="live-file-row" title={f.path}>
+                  <span className="live-file-name">{baseName(f.path)}</span>
+                  <span className="live-file-stat">
+                    {f.rate > 0 ? `${formatSize(f.rate)}/s` : "paused"}
+                    {written > 0 ? ` (+${formatSize(written)})` : ""}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
 

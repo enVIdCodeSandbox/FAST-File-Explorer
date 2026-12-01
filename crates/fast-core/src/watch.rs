@@ -10,11 +10,19 @@
 use std::path::PathBuf;
 
 /// How long a folder must stay quiet before it is reported.
-pub const QUIET: std::time::Duration = std::time::Duration::from_millis(200);
+pub const QUIET: std::time::Duration = std::time::Duration::from_millis(150);
 /// A folder that never goes quiet is still reported this often.
-pub const AT_MOST: std::time::Duration = std::time::Duration::from_secs(2);
+pub const AT_MOST: std::time::Duration = std::time::Duration::from_millis(1200);
 /// More watches than this are not worth their kernel resources.
 pub const MAX_DIRS: usize = 48;
+/// Cap per-debounce file list so massive compile bursts never flood IPC memory.
+pub const MAX_BATCH_FILES: usize = 128;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WatchBatch {
+    pub dirs: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
+}
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod imp {
@@ -40,9 +48,9 @@ mod imp {
     }
 
     impl Watcher {
-        /// `on_change` runs on a helper thread with the folders that changed.
-        pub fn new(on_change: impl Fn(Vec<PathBuf>) + Send + 'static) -> Watcher {
-            let (tx, rx) = mpsc::channel::<PathBuf>();
+        /// `on_change` runs on a helper thread with the folders and modified file paths that changed.
+        pub fn new(on_change: impl Fn(WatchBatch) + Send + 'static) -> Watcher {
+            let (tx, rx) = mpsc::channel::<(PathBuf, Option<PathBuf>)>();
             let watched = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
             let for_events = watched.clone();
             let os = notify::recommended_watcher(move |res: notify::Result<Event>| {
@@ -52,10 +60,12 @@ mod imp {
                 if matches!(event.kind, EventKind::Access(_) | EventKind::Other) {
                     return;
                 }
+                let is_remove = matches!(event.kind, EventKind::Remove(_));
                 let dirs = for_events.lock();
                 for p in &event.paths {
                     if let Some(d) = owner(p, &dirs) {
-                        let _ = tx.send(d);
+                        let file = (!is_remove && p != &d).then(|| p.clone());
+                        let _ = tx.send((d, file));
                     }
                 }
             })
@@ -64,7 +74,14 @@ mod imp {
             let spawned = std::thread::Builder::new().name("watch-debounce".into()).spawn(move || {
                 // Ends when the OS watcher (and with it the sender) is dropped.
                 while let Ok(first) = rx.recv() {
-                    let mut pending: HashSet<PathBuf> = HashSet::from([first]);
+                    let mut pending_dirs: HashSet<PathBuf> = HashSet::from([first.0]);
+                    let mut seen_files: HashSet<PathBuf> = HashSet::new();
+                    let mut pending_files: Vec<PathBuf> = Vec::new();
+                    if let Some(f) = first.1 {
+                        if seen_files.insert(f.clone()) {
+                            pending_files.push(f);
+                        }
+                    }
                     let began = std::time::Instant::now();
                     loop {
                         let left = AT_MOST.saturating_sub(began.elapsed());
@@ -72,14 +89,19 @@ mod imp {
                             break;
                         }
                         match rx.recv_timeout(QUIET.min(left)) {
-                            Ok(d) => {
-                                pending.insert(d);
+                            Ok((d, f)) => {
+                                pending_dirs.insert(d);
+                                if let Some(f) = f {
+                                    if pending_files.len() < MAX_BATCH_FILES && seen_files.insert(f.clone()) {
+                                        pending_files.push(f);
+                                    }
+                                }
                             }
                             Err(mpsc::RecvTimeoutError::Timeout) => break,
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         }
                     }
-                    on_change(pending.into_iter().collect());
+                    on_change(WatchBatch { dirs: pending_dirs.into_iter().collect(), files: pending_files });
                 }
             });
             // Without the helper thread nothing could be reported.
@@ -116,7 +138,7 @@ mod imp {
     use super::*;
     pub struct Watcher;
     impl Watcher {
-        pub fn new(_on_change: impl Fn(Vec<PathBuf>) + Send + 'static) -> Watcher {
+        pub fn new(_on_change: impl Fn(WatchBatch) + Send + 'static) -> Watcher {
             Watcher
         }
         pub fn set_dirs(&self, _wanted: Vec<PathBuf>) {}
@@ -134,10 +156,10 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    fn watcher() -> (Watcher, mpsc::Receiver<Vec<PathBuf>>) {
+    fn watcher() -> (Watcher, mpsc::Receiver<WatchBatch>) {
         let (tx, rx) = mpsc::channel();
-        let w = Watcher::new(move |dirs| {
-            let _ = tx.send(dirs);
+        let w = Watcher::new(move |batch| {
+            let _ = tx.send(batch);
         });
         (w, rx)
     }
@@ -149,9 +171,11 @@ mod tests {
         let (w, rx) = watcher();
         w.set_dirs(vec![dir.clone()]);
         assert_eq!(w.watching(), 1);
-        std::fs::write(dir.join("new.txt"), b"x").unwrap();
+        let f = dir.join("new.txt");
+        std::fs::write(&f, b"x").unwrap();
         let got = rx.recv_timeout(Duration::from_secs(5)).expect("a change is reported");
-        assert_eq!(got, vec![dir]);
+        assert_eq!(got.dirs, vec![dir]);
+        assert!(got.files.contains(&f));
     }
 
     #[test]
@@ -164,7 +188,9 @@ mod tests {
             std::fs::write(dir.join(format!("f{i}.txt")), b"x").unwrap();
         }
         let first = rx.recv_timeout(Duration::from_secs(5)).expect("reported");
-        assert_eq!(first, vec![dir]);
+        assert_eq!(first.dirs, vec![dir]);
+        assert!(!first.files.is_empty());
+        assert!(first.files.len() <= MAX_BATCH_FILES);
         // The burst is merged into a few reports, not one per file, and then it goes quiet. (On a slow
         // disk the writes can outlast one debounce window, so a late second report is allowed.)
         let mut more = 0;

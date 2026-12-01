@@ -93,10 +93,10 @@ impl Hub {
         let changed: Arc<Mutex<HashMap<String, Instant>>> = Default::default();
         let watcher = {
             let (rules, changed) = (rules.clone(), changed.clone());
-            fast_core::watch::Watcher::new(move |dirs| {
+            fast_core::watch::Watcher::new(move |batch| {
                 let rules = rules.lock();
                 let mut changed = changed.lock();
-                for d in dirs {
+                for d in batch.dirs {
                     for (folder, id) in rules.iter() {
                         if d.starts_with(folder) {
                             changed.insert(id.clone(), Instant::now());

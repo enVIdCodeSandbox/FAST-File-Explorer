@@ -32,7 +32,7 @@ import { Notices } from "./components/Notices";
 import { DetachedTransfers, Transfers } from "./components/Transfers";
 import { DrivesView, HomeView, SearchView } from "./components/Views";
 import { commandById, commandsFor, mouseComboOf } from "./settings/keys";
-import { startLiveTracker } from "./util/liveFiles";
+import { noteFsActivity, startLiveTracker, useLive } from "./util/liveFiles";
 import { barAtElement, stepBarScale, type ZoomableBar } from "./util/barZoom";
 import { wheelSteps } from "./util/zoomKeys";
 import { ask, onJobFinished, redoLast, undoLast, useStore } from "./store";
@@ -238,9 +238,14 @@ function AppInner() {
   // Tell the backend which folders are open, so it can watch them and refresh
   // the listing when another program changes one. The key is a string so the
   // effect only runs when the set of folders really changes.
+  const inspectedFolder = useLive((s) => s.meta.inspectedFolder);
   const openFolders = useStore((s) => {
     if (!s.ready || !s.settings?.general.liveRefresh) return "";
-    return [...new Set(s.tabs.map((t) => t.location).filter((l) => !isAppLocation(l) && !isRemote(l) && !isArchiveLoc(l)))].sort().join("\n");
+    const dirs = s.tabs.map((t) => t.location).filter((l) => !isAppLocation(l) && !isRemote(l) && !isArchiveLoc(l));
+    if (inspectedFolder && s.settings.appearance.showDetailsPane && adv<boolean>(s.settings, "live.enabled") && adv<boolean>(s.settings, "live.details")) {
+      if (!isRemote(inspectedFolder) && !isArchiveLoc(inspectedFolder)) dirs.push(inspectedFolder);
+    }
+    return [...new Set(dirs)].sort().join("\n");
   });
   useEffect(() => {
     const timer = window.setTimeout(() => void api.watchDirs(openFolders ? openFolders.split("\n") : []).catch(() => {}), 150);
@@ -259,6 +264,7 @@ function AppInner() {
       on("job-adopted", (ids) => adoptJobs(ids)),
       on("job-finished", onJobFinished),
       on("fs-changed", (dirs) => useStore.getState().bumpDirs(dirs)),
+      on("fs-activity", ({ dirs, files }) => noteFsActivity(dirs, files)),
       on("dir-updated", (l) => useStore.getState().bumpDirs([l.path])),
       on("index-status", (indexStatus) => useStore.setState({ indexStatus })),
       on("update-available", (u) =>
