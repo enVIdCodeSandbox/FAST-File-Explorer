@@ -1,4 +1,5 @@
-//! Dedicated bounded worker pools so background scans never starve active UI requests.
+//! Dedicated bounded worker pools so background scans never starve active UI requests,
+//! while dropping dedicated thumbnail pools when thumbnails are disabled (e.g. Barebones/Feather).
 
 use crate::resources::Budget;
 use parking_lot::RwLock;
@@ -7,7 +8,7 @@ use std::sync::Arc;
 
 struct Slot {
     threads: usize,
-    pool: Arc<ThreadPool>,
+    pool: Option<Arc<ThreadPool>>,
 }
 
 /// Separate thread pools for interactive I/O, background indexing/usage/cache flushes,
@@ -22,8 +23,8 @@ pub struct WorkerPools {
 fn target_counts(budget: &Budget) -> (usize, usize, usize, usize) {
     let active = if budget.background { 1 } else { budget.io_threads.max(1) };
     let bg = budget.index_threads.max(1);
-    let tf = budget.thumb_threads.max(1);
-    let tb = budget.slow_thumb_threads.max(1);
+    let tf = if budget.thumbnails { budget.thumb_threads.max(1) } else { 0 };
+    let tb = if budget.thumbnails { budget.slow_thumb_threads.max(1) } else { 0 };
     (active, bg, tf, tb)
 }
 
@@ -38,7 +39,6 @@ fn build_pool(prefix: &'static str, threads: usize) -> Arc<ThreadPool> {
 }
 
 fn update_slot(slot: &RwLock<Slot>, prefix: &'static str, desired: usize) {
-    let desired = desired.max(1);
     if slot.read().threads == desired {
         return;
     }
@@ -47,17 +47,17 @@ fn update_slot(slot: &RwLock<Slot>, prefix: &'static str, desired: usize) {
         return;
     }
     w.threads = desired;
-    w.pool = build_pool(prefix, desired);
+    w.pool = if desired == 0 { None } else { Some(build_pool(prefix, desired)) };
 }
 
 impl WorkerPools {
     pub fn new(budget: &Budget) -> Self {
         let (active, bg, tf, tb) = target_counts(budget);
         Self {
-            active_io: RwLock::new(Slot { threads: active, pool: build_pool("fast-active-io", active) }),
-            background_io: RwLock::new(Slot { threads: bg, pool: build_pool("fast-bg-io", bg) }),
-            thumb_fast: RwLock::new(Slot { threads: tf, pool: build_pool("fast-thumb-fast", tf) }),
-            thumb_bg: RwLock::new(Slot { threads: tb, pool: build_pool("fast-thumb-bg", tb) }),
+            active_io: RwLock::new(Slot { threads: active, pool: Some(build_pool("fast-active-io", active)) }),
+            background_io: RwLock::new(Slot { threads: bg, pool: Some(build_pool("fast-bg-io", bg)) }),
+            thumb_fast: RwLock::new(Slot { threads: tf, pool: (tf > 0).then(|| build_pool("fast-thumb-fast", tf)) }),
+            thumb_bg: RwLock::new(Slot { threads: tb, pool: (tb > 0).then(|| build_pool("fast-thumb-bg", tb)) }),
         }
     }
 
@@ -73,22 +73,22 @@ impl WorkerPools {
 
     /// Active folder listing, interactive stats, columns, and search queries.
     pub fn active_io(&self) -> Arc<ThreadPool> {
-        self.active_io.read().pool.clone()
+        self.active_io.read().pool.as_ref().expect("active_io pool").clone()
     }
 
     /// Background indexing, folder size sweeps, disk usage scans, and cache persistence.
     pub fn background_io(&self) -> Arc<ThreadPool> {
-        self.background_io.read().pool.clone()
+        self.background_io.read().pool.as_ref().expect("background_io pool").clone()
     }
 
-    /// Viewport-visible fast thumbnail decoding.
+    /// Viewport-visible fast thumbnail decoding (falls back to `active_io` if thumbnails are disabled).
     pub fn thumb_fast(&self) -> Arc<ThreadPool> {
-        self.thumb_fast.read().pool.clone()
+        self.thumb_fast.read().pool.clone().unwrap_or_else(|| self.active_io())
     }
 
-    /// Off-screen prewarm and slow video/remote thumbnail decoding.
+    /// Off-screen prewarm and slow video/remote thumbnail decoding (falls back to `background_io` if thumbnails are disabled).
     pub fn thumb_bg(&self) -> Arc<ThreadPool> {
-        self.thumb_bg.read().pool.clone()
+        self.thumb_bg.read().pool.clone().unwrap_or_else(|| self.background_io())
     }
 
     pub fn counts(&self) -> (usize, usize, usize, usize) {
@@ -141,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn resize_updates_thread_counts() {
+    fn resize_updates_thread_counts_and_drops_thumb_pools_when_disabled() {
         let mut b = Budget::minimal();
         b.io_threads = 2;
         b.index_threads = 1;
@@ -157,9 +157,10 @@ mod tests {
         pools.resize(&b);
         assert_eq!(pools.counts(), (6, 4, 4, 2));
 
-        // Background mode caps active_io to 1 while preserving bg/thumb floors.
+        // Disabling thumbnails (Barebones / Feather) drops dedicated thumbnail OS thread pools cleanly.
+        b.thumbnails = false;
         b.background = true;
         pools.resize(&b);
-        assert_eq!(pools.counts(), (1, 4, 4, 2));
+        assert_eq!(pools.counts(), (1, 4, 0, 0));
     }
 }

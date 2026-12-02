@@ -172,10 +172,16 @@ pub fn run() {
             app.manage(state.clone());
             {
                 let st = state.clone();
-                let _ = std::thread::Builder::new().name("size-cache".into()).spawn(move || {
-                    let loaded = fast_core::sizecache::SizeCache::load(&st.paths.sizes);
-                    st.folder_sizes.lock().finish_loading(loaded);
-                });
+                let load_sizes = state.settings.read().advanced.get("files.sizeCache").and_then(|v| v.as_bool()).unwrap_or(true)
+                    && state.budget.read().cache_mb > 16;
+                if load_sizes {
+                    let _ = std::thread::Builder::new().name("size-cache".into()).spawn(move || {
+                        let loaded = fast_core::sizecache::SizeCache::load(&st.paths.sizes);
+                        st.folder_sizes.lock().finish_loading(loaded);
+                    });
+                } else {
+                    st.folder_sizes.lock().finish_loading(Default::default());
+                }
             }
             crash::remember_previous(earlier);
             crash::send_pending(&state);

@@ -345,6 +345,7 @@ const rate = (bytes: number) => `${formatSize(Math.max(0, bytes))}/s`;
 
 export function ResourcesPanel() {
   const settings = useStore((s) => s.settings)!;
+  const intensity = useStore((s) => s.budget?.intensity ?? 50);
   const { updateSettings, showToast } = useStore.getState();
   const [now, setNow] = useState<ResourceUsage | null>(null);
   const [cpu, setCpu] = useState<number[]>([]);
@@ -368,13 +369,14 @@ export function ResourcesPanel() {
       setCpu((c) => [...c.slice(-(HISTORY - 1)), u.cpuPercent]);
       setMem((m) => [...m.slice(-(HISTORY - 1)), u.memoryBytes]);
     };
+    const pollMs = intensity <= 15 ? 3000 : intensity <= 45 ? 2000 : 1500;
     void tick();
-    const id = setInterval(() => !document.hidden && void tick(), 1500);
+    const id = setInterval(() => !document.hidden && void tick(), pollMs);
     return () => {
       alive = false;
       clearInterval(id);
     };
-  }, []);
+  }, [intensity]);
 
   const padded = (a: number[]) => [...Array(Math.max(0, HISTORY - a.length)).fill(0), ...a];
   const release = async () => {

@@ -73,6 +73,22 @@ pub fn apply_process_priority(mode: &str, intensity: u8, background: bool) {
     let _ = target;
 }
 
+/// Ask the operating system to release unused freed heap and working-set pages back to RAM.
+pub fn trim_memory() {
+    #[cfg(windows)]
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle and `SetProcessWorkingSetSize` with
+    // `(usize::MAX, usize::MAX)` (`(SIZE_T)-1`) empties unneeded working-set pages without closing handles.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim(0)` only returns unused heap arenas to the kernel.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -88,5 +104,10 @@ mod tests {
         };
         let out = super::quiet(&mut c).output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("hi"));
+    }
+
+    #[test]
+    fn trim_memory_does_not_panic() {
+        super::trim_memory();
     }
 }

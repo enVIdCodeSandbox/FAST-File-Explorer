@@ -84,30 +84,30 @@ interface Level {
 
 const LEVELS: Level[] = [
   {
-    id: "barebones", name: "Barebones", threads: 1, cacheMb: 16, index: false, allDrives: false, listings: false, prefetch: false,
+    id: "barebones", name: "Barebones", threads: 1, cacheMb: 8, index: false, allDrives: false, listings: false, prefetch: false,
     thumbs: false, thumbPx: 48, overscan: 2, animations: false, folderSizes: false, sizeCache: false, thumbDiskMb: 8, keepUsage: false,
     keepHardware: false, batterySaver: true, compactIdle: true,
     description: "Does the minimum: one worker thread, software rendering, almost no caching, no search index, no thumbnails, no folder sizes, no animation and nothing saved to disk. Search scans the folder you are in.",
     recommendedFor: "Very old or very small devices: a Raspberry Pi Zero, a PC with 2 GB of memory or less, a thin client, or a remote desktop session over a slow link.",
-    minRamGb: 0, minCores: 1, cpu: 10, memory: 3,
+    minRamGb: 0, minCores: 1, cpu: 5, memory: 1,
     renderBackend: "software", hwAccel: false, gpuRaster: false, zeroCopy: false, vsync: true, procPriority: "low", loadRefresh: "gentle", prefetchMs: 250, thumbMs: 250, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 16,
   },
   {
-    id: "feather", name: "Feather", threads: 1, cacheMb: 32, index: false, allDrives: false, listings: true, prefetch: false,
+    id: "feather", name: "Feather", threads: 1, cacheMb: 16, index: false, allDrives: false, listings: true, prefetch: false,
     thumbs: false, thumbPx: 48, overscan: 3, animations: false, folderSizes: false, sizeCache: true, thumbDiskMb: 16, keepUsage: false,
     keepHardware: true, batterySaver: true, compactIdle: true,
     description: "Very light. Remembers a few folder listings, still no index or thumbnails, and keeps its work on one thread.",
     recommendedFor: "Old netbooks, single-board computers such as a Raspberry Pi 3, and budget tablets with 2 to 3 GB of memory.",
-    minRamGb: 2, minCores: 1, cpu: 15, memory: 4,
+    minRamGb: 2, minCores: 1, cpu: 10, memory: 2,
     renderBackend: "auto", hwAccel: true, gpuRaster: false, zeroCopy: false, vsync: true, procPriority: "low", loadRefresh: "gentle", prefetchMs: 160, thumbMs: 180, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 24,
   },
   {
-    id: "reduced", name: "Reduced", threads: 2, cacheMb: 64, index: false, allDrives: false, listings: true, prefetch: false,
+    id: "reduced", name: "Reduced", threads: 2, cacheMb: 48, index: false, allDrives: false, listings: true, prefetch: false,
     thumbs: true, thumbPx: 64, overscan: 4, animations: false, folderSizes: true, sizeCache: true, thumbDiskMb: 32, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: true,
     description: "Light. Small thumbnails and folder sizes come back, but there is still no background indexing, so nothing works while you are idle.",
     recommendedFor: "Older laptops and desktops with 3 to 4 GB of memory and two cores, or any machine you want kept quiet.",
-    minRamGb: 3, minCores: 2, cpu: 25, memory: 6,
+    minRamGb: 3, minCores: 2, cpu: 20, memory: 4,
     renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: false, vsync: true, procPriority: "normal", loadRefresh: "gentle", prefetchMs: 120, thumbMs: 140, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 32,
   },
   {

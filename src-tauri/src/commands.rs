@@ -1093,11 +1093,11 @@ pub async fn folder_fill(state: State<'_, Shared>, paths: Vec<String>) -> CmdRes
 pub async fn thumbs_prewarm(state: State<'_, Shared>, paths: Vec<String>, size: u32) -> CmdResult<()> {
     let st = state.inner().clone();
     let generation = st.prewarm_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let (thumbnails_on, prewarm_limit, budget_prewarm_images) = {
+    let (thumbnails_on, prewarm_limit, budget_prewarm_images, intensity) = {
         let b = st.budget.read();
-        (b.thumbnails, b.prewarm_limit, b.prewarm_images)
+        (b.thumbnails, b.prewarm_limit, b.prewarm_images, b.intensity)
     };
-    if !thumbnails_on || !advanced_bool(&st, "cache.thumbnails", true) {
+    if !thumbnails_on || intensity <= 15 || !advanced_bool(&st, "cache.thumbnails", true) {
         return Ok(());
     }
     let prewarm_imgs = match advanced_str(&st, "thumbs.prewarmImages", "auto").as_str() {
@@ -1577,9 +1577,50 @@ fn run_index_updates(app: AppHandle, st: Shared) {
 /// How often the background index is refreshed while the app is open.
 const REFRESH_SECS: u64 = 30 * 60;
 
-/// Load the saved index of every drive at once (search works the moment the
-/// window opens), then refresh in the background if the budget allows, and
-/// again every half hour.
+/// Load the saved index of every drive from disk when background indexing is enabled,
+/// respecting the configured maximum entry limit.
+fn load_saved_index(app: &AppHandle, st: &Shared) {
+    let (bg_idx, max_entries) = {
+        let b = st.budget.read();
+        (b.background_indexing, b.index_max_entries)
+    };
+    if !bg_idx {
+        publish_index_status(app, st, "idle");
+        return;
+    }
+    publish_index_status(app, st, "loading");
+    // Older versions kept one file for everything.
+    if let Some(dir) = st.paths.index.parent() {
+        let _ = std::fs::remove_file(dir.join("index.bin"));
+    }
+    *st.drives.write() = drives::list_drives();
+    let roots = index_roots(st);
+    std::thread::scope(|scope| {
+        for root in &roots {
+            scope.spawn(|| {
+                let Ok(idx) = Index::load(&part_file(st, root)) else { return };
+                // Only trust a file that really is this drive's index.
+                if idx.roots.first().map(|&r| idx.name(r) == root.to_string_lossy()) != Some(true) {
+                    return;
+                }
+                {
+                    let mut w = st.index.write();
+                    if max_entries > 0 && w.len() >= max_entries {
+                        return;
+                    }
+                    *w = Arc::new(w.with_part(Arc::new(idx)));
+                }
+                publish_index_status(app, st, "loading");
+            });
+        }
+    });
+    let has_index = !st.index.read().is_empty();
+    publish_index_status(app, st, if has_index { "ready" } else { "idle" });
+}
+
+/// Load the saved index of every drive at once when enabled (search works the
+/// moment the window opens), then refresh in the background if the budget allows,
+/// and again every half hour.
 pub fn start_indexing(app: AppHandle, st: Shared) {
     {
         let (app, st) = (app.clone(), st.clone());
@@ -1588,31 +1629,7 @@ pub fn start_indexing(app: AppHandle, st: Shared) {
     std::thread::Builder::new()
         .name("indexer".into())
         .spawn(move || {
-            publish_index_status(&app, &st, "loading");
-            // Older versions kept one file for everything.
-            if let Some(dir) = st.paths.index.parent() {
-                let _ = std::fs::remove_file(dir.join("index.bin"));
-            }
-            *st.drives.write() = drives::list_drives();
-            let roots = index_roots(&st);
-            std::thread::scope(|scope| {
-                for root in &roots {
-                    scope.spawn(|| {
-                        let Ok(idx) = Index::load(&part_file(&st, root)) else { return };
-                        // Only trust a file that really is this drive's index.
-                        if idx.roots.first().map(|&r| idx.name(r) == root.to_string_lossy()) != Some(true) {
-                            return;
-                        }
-                        {
-                            let mut w = st.index.write();
-                            *w = Arc::new(w.with_part(Arc::new(idx)));
-                        }
-                        publish_index_status(&app, &st, "loading");
-                    });
-                }
-            });
-            let has_index = !st.index.read().is_empty();
-            publish_index_status(&app, &st, if has_index { "ready" } else { "idle" });
+            load_saved_index(&app, &st);
             loop {
                 if st.shutdown.load(Ordering::Relaxed) {
                     return;
@@ -2935,7 +2952,17 @@ fn drive_watch_settings(st: &Shared) -> (bool, u64, u64) {
     let on = s.advanced.get("drives.watch").and_then(|v| v.as_bool()).unwrap_or(true);
     let poll = s.advanced.get("drives.pollMs").and_then(|v| v.as_u64()).unwrap_or(1500).clamp(250, 60_000);
     let refresh = s.advanced.get("drives.refreshSecs").and_then(|v| v.as_u64()).unwrap_or(10).min(3600);
-    (on, poll, refresh)
+    drop(s);
+    let intensity = st.budget.read().intensity;
+    let scaled_poll = if intensity <= 15 {
+        poll.max(5000)
+    } else if intensity <= 45 {
+        poll.max(2500)
+    } else {
+        poll
+    };
+    let scaled_refresh = if intensity <= 15 && refresh > 0 { refresh.max(30) } else { refresh };
+    (on, scaled_poll, scaled_refresh)
 }
 
 /// Watch for drives being plugged in, removed, mounted or disconnected, and tell the window.
@@ -2962,7 +2989,8 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
                 continue;
             }
             let (show_dev, show_other) = device_settings(&st);
-            if show_dev && tick % 3 == 0 {
+            let intensity = st.budget.read().intensity;
+            if show_dev && intensity > 10 && tick % 3 == 0 {
                 use std::hash::Hasher;
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 fast_core::devices::signature(&mut h);
@@ -3025,7 +3053,59 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
         let temp_ttl = advanced_u64(st, "cache.tempTtlSecs", 600);
         let disk_on = advanced_bool(st, "cache.persistentListings", true);
         let disk_mb = advanced_u64(st, "cache.persistentListingsMaxMb", 256) as usize;
-        st.listings.lock().configure(temp_max.min(budget.listing_cache_dirs.max(temp_max)), temp_ttl, disk_on, disk_mb);
+        let ram_dirs = if budget.listing_cache_dirs == 0 {
+            0
+        } else {
+            temp_max.min(budget.listing_cache_dirs)
+        };
+        let persistent_mb = if budget.cache_mb <= 16 { 0 } else { disk_mb };
+        st.listings.lock().configure(ram_dirs, temp_ttl, disk_on && persistent_mb > 0, persistent_mb);
+
+        let mut trimmed_ram = ram_dirs == 0;
+        let size_cache_on = advanced_bool(st, "files.sizeCache", true);
+        if !size_cache_on || budget.cache_mb <= 16 {
+            let mut sz = st.folder_sizes.lock();
+            if !sz.is_empty() {
+                sz.clear();
+                trimmed_ram = true;
+            }
+        } else if budget.cache_mb <= 64 {
+            st.folder_sizes.lock().trim(256);
+            trimmed_ram = true;
+        }
+
+        // Release search index RAM immediately when switching to Barebones/Feather/Reduced (or above tier entry cap).
+        if !budget.background && !budget.background_indexing {
+            let had_index = !st.index.read().is_empty();
+            if had_index {
+                *st.index.write() = Arc::new(fast_core::indexset::IndexSet::default());
+                trimmed_ram = true;
+            }
+            st.index_pending.lock().0.clear();
+            st.cache_activity.index_scan_progress.store(0, Ordering::Relaxed);
+            st.cache_activity.index_scan_bytes.store(0, Ordering::Relaxed);
+            if had_index {
+                publish_index_status(app, st, "idle");
+            }
+        } else if !budget.background && budget.background_indexing {
+            let idx_len = st.index.read().len();
+            let oversized = budget.index_max_entries > 0 && idx_len > budget.index_max_entries;
+            if oversized {
+                *st.index.write() = Arc::new(fast_core::indexset::IndexSet::default());
+                trimmed_ram = true;
+                publish_index_status(app, st, "loading");
+            }
+            if (idx_len == 0 || oversized) && !st.index_busy.load(Ordering::Relaxed) {
+                let (app2, st2) = (app.clone(), st.clone());
+                st.pools.background_io().spawn(move || {
+                    load_saved_index(&app2, &st2);
+                    if st2.budget.read().background_indexing && st2.index.read().is_empty() {
+                        rebuild_index(&app2, &st2);
+                    }
+                });
+            }
+        }
+
         st.pools.resize(&budget);
         if old.thumb_threads != budget.thumb_threads {
             *st.thumb_permits.write() = Arc::new(tokio::sync::Semaphore::new(budget.thumb_threads.max(1)));
@@ -3035,17 +3115,16 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
             *st.slow_thumb_permits.write() = Arc::new(tokio::sync::Semaphore::new(budget.slow_thumb_threads.max(1)));
         }
         *st.budget.write() = budget.clone();
-        let _ = app.emit("budget-changed", budget);
+        let _ = app.emit("budget-changed", budget.clone());
         if entering && attention == resources::Attention::Away {
             // Out of sight: flush pending Tier 2 writes, trim RAM only (keep persistent disk cache).
             schedule_folder_cache_flush(st);
             st.listings.lock().trim_ram(32);
+            trimmed_ram = true;
+        }
+        if trimmed_ram || budget.intensity <= 15 {
             fast_core::browse::clear_cache();
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            // SAFETY: malloc_trim only returns unused heap pages to the system.
-            unsafe {
-                libc::malloc_trim(0);
-            }
+            fast_core::proc::trim_memory();
         }
     }
 }
@@ -3602,20 +3681,43 @@ pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
     let st = state.inner().clone();
     blocking(move || {
+        static DISK_CACHE: std::sync::LazyLock<parking_lot::Mutex<Option<(Instant, u64)>>> = std::sync::LazyLock::new(Default::default);
         let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
-        let mut sys = st.monitor.lock();
-        sys.refresh_memory();
-        sys.refresh_cpu_all();
-        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::everything());
-        let p = sys.process(pid).ok_or("The app's own process could not be read.")?;
-        let disk = p.disk_usage();
-        let (cpu, mem, virt) = (p.cpu_usage(), p.memory(), p.virtual_memory());
-        let (total, avail, cpus) = (sys.total_memory(), sys.available_memory(), sys.cpus().len().max(1));
-        drop(sys);
-        let disk_bytes: u64 = [&st.paths.thumbs, &st.paths.index, &st.paths.folder_cache, &st.paths.usage, &st.paths.sizes, &st.paths.hardware, &st.paths.scratch, &st.paths.history, &st.paths.predictor]
-            .iter()
-            .map(|p| disk_footprint(p).0)
-            .sum();
+        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).max(1);
+        let intensity = st.budget.read().intensity;
+        let kind = ProcessRefreshKind::nothing().with_memory().with_cpu().with_disk_usage();
+        let (cpu, mem, virt, disk, total, avail) = {
+            let mut sys = st.monitor.lock();
+            sys.refresh_memory();
+            sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, kind);
+            let p = sys.process(pid).ok_or("The app's own process could not be read.")?;
+            (p.cpu_usage(), p.memory(), p.virtual_memory(), p.disk_usage(), sys.total_memory(), sys.available_memory())
+        };
+        let disk_ttl = std::time::Duration::from_secs(if intensity <= 15 { 20 } else { 10 });
+        let disk_bytes = {
+            let cached = DISK_CACHE.lock().filter(|(at, _)| at.elapsed() < disk_ttl).map(|(_, b)| b);
+            match cached {
+                Some(b) => b,
+                None => {
+                    let b: u64 = [
+                        &st.paths.thumbs,
+                        &st.paths.index,
+                        &st.paths.folder_cache,
+                        &st.paths.usage,
+                        &st.paths.sizes,
+                        &st.paths.hardware,
+                        &st.paths.scratch,
+                        &st.paths.history,
+                        &st.paths.predictor,
+                    ]
+                    .iter()
+                    .map(|p| disk_footprint(p).0)
+                    .sum();
+                    *DISK_CACHE.lock() = Some((Instant::now(), b));
+                    b
+                }
+            }
+        };
         let cached_mem = st.index.read().memory_bytes() as u64 + st.listings.lock().memory_bytes() as u64 + st.folder_sizes.lock().memory_bytes() as u64;
         Ok(ResourceUsage {
             cpu_percent: cpu,
@@ -3661,11 +3763,7 @@ pub async fn compact_memory(state: State<'_, Shared>) -> CmdResult<(u64, u64)> {
         let before = read(&st);
         st.listings.lock().clear_ram();
         fast_core::browse::clear_cache();
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        // SAFETY: malloc_trim only returns unused heap pages to the system.
-        unsafe {
-            libc::malloc_trim(0);
-        }
+        fast_core::proc::trim_memory();
         Ok((before, read(&st)))
     })
     .await

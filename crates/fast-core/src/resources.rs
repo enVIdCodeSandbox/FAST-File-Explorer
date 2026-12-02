@@ -181,7 +181,8 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
                 50
             } else {
                 match cache_cap {
-                    0..=32 => 5,
+                    0..=16 => 2,
+                    17..=32 => 5,
                     33..=128 => 15,
                     129..=512 => 28,
                     513..=1024 => 36,
@@ -190,9 +191,11 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
                     _ => 48,
                 }
             };
-            (thread_score + cache_score).clamp(5, 99) as u8
+            (thread_score + cache_score).clamp(3, 99) as u8
         };
-        let thumb_target = if full_cpu_uncapped || intensity >= 90 {
+        let thumb_target = if !perf.thumbnails {
+            1
+        } else if full_cpu_uncapped || intensity >= 90 {
             user_threads
         } else if intensity >= 70 {
             (user_threads * 3 / 4).max(2)
@@ -206,8 +209,8 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
             thumb_target,
             // With no cap the caches may take half of installed memory, and the index has no entry limit.
             if uncapped { (sys.total_ram_mb as usize / 2).max(512) } else { cache_cap },
-            true,
-            true,
+            perf.background_indexing,
+            perf.predictive_prefetch && perf.metadata_caching,
             intensity,
         )
     } else {
@@ -278,6 +281,8 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
             1500
         } else if base_intensity >= 45 {
             300
+        } else if base_intensity <= 15 {
+            16
         } else {
             64
         },
@@ -299,6 +304,8 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
             512
         } else if base_intensity >= 45 {
             192
+        } else if base_intensity <= 15 {
+            12
         } else {
             48
         },
@@ -308,6 +315,8 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
             8_192
         } else if base_intensity >= 45 {
             2_048
+        } else if base_intensity <= 15 {
+            256
         } else {
             512
         },
@@ -496,5 +505,32 @@ mod tests {
         assert!(a.index_max_entries <= b.index_max_entries);
         assert_eq!(dimmed(&b, "aggressive", Attention::Away).progress_ms, 2000);
         assert!(!dimmed(&b, "aggressive", Attention::Away).thumbnails, "out of sight: no thumbnails");
+    }
+
+    #[test]
+    fn barebones_mode_uses_minimum_footprint_even_on_high_spec_machine() {
+        let bare = Performance {
+            priority: "manual".into(),
+            max_threads: 1,
+            max_cache_mb: 8,
+            max_cpu_percent: 5,
+            max_memory_percent: 1,
+            background_indexing: false,
+            index_drives: false,
+            metadata_caching: false,
+            predictive_prefetch: false,
+            thumbnails: false,
+            ..Default::default()
+        };
+        let b = compute(&bare, &sys(32, 64, false, None));
+        assert_eq!(b.io_threads, 1);
+        assert_eq!(b.index_threads, 1);
+        assert_eq!(b.cache_mb, 8);
+        assert_eq!(b.listing_cache_dirs, 0);
+        assert!(!b.background_indexing);
+        assert!(!b.prefetch);
+        assert!(!b.thumbnails);
+        assert!(b.intensity <= 10);
+        assert_eq!(b.folder_fill_limit, 12);
     }
 }
