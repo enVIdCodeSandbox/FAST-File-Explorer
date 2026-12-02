@@ -54,12 +54,7 @@ jobs:
           path: /tmp/apt-cache
           key: apt-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Install Linux dependencies
-        run: |
-          mkdir -p /tmp/apt-cache/partial
-          sudo rm -f /etc/apt/apt.conf.d/docker-clean
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives=/tmp/apt-cache libwebkit2gtk-4.1-dev build-essential clang lld curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-          sudo rm -rf /tmp/apt-cache/partial /tmp/apt-cache/lock
+        run: bash scripts/ci-linux-deps.sh
       - name: Test the engine and the desktop shell
         run: cargo test --workspace
       - run: npm ci
@@ -152,12 +147,7 @@ jobs:
           key: apt-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Install Linux dependencies
         if: startsWith(matrix.os, 'ubuntu')
-        run: |
-          mkdir -p /tmp/apt-cache/partial
-          sudo rm -f /etc/apt/apt.conf.d/docker-clean
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives=/tmp/apt-cache libwebkit2gtk-4.1-dev build-essential clang lld curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-          sudo rm -rf /tmp/apt-cache/partial /tmp/apt-cache/lock
+        run: bash scripts/ci-linux-deps.sh
       - run: npm ci
       # macOS: try the signing certificate in a throwaway keychain first. If it cannot be
       # imported (wrong base64, wrong password, no private key) the build goes ahead
