@@ -588,6 +588,8 @@ export interface CacheEntry {
   items: number;
   rebuildable: boolean;
   active?: boolean;
+  scanItems?: number;
+  scanBytes?: number;
 }
 
 export type CopyMethod = "native" | "robocopy" | "rsync" | "rclone" | "smb" | "nfs";

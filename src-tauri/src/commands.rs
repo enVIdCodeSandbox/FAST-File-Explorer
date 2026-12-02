@@ -1435,11 +1435,15 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     let cap = budget.index_max_entries;
     let per_root_cap = if cap == 0 { 0 } else { (cap / roots.len().max(1)).max(cap / 3) };
     st.cache_activity.index_scan_progress.store(0, Ordering::Relaxed);
+    st.cache_activity.index_scan_bytes.store(0, Ordering::Relaxed);
     st.mark_cache_write("index");
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
+                if st.shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
                 let i = next.fetch_add(1, Ordering::SeqCst);
                 let Some(root) = roots.get(i) else { break };
                 let idx = Index::scan(
@@ -1447,9 +1451,10 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
                     &ScanOptions {
                         threads: per_root_threads,
                         max_entries: per_root_cap,
+                        cancel: Some(&st.shutdown),
                         skip: index_skip(st),
                         progress: Some(&st.cache_activity.index_scan_progress),
-                        ..Default::default()
+                        progress_bytes: Some(&st.cache_activity.index_scan_bytes),
                     },
                 );
                 let _ = idx.save(&part_file(st, root));
@@ -3705,6 +3710,10 @@ pub struct CacheEntry {
     rebuildable: bool,
     /// True while this cache is actively being written or indexed.
     active: bool,
+    /// Live entries scanned during the current background rebuild pass (even before replacing an existing index).
+    scan_items: u64,
+    /// Live metadata bytes accumulated during the current background rebuild pass.
+    scan_bytes: u64,
 }
 
 const CACHE_IDS: [&str; 11] = [
@@ -3737,7 +3746,7 @@ fn entry_is_active(st: &crate::state::AppState, id: &str, now_ms: u64) -> bool {
 
 fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Option<CacheEntry> {
     let active = entry_is_active(st, id, now_ms);
-    let make = |label, description, disk_bytes, memory_bytes, items, rebuildable| CacheEntry {
+    let make_with_scan = |label, description, disk_bytes, memory_bytes, items, rebuildable, scan_items, scan_bytes| CacheEntry {
         id: CACHE_IDS.iter().copied().find(|&c| c == id).unwrap_or("scratch"),
         label,
         description,
@@ -3746,6 +3755,11 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
         items,
         rebuildable,
         active,
+        scan_items,
+        scan_bytes,
+    };
+    let make = |label, description, disk_bytes, memory_bytes, items, rebuildable| {
+        make_with_scan(label, description, disk_bytes, memory_bytes, items, rebuildable, 0, 0)
     };
     Some(match id {
         "thumbnails" => {
@@ -3762,18 +3776,26 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
         "index" => {
             let (disk, _) = disk_footprint(&st.paths.index);
             let idx = st.index.read().clone();
-            let scan_count = if st.index_busy.load(Ordering::Relaxed) {
+            let busy = st.index_busy.load(Ordering::Relaxed);
+            let scan_count = if busy {
                 st.cache_activity.index_scan_progress.load(Ordering::Relaxed)
             } else {
                 0
             };
-            make(
+            let scan_bytes = if busy {
+                st.cache_activity.index_scan_bytes.load(Ordering::Relaxed)
+            } else {
+                0
+            };
+            make_with_scan(
                 "Search index",
                 "Names of files on your drives, for instant search. Rebuilt in the background.",
                 disk,
                 idx.memory_bytes() as u64,
                 idx.len().max(scan_count) as u64,
                 true,
+                scan_count as u64,
+                scan_bytes,
             )
         }
         "listings" => {

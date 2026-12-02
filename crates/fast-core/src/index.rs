@@ -71,11 +71,13 @@ pub struct ScanOptions<'a> {
     pub skip: Vec<PathBuf>,
     /// Optional live counter incremented as directories are scanned.
     pub progress: Option<&'a AtomicUsize>,
+    /// Optional live estimated metadata bytes counter accumulated during scan.
+    pub progress_bytes: Option<&'a std::sync::atomic::AtomicU64>,
 }
 
 impl Default for ScanOptions<'_> {
     fn default() -> Self {
-        ScanOptions { threads: 0, max_entries: 0, cancel: None, skip: default_skip_list(), progress: None }
+        ScanOptions { threads: 0, max_entries: 0, cancel: None, skip: default_skip_list(), progress: None, progress_bytes: None }
     }
 }
 
@@ -145,6 +147,10 @@ fn scan_dir(path: &Path, ctx: &Ctx) -> Vec<Raw> {
     ctx.count.fetch_add(out.len(), Ordering::Relaxed);
     if let Some(p) = ctx.opts.progress {
         p.fetch_add(out.len(), Ordering::Relaxed);
+    }
+    if let Some(pb) = ctx.opts.progress_bytes {
+        let bytes: u64 = out.iter().map(|r| 32u64 + (r.name.len() as u64) * 2).sum();
+        pb.fetch_add(bytes, Ordering::Relaxed);
     }
 
     out.par_iter_mut().filter(|r| r.is_dir).for_each(|r| {
@@ -569,9 +575,14 @@ pub(crate) mod tests {
     fn scan_builds_preorder_tree_with_paths() {
         let d = sample_tree();
         let progress = AtomicUsize::new(0);
-        let idx = Index::scan(&[d.path().to_path_buf()], &ScanOptions { progress: Some(&progress), ..Default::default() });
+        let progress_bytes = std::sync::atomic::AtomicU64::new(0);
+        let idx = Index::scan(
+            &[d.path().to_path_buf()],
+            &ScanOptions { progress: Some(&progress), progress_bytes: Some(&progress_bytes), ..Default::default() },
+        );
         assert_eq!(idx.len(), 9); // root + 3 dirs + 5 files
         assert_eq!(progress.load(Ordering::Relaxed), 8); // 3 dirs + 5 files below root
+        assert!(progress_bytes.load(Ordering::Relaxed) > 256);
         assert!(!idx.truncated);
         for (i, n) in idx.nodes.iter().enumerate() {
             assert!(n.parent == NO_PARENT || (n.parent as usize) < i);

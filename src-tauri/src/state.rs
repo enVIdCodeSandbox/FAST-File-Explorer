@@ -208,6 +208,7 @@ pub struct CacheActivity {
     pub hardware_ms: AtomicU64,
     pub scratch_ms: AtomicU64,
     pub index_scan_progress: std::sync::atomic::AtomicUsize,
+    pub index_scan_bytes: AtomicU64,
     pub sizes_busy: std::sync::atomic::AtomicUsize,
 }
 

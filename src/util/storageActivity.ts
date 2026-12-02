@@ -1,9 +1,9 @@
 /**
  * Per-cell live telemetry tracker and micro-store for Settings -> Storage.
  *
- * Tracks write speeds (bytes/s for Disk and Memory, items/s for Items) and
- * bounded sparkline history per cache bucket while notifying ONLY the exact
- * cell or row widget whose value/rate changed.
+ * Tracks write and background scan speeds (bytes/s for Disk and Memory, items/s
+ * for Items) and bounded sparkline history per cache bucket while notifying ONLY
+ * the exact cell or row widget whose value/rate changed.
  */
 
 import type { CacheEntry } from "../api";
@@ -26,6 +26,8 @@ export interface CacheRowActivity {
   lastDisk: number;
   lastMemory: number;
   lastItems: number;
+  lastScanItems: number;
+  lastScanBytes: number;
   lastSampleMs: number;
 }
 
@@ -50,6 +52,60 @@ export interface ActivitySnapshot {
 export interface TotalsSnapshot {
   diskBytes: number;
   memoryBytes: number;
+}
+
+export interface ClearImpactInfo {
+  title: string;
+  target: string;
+  effect: string;
+  destructive: boolean;
+}
+
+const CLEAR_EFFECTS: Record<string, string> = {
+  thumbnails: "Deletes cached image, video, and document preview PNGs from disk. Thumbnails will regenerate automatically as you browse folders.",
+  index: "Removes the saved search index from disk and RAM. File search will scan folders live until background indexing finishes rebuilding it.",
+  listings: "Clears cached folder listings from memory and persistent disk storage. Revisiting folders will read directly from the drive or server again.",
+  iconpacks: "Removes downloaded custom icon packs from disk. Already-assigned custom icons keep working, and packs can be re-downloaded at any time.",
+  crashlogs: "Permanently deletes all saved diagnostic crash logs from disk.",
+  sizes: "Erases remembered subfolder sizes. Sizes will be recalculated in the background the next time you open those folders.",
+  usage: "Removes saved Disk Usage treemap snapshots. Future Disk Usage opens will re-scan folders from scratch.",
+  history: "Clears past transfer speed history used to predict copy ETAs and choose copy methods. Starts learning again from future transfers.",
+  predictions: "Erases learned navigation habits used to preload folders ahead of opening them.",
+  hardware: "Deletes the cached hardware summary shown on the About page; it is recreated automatically next time it is opened.",
+  scratch: "Removes temporary staging files left behind by administrator operations.",
+};
+
+/** Describe which cache is about to be cleared and what clearing it does. */
+export function describeClearCache(
+  entry: CacheEntry | null,
+  totals?: TotalsSnapshot,
+): ClearImpactInfo {
+  if (!entry) {
+    const scope = totals
+      ? `${formatSize(totals.diskBytes)} on disk · ${formatSize(totals.memoryBytes)} in memory`
+      : "all temporary and learned caches";
+    return {
+      title: "Clear all caches?",
+      target: `Every rebuildable cache and learned history (${scope})`,
+      effect:
+        "Deletes thumbnails, search index, folder listings, folder sizes, disk usage snapshots, hardware details, scratch files, transfer history, and folder predictions. Settings, pins, tabs, icon packs, and crash logs are kept.",
+      destructive: true,
+    };
+  }
+  const parts: string[] = [];
+  if (entry.diskBytes > 0) parts.push(`${formatSize(entry.diskBytes)} on disk`);
+  if (entry.memoryBytes > 0) parts.push(`${formatSize(entry.memoryBytes)} in memory`);
+  if (entry.items > 0) parts.push(`${formatCount(entry.items)} items`);
+  return {
+    title: `Clear ${entry.label.toLowerCase()}?`,
+    target: parts.length ? `${entry.label} (${parts.join(" · ")})` : entry.label,
+    effect:
+      CLEAR_EFFECTS[entry.id] ??
+      (entry.rebuildable
+        ? "Deletes this cache; it will rebuild automatically as you use the app."
+        : "Erases what the app learned here; it starts learning again from scratch."),
+    destructive: !entry.rebuildable || entry.id === "crashlogs",
+  };
 }
 
 export function formatBytesRate(bytesPerSec: number): string {
@@ -78,7 +134,7 @@ function appendPoint(series: number[], value: number, maxLen: number): number[] 
   return next;
 }
 
-/** Update per-column positive write rates and sparkline history for one cache entry. */
+/** Update per-column positive write/scan rates and sparkline history for one cache entry. */
 export function pushCacheSample(
   prev: CacheRowActivity | undefined,
   entry: CacheEntry,
@@ -86,6 +142,8 @@ export function pushCacheSample(
   maxLen: number = STORAGE_HISTORY_LEN,
 ): CacheRowActivity {
   const active = !!entry.active;
+  const scanItems = entry.scanItems ?? 0;
+  const scanBytes = entry.scanBytes ?? 0;
   if (!prev) {
     return {
       diskRate: 0,
@@ -99,13 +157,21 @@ export function pushCacheSample(
       lastDisk: entry.diskBytes,
       lastMemory: entry.memoryBytes,
       lastItems: entry.items,
+      lastScanItems: scanItems,
+      lastScanBytes: scanBytes,
       lastSampleMs: nowMs,
     };
   }
   const dt = Math.max(0.05, (nowMs - prev.lastSampleMs) / 1000);
   const diskRate = Math.max(0, entry.diskBytes - prev.lastDisk) / dt;
-  const memoryRate = Math.max(0, entry.memoryBytes - prev.lastMemory) / dt;
-  const itemsRate = Math.max(0, entry.items - prev.lastItems) / dt;
+  const committedMemDelta = Math.max(0, entry.memoryBytes - prev.lastMemory);
+  const scanMemDelta = scanBytes > prev.lastScanBytes ? scanBytes - prev.lastScanBytes : 0;
+  const memoryRate = (committedMemDelta > 0 ? committedMemDelta : scanMemDelta) / dt;
+
+  const committedItemDelta = Math.max(0, entry.items - prev.lastItems);
+  const scanItemDelta = scanItems > prev.lastScanItems ? scanItems - prev.lastScanItems : 0;
+  const itemsRate = (committedItemDelta > 0 ? committedItemDelta : scanItemDelta) / dt;
+
   const hasMovement = active || diskRate > 0 || memoryRate > 0 || itemsRate > 0;
   const shouldRecord = hasMovement || prev.lingerUntilMs > nowMs;
 
@@ -121,6 +187,8 @@ export function pushCacheSample(
     lastDisk: entry.diskBytes,
     lastMemory: entry.memoryBytes,
     lastItems: entry.items,
+    lastScanItems: scanItems,
+    lastScanBytes: scanBytes,
     lastSampleMs: nowMs,
   };
 }

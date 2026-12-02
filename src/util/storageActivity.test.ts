@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CacheEntry } from "../api";
 import {
   StorageActivityStore,
+  describeClearCache,
   formatBytesRate,
   formatItemsRate,
   pushCacheSample,
@@ -46,6 +47,22 @@ describe("storageActivity rates & cell-granular store", () => {
     expect(cleared.itemsRate).toBe(0);
   });
 
+  it("tracks live scanItems and scanBytes during background index rebuilds before commit", () => {
+    const s1 = pushCacheSample(
+      undefined,
+      makeRow({ diskBytes: 389_000_000, memoryBytes: 540_000_000, items: 4_460_119, active: true, scanItems: 10_000, scanBytes: 500_000 }),
+      1000,
+    );
+    const s2 = pushCacheSample(
+      s1,
+      makeRow({ diskBytes: 389_000_000, memoryBytes: 540_000_000, items: 4_460_119, active: true, scanItems: 60_000, scanBytes: 3_000_000 }),
+      2000,
+    );
+    expect(s2.itemsRate).toBe(50_000);
+    expect(s2.memoryRate).toBe(2_500_000);
+    expect(s2.diskRate).toBe(0);
+  });
+
   it("notifies only the exact changed column cell and row activity without touching unrelated cells", () => {
     const store = new StorageActivityStore();
     store.setAll(
@@ -84,5 +101,17 @@ describe("storageActivity rates & cell-granular store", () => {
     expect(onIndexMem).not.toHaveBeenCalled();
     expect(onThumbItems).not.toHaveBeenCalled();
     expect(store.getCellSnapshot("index", "items").rate).toBe(1000);
+  });
+
+  it("describes which cache will be cleared and what clearing it does", () => {
+    const idxInfo = describeClearCache(makeRow({ id: "index", diskBytes: 1000, memoryBytes: 2000, items: 400 }));
+    expect(idxInfo.title).toContain("search index");
+    expect(idxInfo.target).toContain("Search index");
+    expect(idxInfo.target).toContain("400 items");
+    expect(idxInfo.effect).toMatch(/search/i);
+
+    const allInfo = describeClearCache(null, { diskBytes: 5000, memoryBytes: 1000 });
+    expect(allInfo.title).toContain("Clear all caches");
+    expect(allInfo.effect).toMatch(/kept/i);
   });
 });

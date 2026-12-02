@@ -2,7 +2,7 @@
 // storage, shortcuts, custom actions and the raw settings editor.
 
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, type CopyMethod, type MethodsReport, type DefaultFmStatus, type ForgetReport, type Asset, type AssetKind, type CacheEntry, type CustomAction, type UserCommand, type HistoryInfo, type CrashLog } from "../api";
 import { KEYS_OFF, KEY_COMMANDS, KEY_GROUPS, MOUSE_BINDABLE, PICKER_KEYS, clashesOf, comboFrom, comboOf, commandById, keyFor, mouseComboOf, offList, piecesOf, type KeyCommand, type Pieces } from "../settings/keys";
 import { adv } from "../settings/advanced";
@@ -13,6 +13,7 @@ import { formatCount, formatSize } from "../util/format";
 import {
   STORAGE_HISTORY_LEN,
   StorageActivityStore,
+  describeClearCache,
   formatBytesRate,
   formatColumnRate,
   formatItemsRate,
@@ -491,12 +492,14 @@ function StorageSparkline({
   label,
   width = 84,
   height = 20,
+  fluid = false,
 }: {
   values: number[];
   color?: string;
   label: string;
   width?: number;
   height?: number;
+  fluid?: boolean;
 }) {
   const padded =
     values.length < STORAGE_HISTORY_LEN
@@ -507,8 +510,17 @@ function StorageSparkline({
     .map((v, i) => `${(i / Math.max(1, STORAGE_HISTORY_LEN - 1)) * width},${height - (Math.max(0, v) / top) * (height - 4) - 2}`)
     .join(" ");
   return (
-    <svg className="storage-spark" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label}>
-      <polyline points={pts} fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
+    <svg
+      className="storage-spark"
+      style={fluid ? { width: "100%", height } : undefined}
+      width={fluid ? undefined : width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={label}
+    >
+      <polyline points={pts} fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }
@@ -534,7 +546,7 @@ const StorageMetricCell = memo(function StorageMetricCell({
   );
 });
 
-const StorageRowActivity = memo(function StorageRowActivity({
+const StorageRowActivityToggle = memo(function StorageRowActivityToggle({
   id,
   store,
 }: {
@@ -546,7 +558,6 @@ const StorageRowActivity = memo(function StorageRowActivity({
   const act = useSyncExternalStore(subscribe, getSnapshot);
   if (!act.visible) return null;
 
-  // Pick normalized peak series across disk/memory/items for the collapsed preview sparkline.
   const norm = (arr: number[]) => {
     const peak = Math.max(1, ...arr);
     return arr.map((v) => v / peak);
@@ -564,7 +575,7 @@ const StorageRowActivity = memo(function StorageRowActivity({
   if (act.memoryRate > 0) summaryParts.push(`RAM ${formatBytesRate(act.memoryRate)}`);
   if (act.itemsRate > 0) summaryParts.push(formatItemsRate(act.itemsRate));
   if (summaryParts.length === 0) {
-    summaryParts.push(act.active ? "Indexing…" : formatItemsRate(0));
+    summaryParts.push(act.active ? "Scanning…" : formatItemsRate(0));
   }
 
   return (
@@ -577,66 +588,151 @@ const StorageRowActivity = memo(function StorageRowActivity({
         title={act.expanded ? "Hide per-column write graphs" : "Expand per-column write graphs"}
       >
         {act.active && <span className="storage-live-dot" aria-hidden="true" />}
-        <StorageSparkline values={combined} label="Write activity sparkline" width={72} height={16} />
+        <StorageSparkline values={combined} label="Write activity sparkline" width={64} height={15} />
         <span className="storage-activity-rate">{summaryParts.join(" · ")}</span>
         <span className="storage-activity-chev" aria-hidden="true">{act.expanded ? "▾" : "▸"}</span>
       </button>
-      {act.expanded && (
+    </div>
+  );
+});
+
+const StorageRowExpandedDrawer = memo(function StorageRowExpandedDrawer({
+  id,
+  store,
+}: {
+  id: string;
+  store: StorageActivityStore;
+}) {
+  const subscribe = useCallback((cb: () => void) => store.subscribeActivity(id, cb), [store, id]);
+  const getSnapshot = useCallback(() => store.getActivitySnapshot(id), [store, id]);
+  const act = useSyncExternalStore(subscribe, getSnapshot);
+  if (!act.visible || !act.expanded) return null;
+
+  return (
+    <tr className="storage-graph-row" data-cache-graph={id}>
+      <td colSpan={5}>
         <div className="storage-expanded">
           <div className="storage-series-card">
             <div className="storage-series-head">
               <span>On disk</span>
               <strong>{formatBytesRate(act.diskRate)}</strong>
             </div>
-            <StorageSparkline values={act.diskHistory} color="#e5c07b" label="On disk write rate" width={120} height={26} />
+            <StorageSparkline values={act.diskHistory} color="#e5c07b" label="On disk write rate" width={140} height={24} fluid />
           </div>
           <div className="storage-series-card">
             <div className="storage-series-head">
               <span>In memory</span>
               <strong>{formatBytesRate(act.memoryRate)}</strong>
             </div>
-            <StorageSparkline values={act.memoryHistory} color="#5aa9ff" label="In memory write rate" width={120} height={26} />
+            <StorageSparkline values={act.memoryHistory} color="#5aa9ff" label="In memory write rate" width={140} height={24} fluid />
           </div>
           <div className="storage-series-card">
             <div className="storage-series-head">
               <span>Items</span>
               <strong>{formatItemsRate(act.itemsRate)}</strong>
             </div>
-            <StorageSparkline values={act.itemsHistory} color="#3fd08b" label="Items write rate" width={120} height={26} />
+            <StorageSparkline values={act.itemsHistory} color="#3fd08b" label="Items write/scan rate" width={140} height={24} fluid />
           </div>
         </div>
-      )}
-    </div>
+      </td>
+    </tr>
   );
 });
+
+function ClearConfirmBox({
+  entry,
+  totals,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  entry: CacheEntry | null;
+  totals: { diskBytes: number; memoryBytes: number };
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const info = describeClearCache(entry, totals);
+  return (
+    <div
+      className="storage-confirm"
+      role="alertdialog"
+      aria-label={info.title}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <div className="storage-confirm-text">
+        <strong>{info.title}</strong>
+        <span className="storage-confirm-target">Cache: {info.target}</span>
+        <span className="muted">{info.effect}</span>
+      </div>
+      <div className="storage-confirm-actions">
+        <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="primary" autoFocus disabled={busy} onClick={onConfirm}>
+          {busy ? "Clearing…" : entry ? `Clear ${entry.label}` : "Clear all"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 const StorageRow = memo(function StorageRow({
   id,
   store,
-  onClear,
+  confirming,
+  clearingBusy,
+  onAskClear,
+  onConfirmClear,
+  onCancelClear,
 }: {
   id: string;
   store: StorageActivityStore;
-  onClear: (entry: CacheEntry) => void;
+  confirming: boolean;
+  clearingBusy: boolean;
+  onAskClear: (entry: CacheEntry) => void;
+  onConfirmClear: () => void;
+  onCancelClear: () => void;
 }) {
   const entry = store.getEntry(id);
   if (!entry) return null;
   return (
-    <tr data-cache={id}>
-      <th scope="row">
-        {entry.label}
-        <span className="muted">{entry.description}</span>
-        <StorageRowActivity id={id} store={store} />
-      </th>
-      <StorageMetricCell id={id} col="disk" store={store} />
-      <StorageMetricCell id={id} col="memory" store={store} />
-      <StorageMetricCell id={id} col="items" store={store} />
-      <td>
-        <button className="secondary" onClick={() => onClear(entry)}>
-          Clear
-        </button>
-      </td>
-    </tr>
+    <Fragment>
+      <tr data-cache={id}>
+        <th scope="row">
+          {entry.label}
+          <span className="muted">{entry.description}</span>
+          <StorageRowActivityToggle id={id} store={store} />
+        </th>
+        <StorageMetricCell id={id} col="disk" store={store} />
+        <StorageMetricCell id={id} col="memory" store={store} />
+        <StorageMetricCell id={id} col="items" store={store} />
+        <td>
+          <button type="button" className="secondary" onClick={() => onAskClear(entry)}>
+            Clear
+          </button>
+        </td>
+      </tr>
+      <StorageRowExpandedDrawer id={id} store={store} />
+      {confirming && (
+        <tr className="storage-confirm-row" data-cache-confirm={id}>
+          <td colSpan={5}>
+            <ClearConfirmBox
+              entry={entry}
+              totals={store.getTotals()}
+              busy={clearingBusy}
+              onConfirm={onConfirmClear}
+              onCancel={onCancelClear}
+            />
+          </td>
+        </tr>
+      )}
+    </Fragment>
   );
 });
 
@@ -659,6 +755,8 @@ export function StoragePanel() {
   const rowIds = useSyncExternalStore(activityStore.subscribeList, activityStore.getRowMetaList);
   const [loaded, setLoaded] = useState(false);
   const [history, setHistory] = useState<HistoryInfo | null>(null);
+  const [pendingClear, setPendingClear] = useState<CacheEntry | "all" | null>(null);
+  const [clearingBusy, setClearingBusy] = useState(false);
   const { showToast } = useStore.getState();
 
   const reload = useCallback(() => {
@@ -705,25 +803,28 @@ export function StoragePanel() {
     };
   }, [loaded, activityStore]);
 
-  const clear = useCallback(async (row: CacheEntry | null) => {
-    const what = row ? row.label.toLowerCase() : "every cache";
-    const r = await ask({
-      title: `Clear ${what}?`,
-      message: row
-        ? row.rebuildable
-          ? "It is rebuilt automatically as you use the app."
-          : "The app forgets what it learned from you here; it starts learning again from scratch."
-        : "Removes all of the above. Settings, pins and tabs are kept.",
-      buttons: [
-        { id: "ok", label: "Clear", primary: true },
-        { id: "cancel", label: "Cancel" },
-      ],
+  const askClear = useCallback((target: CacheEntry | "all") => {
+    setPendingClear((prev) => {
+      if (target === "all") return prev === "all" ? null : "all";
+      return prev && prev !== "all" && prev.id === target.id ? null : target;
     });
-    if (r?.button !== "ok") return;
-    await api.clearCache(row ? row.id : "all").catch((e) => showToast(String(e)));
-    showToast("Cleared.");
-    reload();
-  }, [reload, showToast]);
+  }, []);
+
+  const executeClear = useCallback(async () => {
+    if (!pendingClear) return;
+    const id = pendingClear === "all" ? "all" : pendingClear.id;
+    setClearingBusy(true);
+    try {
+      await api.clearCache(id);
+      setPendingClear(null);
+      showToast("Cleared.");
+      reload();
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      setClearingBusy(false);
+    }
+  }, [pendingClear, reload, showToast]);
 
   const [crashes, setCrashes] = useState<CrashLog[]>([]);
   const [crashDir, setCrashDir] = useState("");
@@ -790,7 +891,16 @@ export function StoragePanel() {
         </thead>
         <tbody>
           {rowIds.map((id) => (
-            <StorageRow key={id} id={id} store={activityStore} onClear={(entry) => void clear(entry)} />
+            <StorageRow
+              key={id}
+              id={id}
+              store={activityStore}
+              confirming={!!pendingClear && pendingClear !== "all" && pendingClear.id === id}
+              clearingBusy={clearingBusy}
+              onAskClear={(entry) => askClear(entry)}
+              onConfirmClear={() => void executeClear()}
+              onCancelClear={() => setPendingClear(null)}
+            />
           ))}
         </tbody>
         <tfoot>
@@ -800,11 +910,24 @@ export function StoragePanel() {
             <StorageFooterTotalCell col="memoryBytes" store={activityStore} />
             <td />
             <td>
-              <button className="secondary" onClick={() => void clear(null)}>
+              <button type="button" className="secondary" onClick={() => askClear("all")}>
                 Clear all
               </button>
             </td>
           </tr>
+          {pendingClear === "all" && (
+            <tr className="storage-confirm-row" data-cache-confirm="all">
+              <td colSpan={5}>
+                <ClearConfirmBox
+                  entry={null}
+                  totals={activityStore.getTotals()}
+                  busy={clearingBusy}
+                  onConfirm={() => void executeClear()}
+                  onCancel={() => setPendingClear(null)}
+                />
+              </td>
+            </tr>
+          )}
         </tfoot>
       </table>
       {history && history.records > 0 && (
