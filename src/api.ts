@@ -1275,6 +1275,8 @@ export const api = {
   diskSmartAdmin: (device: string) => invoke<FullReport>("disk_smart_admin", { device }),
   resourceUsage: () => invoke<ResourceUsage>("resource_usage"),
   compactMemory: () => invoke<[number, number]>("compact_memory"),
+  webviewMemoryHint: (lowMemory: boolean, suspend: boolean, trimBackend: "none" | "soft" | "aggressive") =>
+    invoke<void>("webview_memory_hint", { lowMemory, suspend, trimBackend }),
   locksList: () => invoke<LocksState>("locks_list"),
   lockAdd: (path: string, passcode: string, mainPassword?: string) => invoke<LocksState>("lock_add", { path, passcode, mainPassword }),
   lockUnlock: (path: string, passcode: string) => invoke<boolean>("lock_unlock", { path, passcode }),

@@ -11,6 +11,7 @@ const MENU_OPEN: &str = "tray-open";
 const MENU_QUIT: &str = "tray-quit";
 
 pub fn restore_main_window(app: &AppHandle) {
+    crate::webview_perf::set_window_suspended(app, "main", false);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();

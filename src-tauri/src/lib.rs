@@ -24,6 +24,7 @@ mod tools;
 #[cfg_attr(not(desktop), allow(unused))]
 mod update;
 mod theme;
+mod webview_perf;
 
 use fast_core::history::History;
 use fast_core::predict::Predictor;
@@ -257,6 +258,10 @@ pub fn run() {
             #[cfg(desktop)]
             if matches!(event, tauri::WindowEvent::Moved(_)) {
                 merge::moved(window);
+            }
+            #[cfg(desktop)]
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(true)) {
+                webview_perf::set_window_suspended(window.app_handle(), "main", false);
             }
             #[cfg(desktop)]
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {
@@ -514,6 +519,7 @@ pub fn run() {
             commands::delete_guard_check,
             commands::resource_usage,
             commands::compact_memory,
+            commands::webview_memory_hint,
             commands::open_metrics_window,
             metrics::metrics_set_active,
             metrics::metrics_reset,

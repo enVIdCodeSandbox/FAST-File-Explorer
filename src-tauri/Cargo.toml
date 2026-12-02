@@ -71,5 +71,9 @@ ureq = "3"
 [target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))'.dependencies]
 sysinfo = { version = "0.33", default-features = false, features = ["component"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [dev-dependencies]
 tempfile = "3"

@@ -9,20 +9,21 @@
 import type { Settings } from "../api";
 import { adv } from "../settings/advanced";
 
-export type UnloadLevel = "off" | "light" | "balanced" | "aggressive";
-export const UNLOAD_LEVELS: UnloadLevel[] = ["off", "light", "balanced", "aggressive"];
+export type UnloadLevel = "off" | "minimal" | "light" | "balanced" | "aggressive";
+export const UNLOAD_LEVELS: UnloadLevel[] = ["off", "minimal", "light", "balanced", "aggressive"];
 
 /** The setting: a level, or "auto" to follow the performance level. */
 export const UNLOAD_KEY = "perf.uiUnload";
 
 /**
- * "auto" follows how much memory the performance level lets the app keep: a level with a big cache is for a machine
- * with room to spare, so nothing is unloaded; a small cache means every megabyte counts. Phones are never "off".
+ * "auto" follows how much memory the performance level lets the app keep: a level with a big cache keeps the UI
+ * mounted for immediate return while still trimming stale background caches ("minimal"), whereas smaller caches unload
+ * everything non-essential much sooner ("aggressive"). Phones are at least "light".
  */
 export function autoLevel(settings: Settings | null | undefined, mobile = false): UnloadLevel {
   const mb = settings?.performance.maxCacheMb ?? 256;
-  let level: UnloadLevel = mb === 0 || mb >= 2048 ? "off" : mb >= 768 ? "light" : mb >= 128 ? "balanced" : "aggressive";
-  if (mobile && level === "off") level = "light";
+  let level: UnloadLevel = mb === 0 || mb >= 2048 ? "minimal" : mb >= 768 ? "light" : mb >= 128 ? "balanced" : "aggressive";
+  if (mobile && level === "minimal") level = "light";
   return level;
 }
 
@@ -32,22 +33,81 @@ export function unloadLevelOf(settings: Settings | null | undefined, mobile = fa
 }
 
 export interface UnloadPlan {
-  /** How long the window must stay out of sight before the interface comes down. Null: never. */
+  /** How long the window must stay out of sight before unloading begins. Null: never. */
   afterMs: number | null;
-  /** Also let go of pictures held for the file list. */
+  /** Unmount the main UI tree while hidden (false on "minimal" for immediate loading). */
+  unmountUi: boolean;
+  /** Trim or clear decoded preview pictures in the frontend cache. */
   dropPictures: boolean;
+  /** How many decoded blob URLs to retain after dropping (0 = drop all). */
+  keepPictures: number;
+  /** How aggressively to trim module-level JS lookup caches and tab history bloat. */
+  clearJsCaches: "none" | "trim" | "all";
+  /** Hint WebView2 to lower its target memory level. */
+  lowMemoryTarget: boolean;
+  /** Ask WebView2 to suspend the renderer while hidden/minimized. */
+  suspendWebview: boolean;
+  /** Backend RAM trim policy when unloading. */
+  trimBackendRam: "none" | "soft" | "aggressive";
 }
 
 export function planFor(level: UnloadLevel): UnloadPlan {
   switch (level) {
     case "off":
-      return { afterMs: null, dropPictures: false };
+      return {
+        afterMs: null,
+        unmountUi: false,
+        dropPictures: false,
+        keepPictures: Infinity,
+        clearJsCaches: "none",
+        lowMemoryTarget: false,
+        suspendWebview: false,
+        trimBackendRam: "none",
+      };
+    case "minimal":
+      return {
+        afterMs: 120_000,
+        unmountUi: false,
+        dropPictures: true,
+        keepPictures: 150,
+        clearJsCaches: "trim",
+        lowMemoryTarget: true,
+        suspendWebview: false,
+        trimBackendRam: "soft",
+      };
     case "light":
-      return { afterMs: 5 * 60_000, dropPictures: false };
+      return {
+        afterMs: 180_000,
+        unmountUi: true,
+        dropPictures: true,
+        keepPictures: 40,
+        clearJsCaches: "trim",
+        lowMemoryTarget: true,
+        suspendWebview: false,
+        trimBackendRam: "soft",
+      };
     case "balanced":
-      return { afterMs: 60_000, dropPictures: true };
+      return {
+        afterMs: 45_000,
+        unmountUi: true,
+        dropPictures: true,
+        keepPictures: 0,
+        clearJsCaches: "all",
+        lowMemoryTarget: true,
+        suspendWebview: true,
+        trimBackendRam: "soft",
+      };
     case "aggressive":
-      return { afterMs: 10_000, dropPictures: true };
+      return {
+        afterMs: 5_000,
+        unmountUi: true,
+        dropPictures: true,
+        keepPictures: 0,
+        clearJsCaches: "all",
+        lowMemoryTarget: true,
+        suspendWebview: true,
+        trimBackendRam: "aggressive",
+      };
   }
 }
 
@@ -74,11 +134,14 @@ export interface UnloaderHooks {
   before?: () => void;
   after?: () => void;
   dropPictures?: () => void;
+  onUnload?: (plan: UnloadPlan) => void;
+  onRestore?: () => void;
 }
 
 /** Watch the page's visibility. Returns a function that stops watching. */
 export function startUnloader(hooks: UnloaderHooks, doc: Document = document): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let unloaded = false;
   const clear = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
@@ -86,10 +149,16 @@ export function startUnloader(hooks: UnloaderHooks, doc: Document = document): (
   const check = () => {
     clear();
     if (doc.visibilityState === "visible") {
-      if (suspended) {
+      const wasSuspended = suspended;
+      const wasUnloaded = unloaded;
+      unloaded = false;
+      if (wasSuspended) {
         setSuspended(false);
         hooks.after?.();
         setTimeout(() => (resumedSelection = null), 3000);
+      }
+      if (wasSuspended || wasUnloaded) {
+        hooks.onRestore?.();
       }
       return;
     }
@@ -98,15 +167,20 @@ export function startUnloader(hooks: UnloaderHooks, doc: Document = document): (
     timer = setTimeout(() => {
       timer = undefined;
       if (doc.visibilityState === "visible") return;
-      hooks.before?.();
+      unloaded = true;
+      if (plan.unmountUi) {
+        hooks.before?.();
+        setSuspended(true);
+      }
       if (plan.dropPictures) hooks.dropPictures?.();
-      setSuspended(true);
+      hooks.onUnload?.(plan);
     }, plan.afterMs);
   };
   doc.addEventListener("visibilitychange", check);
   return () => {
     doc.removeEventListener("visibilitychange", check);
     clear();
+    unloaded = false;
     setSuspended(false);
   };
 }

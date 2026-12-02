@@ -3116,10 +3116,28 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
         }
         *st.budget.write() = budget.clone();
         let _ = app.emit("budget-changed", budget.clone());
+        crate::webview_perf::set_memory_target(app, budget.intensity <= 20 || attention == resources::Attention::Away);
+        if attention == resources::Attention::Active {
+            crate::webview_perf::set_window_suspended(app, "main", false);
+        }
         if entering && attention == resources::Attention::Away {
-            // Out of sight: flush pending Tier 2 writes, trim RAM only (keep persistent disk cache).
+            // Out of sight: flush pending Tier 2 writes, then trim RAM according to the active performance tier.
             schedule_folder_cache_flush(st);
-            st.listings.lock().trim_ram(32);
+            if budget.intensity <= 15 {
+                st.listings.lock().clear_ram();
+                st.folder_sizes.lock().clear();
+            } else {
+                let keep = if budget.intensity >= 95 {
+                    128
+                } else if budget.intensity > 75 {
+                    64
+                } else if budget.intensity > 45 {
+                    24
+                } else {
+                    8
+                };
+                st.listings.lock().trim_ram(keep);
+            }
             trimmed_ram = true;
         }
         if trimmed_ram || budget.intensity <= 15 {
@@ -3767,6 +3785,49 @@ pub async fn compact_memory(state: State<'_, Shared>) -> CmdResult<(u64, u64)> {
         Ok((before, read(&st)))
     })
     .await
+}
+
+/// Hint the WebView2 runtime and backend RAM caches during UI unload/restore.
+#[tauri::command]
+pub async fn webview_memory_hint(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    low_memory: bool,
+    suspend: bool,
+    trim_backend: String,
+) -> CmdResult<()> {
+    crate::webview_perf::set_memory_target(&app, low_memory);
+    if suspend {
+        crate::webview_perf::set_window_suspended(&app, "main", true);
+    } else if !low_memory {
+        crate::webview_perf::set_window_suspended(&app, "main", false);
+    }
+    let st = state.inner().clone();
+    match trim_backend.as_str() {
+        "aggressive" => {
+            blocking(move || {
+                schedule_folder_cache_flush(&st);
+                st.listings.lock().clear_ram();
+                st.folder_sizes.lock().clear();
+                fast_core::browse::clear_cache();
+                fast_core::proc::trim_memory();
+                Ok(())
+            })
+            .await
+        }
+        "soft" => {
+            blocking(move || {
+                schedule_folder_cache_flush(&st);
+                let keep = if st.budget.read().intensity >= 75 { 64 } else { 16 };
+                st.listings.lock().trim_ram(keep);
+                fast_core::browse::clear_cache();
+                fast_core::proc::trim_memory();
+                Ok(())
+            })
+            .await
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Size of a file or of everything in a folder, and the number of files.
@@ -4722,6 +4783,19 @@ pub async fn import_settings(app: AppHandle, state: State<'_, Shared>, json: Str
 }
 
 
+fn with_perf_args<'a>(
+    builder: tauri::WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    #[cfg(target_os = "windows")]
+    {
+        builder.additional_browser_args(crate::webview_perf::BROWSER_ARGS)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        builder
+    }
+}
+
 /// Open another window showing `location` in its only tab, near the given
 /// screen position. Used when a tab is dragged out of the tab bar.
 #[tauri::command]
@@ -4732,7 +4806,7 @@ pub async fn open_window(app: AppHandle, state: State<'_, Shared>, location: Str
     }
     let n = state.next_id.fetch_add(1, Ordering::Relaxed);
     let script = format!("window.__OPEN__ = {};", serde_json::to_string(&location).map_err(err)?);
-    let mut builder = WebviewWindowBuilder::new(&app, format!("window-{n}"), WebviewUrl::App("index.html".into()))
+    let mut builder = with_perf_args(WebviewWindowBuilder::new(&app, format!("window-{n}"), WebviewUrl::App("index.html".into())))
         .title("FAST File Explorer")
         .inner_size(1100.0, 720.0)
         .min_inner_size(520.0, 360.0)
@@ -4837,7 +4911,7 @@ fn open_detached(app: &AppHandle, kind: &'static str, title: &str, size: (f64, f
         w.set_focus().map_err(err)?;
         return Ok(());
     }
-    let win = WebviewWindowBuilder::new(app, kind, WebviewUrl::App("index.html".into()))
+    let win = with_perf_args(WebviewWindowBuilder::new(app, kind, WebviewUrl::App("index.html".into())))
         .title(title)
         .inner_size(size.0, size.1)
         .min_inner_size(min.0, min.1)
@@ -4895,7 +4969,7 @@ pub async fn open_terminal_window(app: AppHandle, sid: String, x: Option<f64>, y
         return Ok(());
     }
     let script = format!("window.__VIEW__ = 'terminal'; window.__SID__ = {};", serde_json::to_string(&sid).map_err(err)?);
-    let mut builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+    let mut builder = with_perf_args(WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into())))
         .title("Terminal - FAST File Explorer")
         .inner_size(820.0, 520.0)
         .min_inner_size(360.0, 220.0)
