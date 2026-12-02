@@ -5,6 +5,7 @@ import {
   describeClearCache,
   formatBytesRate,
   formatItemsRate,
+  formatWritesRate,
   pushCacheSample,
 } from "./storageActivity";
 
@@ -31,6 +32,10 @@ describe("storageActivity rates & cell-granular store", () => {
     expect(formatItemsRate(1)).toBe("1 item/s");
     expect(formatItemsRate(0.25)).toBe("15 items/min");
     expect(formatItemsRate(4520)).toBe("4,520 items/s");
+
+    expect(formatWritesRate(0)).toBe("0 writes/min");
+    expect(formatWritesRate(1)).toBe("1 write/min");
+    expect(formatWritesRate(24)).toBe("24 writes/min");
   });
 
   it("computes positive per-second rates and clamps drops (such as Clear) to zero", () => {
@@ -113,5 +118,22 @@ describe("storageActivity rates & cell-granular store", () => {
     const allInfo = describeClearCache(null, { diskBytes: 5000, memoryBytes: 1000 });
     expect(allInfo.title).toContain("Clear all caches");
     expect(allInfo.effect).toMatch(/kept/i);
+  });
+
+  it("keeps graph toggles available for every section and tracks write frequency & peak rates", () => {
+    const store = new StorageActivityStore();
+    store.setAll([makeRow({ id: "thumbnails", label: "Thumbnails", writeCount: 2 })], 1000);
+    const snap0 = store.getActivitySnapshot("thumbnails");
+    expect(snap0.visible).toBe(true);
+    expect(snap0.totalWrites).toBe(2);
+
+    store.applyUpdates(
+      [makeRow({ id: "thumbnails", label: "Thumbnails", diskBytes: 3000, writeCount: 5 })],
+      2000,
+    );
+    const snap1 = store.getActivitySnapshot("thumbnails");
+    expect(snap1.writesRate).toBe(180);
+    expect(snap1.totalWrites).toBe(5);
+    expect(snap1.diskPeak).toBe(2000);
   });
 });

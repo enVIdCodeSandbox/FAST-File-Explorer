@@ -192,54 +192,56 @@ pub struct AppState {
 
 pub type Shared = Arc<AppState>;
 
-/// Lock-free active-write timestamps (ms since `AppState::started` + 1) and live progress counters
-/// so the Settings > Storage live monitor only re-measures caches currently being written.
+#[derive(Default)]
+struct BucketActivity {
+    last_ms: AtomicU64,
+    writes: AtomicU64,
+}
+
+/// Lock-free active-write timestamps (ms since `AppState::started` + 1), monotonic write counts,
+/// and live progress counters so Settings > Storage can show live write rates and frequency per section.
 #[derive(Default)]
 pub struct CacheActivity {
-    pub thumbnails_ms: AtomicU64,
-    pub index_ms: AtomicU64,
-    pub listings_ms: AtomicU64,
-    pub iconpacks_ms: AtomicU64,
-    pub crashlogs_ms: AtomicU64,
-    pub sizes_ms: AtomicU64,
-    pub usage_ms: AtomicU64,
-    pub history_ms: AtomicU64,
-    pub predictions_ms: AtomicU64,
-    pub hardware_ms: AtomicU64,
-    pub scratch_ms: AtomicU64,
+    buckets: [BucketActivity; 11],
     pub index_scan_progress: std::sync::atomic::AtomicUsize,
     pub index_scan_bytes: AtomicU64,
     pub sizes_busy: std::sync::atomic::AtomicUsize,
 }
 
 impl CacheActivity {
-    fn slot(&self, id: &str) -> Option<&AtomicU64> {
-        match id {
-            "thumbnails" => Some(&self.thumbnails_ms),
-            "index" => Some(&self.index_ms),
-            "listings" => Some(&self.listings_ms),
-            "iconpacks" => Some(&self.iconpacks_ms),
-            "crashlogs" => Some(&self.crashlogs_ms),
-            "sizes" => Some(&self.sizes_ms),
-            "usage" => Some(&self.usage_ms),
-            "history" => Some(&self.history_ms),
-            "predictions" => Some(&self.predictions_ms),
-            "hardware" => Some(&self.hardware_ms),
-            "scratch" => Some(&self.scratch_ms),
-            _ => None,
-        }
+    fn slot_index(id: &str) -> Option<usize> {
+        Some(match id {
+            "thumbnails" => 0,
+            "index" => 1,
+            "listings" => 2,
+            "iconpacks" => 3,
+            "crashlogs" => 4,
+            "sizes" => 5,
+            "usage" => 6,
+            "history" => 7,
+            "predictions" => 8,
+            "hardware" => 9,
+            "scratch" => 10,
+            _ => return None,
+        })
     }
 
     pub fn mark(&self, id: &str, now_ms: u64) {
-        if let Some(s) = self.slot(id) {
-            s.store(now_ms.max(1), std::sync::atomic::Ordering::Relaxed);
+        if let Some(i) = Self::slot_index(id) {
+            self.buckets[i].last_ms.store(now_ms.max(1), std::sync::atomic::Ordering::Relaxed);
+            self.buckets[i].writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
     pub fn is_recent(&self, id: &str, now_ms: u64, window_ms: u64) -> bool {
-        let Some(s) = self.slot(id) else { return false };
-        let last = s.load(std::sync::atomic::Ordering::Relaxed);
+        let Some(i) = Self::slot_index(id) else { return false };
+        let last = self.buckets[i].last_ms.load(std::sync::atomic::Ordering::Relaxed);
         last > 0 && now_ms.saturating_sub(last) <= window_ms
+    }
+
+    pub fn write_count(&self, id: &str) -> u64 {
+        let Some(i) = Self::slot_index(id) else { return 0 };
+        self.buckets[i].writes.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

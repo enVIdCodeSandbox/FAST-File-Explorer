@@ -4034,6 +4034,8 @@ pub struct CacheEntry {
     scan_items: u64,
     /// Live metadata bytes accumulated during the current background rebuild pass.
     scan_bytes: u64,
+    /// Monotonic write/update count for this cache section in the current session.
+    write_count: u64,
 }
 
 const CACHE_IDS: [&str; 11] = [
@@ -4066,6 +4068,7 @@ fn entry_is_active(st: &crate::state::AppState, id: &str, now_ms: u64) -> bool {
 
 fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Option<CacheEntry> {
     let active = entry_is_active(st, id, now_ms);
+    let write_count = st.cache_activity.write_count(id);
     let make_with_scan = |label, description, disk_bytes, memory_bytes, items, rebuildable, scan_items, scan_bytes| CacheEntry {
         id: CACHE_IDS.iter().copied().find(|&c| c == id).unwrap_or("scratch"),
         label,
@@ -4077,6 +4080,7 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
         active,
         scan_items,
         scan_bytes,
+        write_count,
     };
     let make = |label, description, disk_bytes, memory_bytes, items, rebuildable| {
         make_with_scan(label, description, disk_bytes, memory_bytes, items, rebuildable, 0, 0)
@@ -5300,8 +5304,10 @@ mod cache_activity_tests {
         assert!(!act.is_recent("thumbnails", 1000, 2500));
         assert!(!act.is_recent("index", 5000, 2500));
         for id in CACHE_IDS {
+            let before = act.write_count(id);
             act.mark(id, 6000);
             assert!(act.is_recent(id, 6100, 2500), "slot {id} must record activity");
+            assert_eq!(act.write_count(id), before + 1);
         }
     }
 }

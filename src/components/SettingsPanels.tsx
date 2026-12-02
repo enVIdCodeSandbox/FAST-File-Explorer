@@ -17,6 +17,7 @@ import {
   formatBytesRate,
   formatColumnRate,
   formatItemsRate,
+  formatWritesRate,
   type StorageColumn,
 } from "../util/storageActivity";
 import { ALL_METHODS, METHOD_NAME, METHOD_NOTE, jobGroup } from "../util/methods";
@@ -574,8 +575,9 @@ const StorageRowActivityToggle = memo(function StorageRowActivityToggle({
   if (act.diskRate > 0) summaryParts.push(`Disk ${formatBytesRate(act.diskRate)}`);
   if (act.memoryRate > 0) summaryParts.push(`RAM ${formatBytesRate(act.memoryRate)}`);
   if (act.itemsRate > 0) summaryParts.push(formatItemsRate(act.itemsRate));
+  if (act.writesRate > 0) summaryParts.push(formatWritesRate(act.writesRate));
   if (summaryParts.length === 0) {
-    summaryParts.push(act.active ? "Scanning…" : formatItemsRate(0));
+    summaryParts.push(act.active ? "Active…" : act.totalWrites > 0 ? `${formatCount(act.totalWrites)} writes` : "Write graph");
   }
 
   return (
@@ -588,7 +590,7 @@ const StorageRowActivityToggle = memo(function StorageRowActivityToggle({
         title={act.expanded ? "Hide per-column write graphs" : "Expand per-column write graphs"}
       >
         {act.active && <span className="storage-live-dot" aria-hidden="true" />}
-        <StorageSparkline values={combined} label="Write activity sparkline" width={64} height={15} />
+        <StorageSparkline values={combined} label="Write activity sparkline" width={54} height={14} />
         <span className="storage-activity-rate">{summaryParts.join(" · ")}</span>
         <span className="storage-activity-chev" aria-hidden="true">{act.expanded ? "▾" : "▸"}</span>
       </button>
@@ -611,27 +613,41 @@ const StorageRowExpandedDrawer = memo(function StorageRowExpandedDrawer({
   return (
     <tr className="storage-graph-row" data-cache-graph={id}>
       <td colSpan={5}>
-        <div className="storage-expanded">
-          <div className="storage-series-card">
-            <div className="storage-series-head">
-              <span>On disk</span>
-              <strong>{formatBytesRate(act.diskRate)}</strong>
-            </div>
-            <StorageSparkline values={act.diskHistory} color="#e5c07b" label="On disk write rate" width={140} height={24} fluid />
+        <div className="storage-expanded-wrap">
+          <div className="storage-expanded-head">
+            <span>
+              Write frequency: <strong>{formatWritesRate(act.writesRate)}</strong>
+              <span className="muted"> · {formatCount(act.totalWrites)} {act.totalWrites === 1 ? "write" : "writes"} this session</span>
+            </span>
+            <span className="storage-expanded-status" data-active={act.active || undefined}>
+              {act.active ? "Live" : "Idle"}
+            </span>
           </div>
-          <div className="storage-series-card">
-            <div className="storage-series-head">
-              <span>In memory</span>
-              <strong>{formatBytesRate(act.memoryRate)}</strong>
+          <div className="storage-expanded">
+            <div className="storage-series-card">
+              <div className="storage-series-head">
+                <span>On disk</span>
+                <strong>{formatBytesRate(act.diskRate)}</strong>
+              </div>
+              <div className="storage-series-sub muted">Peak {formatBytesRate(act.diskPeak)}</div>
+              <StorageSparkline values={act.diskHistory} color="#e5c07b" label="On disk write rate" width={140} height={24} fluid />
             </div>
-            <StorageSparkline values={act.memoryHistory} color="#5aa9ff" label="In memory write rate" width={140} height={24} fluid />
-          </div>
-          <div className="storage-series-card">
-            <div className="storage-series-head">
-              <span>Items</span>
-              <strong>{formatItemsRate(act.itemsRate)}</strong>
+            <div className="storage-series-card">
+              <div className="storage-series-head">
+                <span>In memory</span>
+                <strong>{formatBytesRate(act.memoryRate)}</strong>
+              </div>
+              <div className="storage-series-sub muted">Peak {formatBytesRate(act.memoryPeak)}</div>
+              <StorageSparkline values={act.memoryHistory} color="#5aa9ff" label="In memory write rate" width={140} height={24} fluid />
             </div>
-            <StorageSparkline values={act.itemsHistory} color="#3fd08b" label="Items write/scan rate" width={140} height={24} fluid />
+            <div className="storage-series-card">
+              <div className="storage-series-head">
+                <span>Items</span>
+                <strong>{formatItemsRate(act.itemsRate)}</strong>
+              </div>
+              <div className="storage-series-sub muted">Peak {formatItemsRate(act.itemsPeak)}</div>
+              <StorageSparkline values={act.itemsHistory} color="#3fd08b" label="Items write/scan rate" width={140} height={24} fluid />
+            </div>
           </div>
         </div>
       </td>
@@ -946,6 +962,10 @@ export function StoragePanel() {
       const delayMs = activityStore.hasActiveRows() || watchIds.length > 0 ? 750 : 1800;
       timer = setTimeout(() => {
         if (!alive) return;
+        if (document.hidden) {
+          step();
+          return;
+        }
         void api
           .cacheUsageActive(watchIds)
           .then((updates) => {
@@ -1042,6 +1062,13 @@ export function StoragePanel() {
   return (
     <div className="storage">
       <table className="storage-table">
+        <colgroup>
+          <col className="storage-col-feature" />
+          <col className="storage-col-num" />
+          <col className="storage-col-num" />
+          <col className="storage-col-num" />
+          <col className="storage-col-act" />
+        </colgroup>
         <thead>
           <tr>
             <th>Feature</th>

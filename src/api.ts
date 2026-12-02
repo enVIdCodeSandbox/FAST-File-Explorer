@@ -590,6 +590,7 @@ export interface CacheEntry {
   active?: boolean;
   scanItems?: number;
   scanBytes?: number;
+  writeCount?: number;
 }
 
 export type CopyMethod = "native" | "robocopy" | "rsync" | "rclone" | "smb" | "nfs";

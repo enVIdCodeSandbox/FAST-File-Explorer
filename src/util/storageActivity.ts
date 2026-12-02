@@ -18,9 +18,15 @@ export interface CacheRowActivity {
   diskRate: number;
   memoryRate: number;
   itemsRate: number;
+  writesRate: number;
+  totalWrites: number;
+  diskPeak: number;
+  memoryPeak: number;
+  itemsPeak: number;
   diskHistory: number[];
   memoryHistory: number[];
   itemsHistory: number[];
+  writesHistory: number[];
   active: boolean;
   lingerUntilMs: number;
   lastDisk: number;
@@ -28,6 +34,7 @@ export interface CacheRowActivity {
   lastItems: number;
   lastScanItems: number;
   lastScanBytes: number;
+  lastWriteCount: number;
   lastSampleMs: number;
 }
 
@@ -44,9 +51,15 @@ export interface ActivitySnapshot {
   diskRate: number;
   memoryRate: number;
   itemsRate: number;
+  writesRate: number;
+  totalWrites: number;
+  diskPeak: number;
+  memoryPeak: number;
+  itemsPeak: number;
   diskHistory: number[];
   memoryHistory: number[];
   itemsHistory: number[];
+  writesHistory: number[];
 }
 
 export interface TotalsSnapshot {
@@ -124,6 +137,13 @@ export function formatItemsRate(itemsPerSec: number): string {
   return `${formatCount(itemsPerSec)} items/s`;
 }
 
+export function formatWritesRate(writesPerMin: number): string {
+  if (!Number.isFinite(writesPerMin) || writesPerMin <= 0) return "0 writes/min";
+  if (Math.abs(writesPerMin - 1) < 0.05) return "1 write/min";
+  if (writesPerMin < 10) return `${writesPerMin.toFixed(1)} writes/min`;
+  return `${formatCount(writesPerMin)} writes/min`;
+}
+
 export function formatColumnRate(col: StorageColumn, rate: number): string {
   return col === "items" ? formatItemsRate(rate) : formatBytesRate(rate);
 }
@@ -144,14 +164,21 @@ export function pushCacheSample(
   const active = !!entry.active;
   const scanItems = entry.scanItems ?? 0;
   const scanBytes = entry.scanBytes ?? 0;
+  const writeCount = entry.writeCount ?? 0;
   if (!prev) {
     return {
       diskRate: 0,
       memoryRate: 0,
       itemsRate: 0,
+      writesRate: 0,
+      totalWrites: writeCount,
+      diskPeak: 0,
+      memoryPeak: 0,
+      itemsPeak: 0,
       diskHistory: active ? [0] : [],
       memoryHistory: active ? [0] : [],
       itemsHistory: active ? [0] : [],
+      writesHistory: active ? [0] : [],
       active,
       lingerUntilMs: active ? nowMs + LINGER_MS : 0,
       lastDisk: entry.diskBytes,
@@ -159,6 +186,7 @@ export function pushCacheSample(
       lastItems: entry.items,
       lastScanItems: scanItems,
       lastScanBytes: scanBytes,
+      lastWriteCount: writeCount,
       lastSampleMs: nowMs,
     };
   }
@@ -172,23 +200,33 @@ export function pushCacheSample(
   const scanItemDelta = scanItems > prev.lastScanItems ? scanItems - prev.lastScanItems : 0;
   const itemsRate = (committedItemDelta > 0 ? committedItemDelta : scanItemDelta) / dt;
 
-  const hasMovement = active || diskRate > 0 || memoryRate > 0 || itemsRate > 0;
+  const writesDelta = Math.max(0, writeCount - prev.lastWriteCount);
+  const writesRate = (writesDelta / dt) * 60;
+
+  const hasMovement = active || diskRate > 0 || memoryRate > 0 || itemsRate > 0 || writesDelta > 0;
   const shouldRecord = hasMovement || prev.lingerUntilMs > nowMs;
 
   return {
     diskRate,
     memoryRate,
     itemsRate,
+    writesRate,
+    totalWrites: writeCount,
+    diskPeak: Math.max(prev.diskPeak, diskRate),
+    memoryPeak: Math.max(prev.memoryPeak, memoryRate),
+    itemsPeak: Math.max(prev.itemsPeak, itemsRate),
     diskHistory: shouldRecord ? appendPoint(prev.diskHistory, diskRate, maxLen) : prev.diskHistory,
     memoryHistory: shouldRecord ? appendPoint(prev.memoryHistory, memoryRate, maxLen) : prev.memoryHistory,
     itemsHistory: shouldRecord ? appendPoint(prev.itemsHistory, itemsRate, maxLen) : prev.itemsHistory,
-    active,
+    writesHistory: shouldRecord ? appendPoint(prev.writesHistory, writesRate, maxLen) : prev.writesHistory,
+    active: active || writesDelta > 0,
     lingerUntilMs: hasMovement ? nowMs + LINGER_MS : prev.lingerUntilMs,
     lastDisk: entry.diskBytes,
     lastMemory: entry.memoryBytes,
     lastItems: entry.items,
     lastScanItems: scanItems,
     lastScanBytes: scanBytes,
+    lastWriteCount: writeCount,
     lastSampleMs: nowMs,
   };
 }
@@ -364,10 +402,9 @@ export class StorageActivityStore {
 
   private computeActivity(id: string): ActivitySnapshot {
     const a = this.activities.get(id);
+    const e = this.entries.get(id);
     const isExpanded = this.expanded.has(id);
-    const hasHistory = !!a && (a.diskHistory.length > 0 || a.memoryHistory.length > 0 || a.itemsHistory.length > 0);
-    const hasRates = !!a && (a.diskRate > 0 || a.memoryRate > 0 || a.itemsRate > 0);
-    const visible = isExpanded || !!a?.active || hasRates || hasHistory;
+    const visible = this.entries.has(id);
     return {
       visible,
       expanded: isExpanded,
@@ -375,9 +412,15 @@ export class StorageActivityStore {
       diskRate: a?.diskRate ?? 0,
       memoryRate: a?.memoryRate ?? 0,
       itemsRate: a?.itemsRate ?? 0,
+      writesRate: a?.writesRate ?? 0,
+      totalWrites: a?.totalWrites ?? e?.writeCount ?? 0,
+      diskPeak: a?.diskPeak ?? 0,
+      memoryPeak: a?.memoryPeak ?? 0,
+      itemsPeak: a?.itemsPeak ?? 0,
       diskHistory: a?.diskHistory ?? [],
       memoryHistory: a?.memoryHistory ?? [],
       itemsHistory: a?.itemsHistory ?? [],
+      writesHistory: a?.writesHistory ?? [],
     };
   }
 
@@ -389,12 +432,18 @@ export class StorageActivityStore {
       prev.visible === next.visible &&
       prev.expanded === next.expanded &&
       prev.active === next.active &&
+      prev.totalWrites === next.totalWrites &&
+      Math.round(prev.writesRate * 10) === Math.round(next.writesRate * 10) &&
       Math.round(prev.diskRate * 10) === Math.round(next.diskRate * 10) &&
       Math.round(prev.memoryRate * 10) === Math.round(next.memoryRate * 10) &&
       Math.round(prev.itemsRate * 10) === Math.round(next.itemsRate * 10) &&
+      Math.round(prev.diskPeak * 10) === Math.round(next.diskPeak * 10) &&
+      Math.round(prev.memoryPeak * 10) === Math.round(next.memoryPeak * 10) &&
+      Math.round(prev.itemsPeak * 10) === Math.round(next.itemsPeak * 10) &&
       prev.diskHistory === next.diskHistory &&
       prev.memoryHistory === next.memoryHistory &&
-      prev.itemsHistory === next.itemsHistory
+      prev.itemsHistory === next.itemsHistory &&
+      prev.writesHistory === next.writesHistory
     ) {
       return;
     }
