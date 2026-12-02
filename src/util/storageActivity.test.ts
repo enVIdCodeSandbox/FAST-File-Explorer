@@ -1,0 +1,88 @@
+import { describe, expect, it, vi } from "vitest";
+import type { CacheEntry } from "../api";
+import {
+  StorageActivityStore,
+  formatBytesRate,
+  formatItemsRate,
+  pushCacheSample,
+} from "./storageActivity";
+
+const makeRow = (overrides: Partial<CacheEntry> = {}): CacheEntry => ({
+  id: "index",
+  label: "Search index",
+  description: "Names of files on your drives.",
+  diskBytes: 1000,
+  memoryBytes: 2000,
+  items: 100,
+  rebuildable: true,
+  active: false,
+  ...overrides,
+});
+
+describe("storageActivity rates & cell-granular store", () => {
+  it("formats byte and item write rates in appropriate units", () => {
+    expect(formatBytesRate(0)).toBe("0 B/s");
+    expect(formatBytesRate(512)).toBe("512 B/s");
+    expect(formatBytesRate(2500)).toBe("2.50 KB/s");
+    expect(formatBytesRate(5_200_000)).toBe("5.20 MB/s");
+
+    expect(formatItemsRate(0)).toBe("0 items/s");
+    expect(formatItemsRate(1)).toBe("1 item/s");
+    expect(formatItemsRate(0.25)).toBe("15 items/min");
+    expect(formatItemsRate(4520)).toBe("4,520 items/s");
+  });
+
+  it("computes positive per-second rates and clamps drops (such as Clear) to zero", () => {
+    const s1 = pushCacheSample(undefined, makeRow({ diskBytes: 1000, memoryBytes: 2000, items: 100, active: true }), 1000);
+    const s2 = pushCacheSample(s1, makeRow({ diskBytes: 3000, memoryBytes: 6000, items: 300, active: true }), 2000);
+    expect(s2.diskRate).toBe(2000);
+    expect(s2.memoryRate).toBe(4000);
+    expect(s2.itemsRate).toBe(200);
+    expect(s2.diskHistory).toEqual([0, 2000]);
+
+    const cleared = pushCacheSample(s2, makeRow({ diskBytes: 0, memoryBytes: 0, items: 0, active: false }), 3000);
+    expect(cleared.diskRate).toBe(0);
+    expect(cleared.memoryRate).toBe(0);
+    expect(cleared.itemsRate).toBe(0);
+  });
+
+  it("notifies only the exact changed column cell and row activity without touching unrelated cells", () => {
+    const store = new StorageActivityStore();
+    store.setAll(
+      [
+        makeRow({ id: "index", diskBytes: 1000, memoryBytes: 2000, items: 100 }),
+        makeRow({ id: "thumbnails", label: "Thumbnails", diskBytes: 500, memoryBytes: 0, items: 10 }),
+      ],
+      1000,
+    );
+
+    const onIndexDisk = vi.fn();
+    const onIndexMem = vi.fn();
+    const onIndexItems = vi.fn();
+    const onThumbItems = vi.fn();
+    const onIndexActivity = vi.fn();
+
+    store.subscribeCell("index", "disk", onIndexDisk);
+    store.subscribeCell("index", "memory", onIndexMem);
+    store.subscribeCell("index", "items", onIndexItems);
+    store.subscribeCell("thumbnails", "items", onThumbItems);
+    store.subscribeActivity("index", onIndexActivity);
+
+    // Only index.items increases (disk & memory unchanged, thumbnails untouched).
+    store.applyUpdates([makeRow({ id: "index", diskBytes: 1000, memoryBytes: 2000, items: 600, active: true })], 2000);
+
+    expect(onIndexItems).toHaveBeenCalledTimes(1);
+    expect(onIndexActivity).toHaveBeenCalledTimes(1);
+    expect(onIndexDisk).not.toHaveBeenCalled();
+    expect(onIndexMem).not.toHaveBeenCalled();
+    expect(onThumbItems).not.toHaveBeenCalled();
+    expect(store.getCellSnapshot("index", "items").rate).toBe(500);
+
+    store.applyUpdates([makeRow({ id: "index", diskBytes: 1000, memoryBytes: 2000, items: 1600, active: true })], 3000);
+    expect(onIndexItems).toHaveBeenCalledTimes(2);
+    expect(onIndexDisk).not.toHaveBeenCalled();
+    expect(onIndexMem).not.toHaveBeenCalled();
+    expect(onThumbItems).not.toHaveBeenCalled();
+    expect(store.getCellSnapshot("index", "items").rate).toBe(1000);
+  });
+});

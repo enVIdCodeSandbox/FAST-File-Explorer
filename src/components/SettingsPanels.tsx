@@ -2,7 +2,7 @@
 // storage, shortcuts, custom actions and the raw settings editor.
 
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, type CopyMethod, type MethodsReport, type DefaultFmStatus, type ForgetReport, type Asset, type AssetKind, type CacheEntry, type CustomAction, type UserCommand, type HistoryInfo, type CrashLog } from "../api";
 import { KEYS_OFF, KEY_COMMANDS, KEY_GROUPS, MOUSE_BINDABLE, PICKER_KEYS, clashesOf, comboFrom, comboOf, commandById, keyFor, mouseComboOf, offList, piecesOf, type KeyCommand, type Pieces } from "../settings/keys";
 import { adv } from "../settings/advanced";
@@ -10,6 +10,14 @@ import { ask, useStore } from "../store";
 import { saveViews } from "../folderViews";
 import { MEMORY_ASPECTS, scopeKey, scopeOf, type MemoryScope } from "../util/folderMemory";
 import { formatCount, formatSize } from "../util/format";
+import {
+  STORAGE_HISTORY_LEN,
+  StorageActivityStore,
+  formatBytesRate,
+  formatColumnRate,
+  formatItemsRate,
+  type StorageColumn,
+} from "../util/storageActivity";
 import { ALL_METHODS, METHOD_NAME, METHOD_NOTE, jobGroup } from "../util/methods";
 import { isMobileOs, openAppDefaults } from "../util/native";
 import { pickFolder } from "../util/pickFile";
@@ -477,17 +485,227 @@ export function TransferMethodsPanel() {
   );
 }
 
+function StorageSparkline({
+  values,
+  color = "var(--accent)",
+  label,
+  width = 84,
+  height = 20,
+}: {
+  values: number[];
+  color?: string;
+  label: string;
+  width?: number;
+  height?: number;
+}) {
+  const padded =
+    values.length < STORAGE_HISTORY_LEN
+      ? [...Array<number>(STORAGE_HISTORY_LEN - values.length).fill(0), ...values]
+      : values.slice(-STORAGE_HISTORY_LEN);
+  const top = Math.max(1, ...padded);
+  const pts = padded
+    .map((v, i) => `${(i / Math.max(1, STORAGE_HISTORY_LEN - 1)) * width},${height - (Math.max(0, v) / top) * (height - 4) - 2}`)
+    .join(" ");
+  return (
+    <svg className="storage-spark" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label}>
+      <polyline points={pts} fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+const StorageMetricCell = memo(function StorageMetricCell({
+  id,
+  col,
+  store,
+}: {
+  id: string;
+  col: StorageColumn;
+  store: StorageActivityStore;
+}) {
+  const subscribe = useCallback((cb: () => void) => store.subscribeCell(id, col, cb), [store, id, col]);
+  const getSnapshot = useCallback(() => store.getCellSnapshot(id, col), [store, id, col]);
+  const snap = useSyncExternalStore(subscribe, getSnapshot);
+  const formatted = snap.value ? (col === "items" ? formatCount(snap.value) : formatSize(snap.value)) : "—";
+  return (
+    <td data-col={col} data-live={snap.rate > 0 || undefined}>
+      <span className="storage-cell-val">{formatted}</span>
+      {snap.rate > 0 && <span className="storage-cell-rate">+{formatColumnRate(col, snap.rate)}</span>}
+    </td>
+  );
+});
+
+const StorageRowActivity = memo(function StorageRowActivity({
+  id,
+  store,
+}: {
+  id: string;
+  store: StorageActivityStore;
+}) {
+  const subscribe = useCallback((cb: () => void) => store.subscribeActivity(id, cb), [store, id]);
+  const getSnapshot = useCallback(() => store.getActivitySnapshot(id), [store, id]);
+  const act = useSyncExternalStore(subscribe, getSnapshot);
+  if (!act.visible) return null;
+
+  // Pick normalized peak series across disk/memory/items for the collapsed preview sparkline.
+  const norm = (arr: number[]) => {
+    const peak = Math.max(1, ...arr);
+    return arr.map((v) => v / peak);
+  };
+  const dNorm = norm(act.diskHistory);
+  const mNorm = norm(act.memoryHistory);
+  const iNorm = norm(act.itemsHistory);
+  const len = Math.max(dNorm.length, mNorm.length, iNorm.length, 1);
+  const combined = Array.from({ length: len }, (_, k) =>
+    Math.max(dNorm[k] ?? 0, mNorm[k] ?? 0, iNorm[k] ?? 0),
+  );
+
+  const summaryParts: string[] = [];
+  if (act.diskRate > 0) summaryParts.push(`Disk ${formatBytesRate(act.diskRate)}`);
+  if (act.memoryRate > 0) summaryParts.push(`RAM ${formatBytesRate(act.memoryRate)}`);
+  if (act.itemsRate > 0) summaryParts.push(formatItemsRate(act.itemsRate));
+  if (summaryParts.length === 0) {
+    summaryParts.push(act.active ? "Indexing…" : formatItemsRate(0));
+  }
+
+  return (
+    <div className="storage-activity" data-expanded={act.expanded || undefined}>
+      <button
+        type="button"
+        className="storage-activity-toggle"
+        aria-expanded={act.expanded}
+        onClick={() => store.toggleExpanded(id)}
+        title={act.expanded ? "Hide per-column write graphs" : "Expand per-column write graphs"}
+      >
+        {act.active && <span className="storage-live-dot" aria-hidden="true" />}
+        <StorageSparkline values={combined} label="Write activity sparkline" width={72} height={16} />
+        <span className="storage-activity-rate">{summaryParts.join(" · ")}</span>
+        <span className="storage-activity-chev" aria-hidden="true">{act.expanded ? "▾" : "▸"}</span>
+      </button>
+      {act.expanded && (
+        <div className="storage-expanded">
+          <div className="storage-series-card">
+            <div className="storage-series-head">
+              <span>On disk</span>
+              <strong>{formatBytesRate(act.diskRate)}</strong>
+            </div>
+            <StorageSparkline values={act.diskHistory} color="#e5c07b" label="On disk write rate" width={120} height={26} />
+          </div>
+          <div className="storage-series-card">
+            <div className="storage-series-head">
+              <span>In memory</span>
+              <strong>{formatBytesRate(act.memoryRate)}</strong>
+            </div>
+            <StorageSparkline values={act.memoryHistory} color="#5aa9ff" label="In memory write rate" width={120} height={26} />
+          </div>
+          <div className="storage-series-card">
+            <div className="storage-series-head">
+              <span>Items</span>
+              <strong>{formatItemsRate(act.itemsRate)}</strong>
+            </div>
+            <StorageSparkline values={act.itemsHistory} color="#3fd08b" label="Items write rate" width={120} height={26} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const StorageRow = memo(function StorageRow({
+  id,
+  store,
+  onClear,
+}: {
+  id: string;
+  store: StorageActivityStore;
+  onClear: (entry: CacheEntry) => void;
+}) {
+  const entry = store.getEntry(id);
+  if (!entry) return null;
+  return (
+    <tr data-cache={id}>
+      <th scope="row">
+        {entry.label}
+        <span className="muted">{entry.description}</span>
+        <StorageRowActivity id={id} store={store} />
+      </th>
+      <StorageMetricCell id={id} col="disk" store={store} />
+      <StorageMetricCell id={id} col="memory" store={store} />
+      <StorageMetricCell id={id} col="items" store={store} />
+      <td>
+        <button className="secondary" onClick={() => onClear(entry)}>
+          Clear
+        </button>
+      </td>
+    </tr>
+  );
+});
+
+const StorageFooterTotalCell = memo(function StorageFooterTotalCell({
+  col,
+  store,
+}: {
+  col: "diskBytes" | "memoryBytes";
+  store: StorageActivityStore;
+}) {
+  const totals = useSyncExternalStore(store.subscribeTotals, store.getTotals);
+  return <td>{formatSize(totals[col])}</td>;
+});
+
 export function StoragePanel() {
-  const [rows, setRows] = useState<CacheEntry[] | null>(null);
+  const storeRef = useRef<StorageActivityStore | null>(null);
+  if (!storeRef.current) storeRef.current = new StorageActivityStore();
+  const activityStore = storeRef.current;
+
+  const rowIds = useSyncExternalStore(activityStore.subscribeList, activityStore.getRowMetaList);
+  const [loaded, setLoaded] = useState(false);
   const [history, setHistory] = useState<HistoryInfo | null>(null);
   const { showToast } = useStore.getState();
-  const reload = () => {
-    void api.cacheUsage().then(setRows).catch((e) => showToast(String(e)));
-    void api.historyInfo().then(setHistory).catch(() => {});
-  };
-  useEffect(reload, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const clear = async (row: CacheEntry | null) => {
+  const reload = useCallback(() => {
+    void api
+      .cacheUsage()
+      .then((list) => {
+        activityStore.setAll(list);
+        setLoaded(true);
+      })
+      .catch((e) => showToast(String(e)));
+    void api.historyInfo().then(setHistory).catch(() => {});
+  }, [activityStore, showToast]);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  // Lightweight live poll: only probes active/watched caches in Rust and updates only changed cells.
+  useEffect(() => {
+    if (!loaded) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const step = () => {
+      const watchIds = activityStore.watchIds();
+      const delayMs = activityStore.hasActiveRows() || watchIds.length > 0 ? 750 : 1800;
+      timer = setTimeout(() => {
+        if (!alive) return;
+        void api
+          .cacheUsageActive(watchIds)
+          .then((updates) => {
+            if (!alive) return;
+            activityStore.applyUpdates(updates);
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (alive) step();
+          });
+      }, delayMs);
+    };
+    step();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [loaded, activityStore]);
+
+  const clear = useCallback(async (row: CacheEntry | null) => {
     const what = row ? row.label.toLowerCase() : "every cache";
     const r = await ask({
       title: `Clear ${what}?`,
@@ -505,7 +723,7 @@ export function StoragePanel() {
     await api.clearCache(row ? row.id : "all").catch((e) => showToast(String(e)));
     showToast("Cleared.");
     reload();
-  };
+  }, [reload, showToast]);
 
   const [crashes, setCrashes] = useState<CrashLog[]>([]);
   const [crashDir, setCrashDir] = useState("");
@@ -525,8 +743,8 @@ export function StoragePanel() {
     setShown((s) => ({ ...s, [name]: text }));
   };
   useEffect(() => {
-    void api.crashLogs().then(setCrashes).catch(() => {});
-  }, [rows]);
+    if (loaded) void api.crashLogs().then(setCrashes).catch(() => {});
+  }, [loaded]);
   const copyLog = async (name: string) => {
     const text = await api.crashLogRead(name).catch((e) => {
       showToast(String(e));
@@ -557,9 +775,7 @@ export function StoragePanel() {
       });
   };
 
-  if (!rows) return <p className="muted">Measuring…</p>;
-  const disk = rows.reduce((s, r) => s + r.diskBytes, 0);
-  const memory = rows.reduce((s, r) => s + r.memoryBytes, 0);
+  if (!loaded) return <p className="muted">Measuring…</p>;
   return (
     <div className="storage">
       <table className="storage-table">
@@ -573,28 +789,15 @@ export function StoragePanel() {
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
-            <tr key={r.id} data-cache={r.id}>
-              <th scope="row">
-                {r.label}
-                <span className="muted">{r.description}</span>
-              </th>
-              <td>{r.diskBytes ? formatSize(r.diskBytes) : "—"}</td>
-              <td>{r.memoryBytes ? formatSize(r.memoryBytes) : "—"}</td>
-              <td>{r.items ? formatCount(r.items) : "—"}</td>
-              <td>
-                <button className="secondary" onClick={() => void clear(r)}>
-                  Clear
-                </button>
-              </td>
-            </tr>
+          {rowIds.map((id) => (
+            <StorageRow key={id} id={id} store={activityStore} onClear={(entry) => void clear(entry)} />
           ))}
         </tbody>
         <tfoot>
           <tr>
             <th scope="row">Total</th>
-            <td>{formatSize(disk)}</td>
-            <td>{formatSize(memory)}</td>
+            <StorageFooterTotalCell col="diskBytes" store={activityStore} />
+            <StorageFooterTotalCell col="memoryBytes" store={activityStore} />
             <td />
             <td>
               <button className="secondary" onClick={() => void clear(null)}>

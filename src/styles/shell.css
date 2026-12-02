@@ -265,6 +265,19 @@
 .storage-table th[scope="row"], .storage-table thead th:first-child { text-align: left; font-weight: 500; }
 .storage-table th[scope="row"] .muted { display: block; font-weight: 400; }
 .storage-table tfoot th, .storage-table tfoot td { border-bottom: 0; font-weight: 600; }
+.storage-cell-val { display: block; }
+.storage-cell-rate { display: block; font-size: 11px; color: var(--accent); font-weight: 500; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.storage-activity { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.storage-activity-toggle { display: inline-flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; padding: 3px 8px; border-radius: var(--radius-small); border: 1px solid var(--border); background: var(--surface-raised); color: var(--text); font-size: 11.5px; cursor: pointer; }
+.storage-activity-toggle:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.storage-live-dot { width: 7px; height: 7px; border-radius: 50%; background: #3fd08b; flex: none; box-shadow: 0 0 0 2px rgba(63, 208, 139, 0.25); }
+.storage-spark { display: block; flex: none; }
+.storage-activity-rate { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.storage-activity-chev { color: var(--text-muted); font-size: 11px; margin-left: 2px; }
+.storage-expanded { display: grid; grid-template-columns: repeat(3, minmax(120px, 1fr)); gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-small); background: var(--surface-raised); }
+.storage-series-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.storage-series-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.storage-series-head strong { color: var(--text); font-weight: 600; white-space: nowrap; }
 .keys-panel .setting, .custom-actions .action-card { margin-bottom: 4px; }
 .key-controls { display: inline-flex; align-items: center; gap: 10px; }
 .key-capture { min-width: 130px; font-family: var(--font-mono); }

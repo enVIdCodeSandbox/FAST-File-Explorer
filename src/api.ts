@@ -587,6 +587,7 @@ export interface CacheEntry {
   memoryBytes: number;
   items: number;
   rebuildable: boolean;
+  active?: boolean;
 }
 
 export type CopyMethod = "native" | "robocopy" | "rsync" | "rclone" | "smb" | "nfs";
@@ -1307,6 +1308,7 @@ export const api = {
     invoke<string>("metrics_save_file", { folder, filename, content, append }),
   folderSizesStart: (dir: string, names: string[], refresh: boolean, policy: SizePolicy) => invoke<void>("folder_sizes_start", { dir, names, refresh, policy }),
   cacheUsage: () => invoke<CacheEntry[]>("cache_usage"),
+  cacheUsageActive: (watchIds?: string[]) => invoke<CacheEntry[]>("cache_usage_active", { watchIds }),
   clearCache: (id: string) => invoke<void>("clear_cache", { id }),
   clearCacheFor: (path: string) => invoke<ForgetReport>("clear_cache_for", { path }),
 };
