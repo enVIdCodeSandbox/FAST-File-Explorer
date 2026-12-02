@@ -405,3 +405,149 @@
   --icon-folder: #3fa9f5; --icon-file: #8e8e93; --icon-page: #f2f2f7;
   --treemap-text: #ffffff; --danger: #ff3b30;
 }
+
+/* ---- Classic & modern OS desktop themes (Windows XP/95, Liquid Glass, Classic Mac, KDE Breeze, XFCE) ---- */
+:root[data-theme="winxp-light"] {
+  color-scheme: light;
+  --bg: #ece9d8; --surface: #ffffff; --surface-raised: #f7f4eb;
+  --surface-hover: rgba(0,0,0,.05); --surface-active: rgba(0,0,0,.09);
+  --border: #aca899; --border-strong: #7f9db9;
+  --text: #111111; --text-muted: #504d43;
+  --accent: #0054e3; --accent-text: #ffffff;
+  --selection: color-mix(in srgb, #316ac5 24%, transparent); --selection-border: #316ac5;
+  --shadow: 0 4px 14px rgba(0,0,0,.22);
+  --icon-folder: #eab22c; --icon-file: #667385; --icon-page: #f7f4eb;
+  --treemap-text: #ffffff; --danger: #c42b1c;
+}
+:root[data-theme="winxp-dark"] {
+  color-scheme: dark;
+  --bg: #1e2636; --surface: #252f42; --surface-raised: #2d384f;
+  --surface-hover: rgba(255,255,255,.07); --surface-active: rgba(255,255,255,.12);
+  --border: rgba(145,175,230,.18); --border-strong: rgba(145,175,230,.35);
+  --text: #f3f6fc; --text-muted: #aeb8cc;
+  --accent: #4c9dff; --accent-text: #041326;
+  --selection: color-mix(in srgb, var(--accent) 26%, transparent); --selection-border: var(--accent);
+  --shadow: 0 8px 24px rgba(0,0,0,.5);
+  --icon-folder: #f2c14e; --icon-file: #9eb0cc; --icon-page: #2d384f;
+  --treemap-text: #ffffff;
+}
+:root[data-theme="win95-light"] {
+  color-scheme: light;
+  --bg: #c0c0c0; --surface: #ffffff; --surface-raised: #d4d0c8;
+  --surface-hover: rgba(0,0,0,.06); --surface-active: rgba(0,0,0,.12);
+  --border: #808080; --border-strong: #404040;
+  --text: #000000; --text-muted: #3d3d3d;
+  --accent: #000080; --accent-text: #ffffff;
+  --selection: color-mix(in srgb, #000080 20%, transparent); --selection-border: #000080;
+  --shadow: 2px 2px 0 rgba(0,0,0,.35);
+  --icon-folder: #f2cb2f; --icon-file: #555555; --icon-page: #e5e5e5;
+  --treemap-text: #ffffff; --danger: #c42b1c;
+}
+:root[data-theme="win95-dark"] {
+  color-scheme: dark;
+  --bg: #262626; --surface: #1e1e1e; --surface-raised: #2e2e2e;
+  --surface-hover: rgba(255,255,255,.07); --surface-active: rgba(255,255,255,.13);
+  --border: #555555; --border-strong: #777777;
+  --text: #f5f5f5; --text-muted: #b3b3b3;
+  --accent: #5cb8ff; --accent-text: #001829;
+  --selection: color-mix(in srgb, var(--accent) 26%, transparent); --selection-border: var(--accent);
+  --shadow: 2px 2px 0 rgba(0,0,0,.55);
+  --icon-folder: #f2cb2f; --icon-file: #9e9e9e; --icon-page: #333333;
+  --treemap-text: #ffffff;
+}
+:root[data-theme="mac-glass-dark"] {
+  color-scheme: dark;
+  --bg: #141820; --surface: #1c222e; --surface-raised: #232b3a;
+  --surface-hover: rgba(255,255,255,.08); --surface-active: rgba(255,255,255,.14);
+  --border: rgba(255,255,255,.14); --border-strong: rgba(255,255,255,.28);
+  --text: #f5f7fb; --text-muted: #a6b2c9;
+  --accent: #52a8ff; --accent-text: #001326;
+  --selection: color-mix(in srgb, var(--accent) 28%, transparent); --selection-border: color-mix(in srgb, var(--accent) 60%, transparent);
+  --shadow: 0 14px 36px rgba(0,0,0,.55);
+  --icon-folder: #4db8ff; --icon-file: #9aa7bd; --icon-page: #252e40;
+  --treemap-text: #ffffff;
+}
+:root[data-theme="mac-glass-light"] {
+  color-scheme: light;
+  --bg: #e8eef6; --surface: #f8fbff; --surface-raised: #ffffff;
+  --surface-hover: rgba(0,0,0,.05); --surface-active: rgba(0,0,0,.09);
+  --border: rgba(20,40,70,.12); --border-strong: rgba(20,40,70,.24);
+  --text: #101620; --text-muted: #4b5668;
+  --accent: #0066d6; --accent-text: #ffffff;
+  --selection: color-mix(in srgb, var(--accent) 18%, transparent); --selection-border: color-mix(in srgb, var(--accent) 55%, transparent);
+  --shadow: 0 12px 32px rgba(15,30,60,.16);
+  --icon-folder: #3ca4ff; --icon-file: #6c7789; --icon-page: #edf2f8;
+  --treemap-text: #ffffff; --danger: #c42b1c;
+}
+:root[data-theme="mac-classic-light"] {
+  color-scheme: light;
+  --bg: #dddddd; --surface: #ffffff; --surface-raised: #eeeeee;
+  --surface-hover: rgba(0,0,0,.05); --surface-active: rgba(0,0,0,.1);
+  --border: #9a9a9a; --border-strong: #555555;
+  --text: #000000; --text-muted: #4a4a4a;
+  --accent: #3355aa; --accent-text: #ffffff;
+  --selection: color-mix(in srgb, #3355aa 22%, transparent); --selection-border: #3355aa;
+  --shadow: 2px 2px 0 rgba(0,0,0,.28);
+  --icon-folder: #6d8fd8; --icon-file: #666666; --icon-page: #ededed;
+  --treemap-text: #ffffff; --danger: #c42b1c;
+}
+:root[data-theme="mac-classic-dark"] {
+  color-scheme: dark;
+  --bg: #242428; --surface: #1c1c20; --surface-raised: #2c2c32;
+  --surface-hover: rgba(255,255,255,.07); --surface-active: rgba(255,255,255,.12);
+  --border: #55555f; --border-strong: #7a7a88;
+  --text: #f4f4f6; --text-muted: #b0b0ba;
+  --accent: #7ea6ff; --accent-text: #09132b;
+  --selection: color-mix(in srgb, var(--accent) 26%, transparent); --selection-border: var(--accent);
+  --shadow: 2px 2px 0 rgba(0,0,0,.5);
+  --icon-folder: #7ea6ff; --icon-file: #9e9ea8; --icon-page: #33333b;
+  --treemap-text: #ffffff;
+}
+:root[data-theme="breeze-dark"] {
+  color-scheme: dark;
+  --bg: #232629; --surface: #1b1e20; --surface-raised: #2a2e32;
+  --surface-hover: rgba(61,174,233,.12); --surface-active: rgba(61,174,233,.22);
+  --border: rgba(239,240,241,.12); --border-strong: rgba(61,174,233,.45);
+  --text: #eff0f1; --text-muted: #a5aeb6;
+  --accent: #3daee9; --accent-text: #051621;
+  --selection: color-mix(in srgb, #3daee9 26%, transparent); --selection-border: #3daee9;
+  --shadow: 0 8px 24px rgba(0,0,0,.45);
+  --icon-folder: #3daee9; --icon-file: #98a2ab; --icon-page: #31363b;
+  --treemap-text: #ffffff;
+}
+:root[data-theme="breeze-light"] {
+  color-scheme: light;
+  --bg: #eff0f1; --surface: #fcfcfc; --surface-raised: #ffffff;
+  --surface-hover: rgba(29,127,184,.08); --surface-active: rgba(29,127,184,.16);
+  --border: #cfd4d8; --border-strong: #9fa7ad;
+  --text: #232629; --text-muted: #565d64;
+  --accent: #166fa3; --accent-text: #ffffff;
+  --selection: color-mix(in srgb, #166fa3 20%, transparent); --selection-border: #166fa3;
+  --shadow: 0 6px 20px rgba(0,0,0,.14);
+  --icon-folder: #2980b9; --icon-file: #666d74; --icon-page: #eef0f2;
+  --treemap-text: #ffffff; --danger: #c42b1c;
+}
+:root[data-theme="xfce-dark"] {
+  color-scheme: dark;
+  --bg: #24272b; --surface: #2d3136; --surface-raised: #353940;
+  --surface-hover: rgba(255,255,255,.07); --surface-active: rgba(255,255,255,.12);
+  --border: rgba(255,255,255,.1); --border-strong: rgba(255,255,255,.22);
+  --text: #f1f3f5; --text-muted: #abb2ba;
+  --accent: #69a7f5; --accent-text: #041326;
+  --selection: color-mix(in srgb, #69a7f5 25%, transparent); --selection-border: #69a7f5;
+  --shadow: 0 6px 20px rgba(0,0,0,.45);
+  --icon-folder: #69a7f5; --icon-file: #9aa2aa; --icon-page: #3b4048;
+  --treemap-text: #ffffff;
+}
+:root[data-theme="xfce-light"] {
+  color-scheme: light;
+  --bg: #e8e8e8; --surface: #ffffff; --surface-raised: #f5f5f5;
+  --surface-hover: rgba(0,0,0,.05); --surface-active: rgba(0,0,0,.09);
+  --border: #c5c5c5; --border-strong: #949494;
+  --text: #1c1e21; --text-muted: #55595e;
+  --accent: #2d6ec2; --accent-text: #ffffff;
+  --selection: color-mix(in srgb, #2d6ec2 18%, transparent); --selection-border: #2d6ec2;
+  --shadow: 0 6px 18px rgba(0,0,0,.14);
+  --icon-folder: #4a89dc; --icon-file: #666a70; --icon-page: #ededed;
+  --treemap-text: #ffffff; --danger: #c42b1c;
+}

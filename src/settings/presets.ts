@@ -370,11 +370,36 @@ export function recommendPerf(totalRamMb: number, cpus: number, laptop: boolean)
 // Interface presets (Windows, macOS, Linux; Google, Samsung, Apple on phones)
 // ---------------------------------------------------------------------------
 
-export type Platform = "windows" | "windows10" | "macos" | "linux" | "google" | "samsung" | "apple";
+export type Platform =
+  | "windows"
+  | "windows10"
+  | "winxp"
+  | "win95"
+  | "mac-glass"
+  | "macos"
+  | "mac-classic"
+  | "linux"
+  | "kde"
+  | "xfce"
+  | "google"
+  | "samsung"
+  | "apple";
+
+export type OsGroup = "windows" | "macos" | "linux" | "mobile";
+
+export const OS_GROUPS: ReadonlyArray<{ id: Exclude<OsGroup, "mobile">; label: string }> = [
+  { id: "windows", label: "Windows" },
+  { id: "macos", label: "macOS" },
+  { id: "linux", label: "Linux" },
+];
 
 export interface UiPreset {
   id: Platform;
   name: string;
+  /** Which operating-system section this preset belongs to in Appearance / Presets. */
+  osGroup: OsGroup;
+  /** Visual era tag shown alongside the preset card. */
+  era?: "modern" | "classic";
   description: string;
   recommendedFor: string;
   /** Colors: the dark and light themes to use. */
@@ -432,6 +457,8 @@ export const UI_PRESETS: UiPreset[] = [
   {
     id: "windows",
     name: "Windows 11",
+    osGroup: "windows",
+    era: "modern",
     description: "Arranged like File Explorer in Windows 11: tabs, then the address bar, then the command bar; navigation pane on the left, details view. Windows 11 colors, rounded corners, Fluent-style icons, window buttons on the right and Windows shortcuts (F2 rename, Alt+Up, Alt+Enter).",
     recommendedFor: "Anyone used to Windows 11, on any system.",
     themes: { dark: "win11-dark", light: "win11-light" },
@@ -457,6 +484,8 @@ export const UI_PRESETS: UiPreset[] = [
   {
     id: "windows10",
     name: "Windows 10",
+    osGroup: "windows",
+    era: "modern",
     description: "Arranged like File Explorer in Windows 10: sharp square corners, Quick Access shortcuts in the title bar, the ribbon-style command bar above the address bar with nuanced top actions (Select all/none/invert, Copy path, Properties, Show/hide), compact rows, outline icons, Windows 10 colors, window buttons on the right and Windows shortcuts.",
     recommendedFor: "Anyone who prefers classic Windows 10 File Explorer.",
     themes: { dark: "win10-dark", light: "win10-light" },
@@ -480,8 +509,97 @@ export const UI_PRESETS: UiPreset[] = [
     },
   },
   {
+    id: "winxp",
+    name: "Windows XP",
+    osGroup: "windows",
+    era: "classic",
+    description: "Luna-inspired Explorer with warm beige-blue chrome, framed File and Folder Tasks sidebar, bold blue highlights, crisp headers and classic XP File Explorer geometry.",
+    recommendedFor: "Fans of Windows XP Luna clarity and color contrast.",
+    themes: { dark: "winxp-dark", light: "winxp-light" },
+    start: { "appearance.viewLevel": 0 },
+    patch: {
+      "appearance.layout": layoutOf("classic"),
+      "advanced.ui.chrome": "winxp",
+      "advanced.ui.statusBar": true,
+      "advanced.ui.iconSize": 18,
+      "appearance.density": "compact",
+      "appearance.style.icons": "bold",
+      "appearance.style.radius": 4,
+      "appearance.style.menu": "outlined",
+      "appearance.style.folderColor": "classic",
+      "appearance.style.font": "system",
+      "appearance.showDetailsPane": false,
+      "advanced.ui.windowControlsSide": "right",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "windows",
+      keys: {},
+    },
+  },
+  {
+    id: "win95",
+    name: "Windows 95 Classic",
+    osGroup: "windows",
+    era: "classic",
+    description: "Crisp 0px corners, beveled 3D borders, navy title accent, dense rows, no blur and zero wasted space—built after Windows 95/98 Explorer.",
+    recommendedFor: "Minimalists and classic desktop traditionalists who want ultra-sharp 3D frames.",
+    themes: { dark: "win95-dark", light: "win95-light" },
+    start: { "appearance.viewLevel": 0 },
+    patch: {
+      "appearance.layout": layoutOf("classic"),
+      "advanced.ui.chrome": "win95",
+      "advanced.ui.statusBar": true,
+      "advanced.ui.iconSize": 16,
+      "appearance.density": "compact",
+      "appearance.style.icons": "bold",
+      "appearance.style.radius": 0,
+      "appearance.style.menu": "outlined",
+      "appearance.style.folderColor": "classic",
+      "appearance.style.font": "system",
+      "appearance.showDetailsPane": false,
+      "advanced.ui.windowControlsSide": "right",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "windows",
+      keys: {},
+    },
+  },
+  {
+    id: "mac-glass",
+    name: "macOS Liquid Glass",
+    osGroup: "macos",
+    era: "modern",
+    description: "Luminous frosted-glass toolbar and translucent floating sidebar pills inspired by modern macOS Liquid Glass, paired with blue folders and Finder shortcuts.",
+    recommendedFor: "Mac users wanting translucent Liquid Glass depth across chrome panels.",
+    themes: { dark: "mac-glass-dark", light: "mac-glass-light" },
+    start: { "appearance.viewLevel": 3 },
+    patch: {
+      "appearance.layout": {
+        ...layoutOf("modern"),
+        address: { ...layoutOf("modern").address, order: 0 },
+        commands: { ...layoutOf("modern").commands, dock: "popout", order: 0 },
+        tabs: { ...layoutOf("modern").tabs, order: 1 },
+        details: { ...layoutOf("modern").details, dock: "hidden" },
+      },
+      "advanced.ui.chrome": "mac-glass",
+      "advanced.ui.statusBar": true,
+      "advanced.ui.iconSize": 16,
+      "appearance.density": "comfortable",
+      "appearance.style.icons": "thin",
+      "appearance.style.radius": 14,
+      "appearance.style.menu": "glass",
+      "appearance.style.folderColor": "blue",
+      "appearance.style.font": "ui",
+      "appearance.showDetailsPane": false,
+      "advanced.ui.windowControlsSide": "left",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "decimal",
+      keys: MAC_KEYS,
+    },
+  },
+  {
     id: "macos",
     name: "macOS",
+    osGroup: "macos",
+    era: "modern",
     description: "Arranged like Finder: one toolbar across the top with the window buttons, back and forward, the folder name, view, sort and share buttons and search; tabs appear only when you open a second one; a Favorites and Locations sidebar; the path along the bottom under the item count; icon view. Thin icons, blue folders and Mac shortcuts (Return renames, Cmd+Down opens, Cmd+[ and ] for back and forward).",
     recommendedFor: "Mac users, or anyone who prefers Finder's layout.",
     themes: { dark: "mac-dark", light: "mac-light" },
@@ -511,8 +629,43 @@ export const UI_PRESETS: UiPreset[] = [
     },
   },
   {
+    id: "mac-classic",
+    name: "Classic Mac OS",
+    osGroup: "macos",
+    era: "classic",
+    description: "Platinum-era Finder aesthetic with crisp horizontal pinstripe accents, rectangular bevels, structured chrome, and classic Macintosh blue folder glyphs.",
+    recommendedFor: "Longtime Mac users who miss System 8/9 Platinum clarity.",
+    themes: { dark: "mac-classic-dark", light: "mac-classic-light" },
+    start: { "appearance.viewLevel": 2 },
+    patch: {
+      "appearance.layout": {
+        ...layoutOf("modern"),
+        address: { ...layoutOf("modern").address, order: 0 },
+        commands: { ...layoutOf("modern").commands, dock: "popout", order: 0 },
+        tabs: { ...layoutOf("modern").tabs, order: 1 },
+        details: { ...layoutOf("modern").details, dock: "hidden" },
+      },
+      "advanced.ui.chrome": "mac-classic",
+      "advanced.ui.statusBar": true,
+      "advanced.ui.iconSize": 16,
+      "appearance.density": "compact",
+      "appearance.style.icons": "outline",
+      "appearance.style.radius": 3,
+      "appearance.style.menu": "outlined",
+      "appearance.style.folderColor": "blue",
+      "appearance.style.font": "ui",
+      "appearance.showDetailsPane": false,
+      "advanced.ui.windowControlsSide": "left",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "decimal",
+      keys: MAC_KEYS,
+    },
+  },
+  {
     id: "linux",
     name: "Linux",
+    osGroup: "linux",
+    era: "modern",
     description: "Arranged like GNOME Files: one header bar with back and forward, the path, search, view and menu buttons and the window buttons; tabs appear only when you open a second one; a Places sidebar; no command bar or status bar (the same actions are in the menu and the right-click menu); icon view. Adwaita-style colors, outline icons and the usual Linux shortcuts (Ctrl+L, Ctrl+H, F9).",
     recommendedFor: "Linux users, or anyone who prefers a simpler window.",
     themes: { dark: "adwaita-dark", light: "adwaita-light" },
@@ -541,11 +694,66 @@ export const UI_PRESETS: UiPreset[] = [
       keys: LINUX_KEYS,
     },
   },
+  {
+    id: "kde",
+    name: "KDE Plasma (Dolphin)",
+    osGroup: "linux",
+    era: "modern",
+    description: "KDE Breeze styling inspired by Dolphin: clean cyan highlight framing, visible toolbar actions and status bar, Places sidebar, and Linux shortcuts.",
+    recommendedFor: "KDE Plasma users who prefer Dolphin's crisp hairline borders and quick tools.",
+    themes: { dark: "breeze-dark", light: "breeze-light" },
+    start: { "appearance.viewLevel": 0 },
+    patch: {
+      "appearance.layout": layoutOf("modern"),
+      "advanced.ui.chrome": "kde",
+      "advanced.ui.statusBar": true,
+      "advanced.ui.iconSize": 16,
+      "appearance.density": "compact",
+      "appearance.style.icons": "outline",
+      "appearance.style.radius": 5,
+      "appearance.style.menu": "outlined",
+      "appearance.style.folderColor": "blue",
+      "appearance.style.font": "ui",
+      "appearance.showDetailsPane": true,
+      "advanced.ui.windowControlsSide": "right",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "decimal",
+      keys: LINUX_KEYS,
+    },
+  },
+  {
+    id: "xfce",
+    name: "XFCE (Thunar)",
+    osGroup: "linux",
+    era: "classic",
+    description: "Lightweight XFCE Thunar aesthetic: compact monochrome spacing, straight toolbar, fast response, status bar, and classic desktop Linux shortcuts.",
+    recommendedFor: "XFCE and lightweight Linux desktop fans seeking speed and clarity.",
+    themes: { dark: "xfce-dark", light: "xfce-light" },
+    start: { "appearance.viewLevel": 0 },
+    patch: {
+      "appearance.layout": layoutOf("classic"),
+      "advanced.ui.chrome": "xfce",
+      "advanced.ui.statusBar": true,
+      "advanced.ui.iconSize": 16,
+      "appearance.density": "compact",
+      "appearance.style.icons": "outline",
+      "appearance.style.radius": 4,
+      "appearance.style.menu": "flat",
+      "appearance.style.folderColor": "blue",
+      "appearance.style.font": "ui",
+      "appearance.showDetailsPane": false,
+      "advanced.ui.windowControlsSide": "right",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "decimal",
+      keys: LINUX_KEYS,
+    },
+  },
   // ---- Phones and tablets. The phone layout has no docks or window buttons, so these
   // ---- set the arrangement, colors, shapes and how items open, and nothing else.
   {
     id: "google",
     name: "Google",
+    osGroup: "mobile",
     mobile: true,
     description: "Arranged like Files by Google: a rounded search bar on top, a Browse page with categories and storage, a bar along the bottom to switch pages, and a simple list with a menu button on every row. Material colors, pill-shaped buttons and large rounded sheets.",
     recommendedFor: "Pixel, Motorola, Nokia, OnePlus and most other Android phones.",
@@ -569,6 +777,7 @@ export const UI_PRESETS: UiPreset[] = [
   {
     id: "samsung",
     name: "Samsung",
+    osGroup: "mobile",
     mobile: true,
     description: "Arranged like My Files on a Galaxy: a large title that leaves room for your thumb, categories as round colored buttons, storage and tools in rounded cards, the path across the top of every folder, and Move, Copy, Share and Delete along the bottom while you select. One UI colors and yellow folders.",
     recommendedFor: "Samsung Galaxy phones and tablets.",
@@ -592,6 +801,7 @@ export const UI_PRESETS: UiPreset[] = [
   {
     id: "apple",
     name: "Apple",
+    osGroup: "mobile",
     mobile: true,
     description: "Arranged like Files on an iPhone: a large Browse title with a search field, Locations and Favorites in grouped lists, Recents and Browse in a bar along the bottom, blue folders in a grid, a back button that names where you came from, and a round menu button for Select, New Folder, view and sorting.",
     recommendedFor: "iPhone and iPad.",

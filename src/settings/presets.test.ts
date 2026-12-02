@@ -149,7 +149,21 @@ describe("performance presets", () => {
 
 describe("interface presets", () => {
   it("covers the platforms and phone looks with real themes and shortcut ids", () => {
-    expect(UI_PRESETS.map((p) => p.id)).toEqual(["windows", "windows10", "macos", "linux", "google", "samsung", "apple"]);
+    expect(UI_PRESETS.map((p) => p.id)).toEqual([
+      "windows",
+      "windows10",
+      "winxp",
+      "win95",
+      "mac-glass",
+      "macos",
+      "mac-classic",
+      "linux",
+      "kde",
+      "xfce",
+      "google",
+      "samsung",
+      "apple",
+    ]);
     expect(UI_PRESETS.find((p) => p.id === "windows")?.name).toBe("Windows 11");
     expect(UI_PRESETS.find((p) => p.id === "windows10")?.name).toBe("Windows 10");
     const ids = new Set(THEMES.map((t) => t.id));
@@ -209,6 +223,22 @@ describe("interface presets", () => {
     expect(platformFor("linux")).toBe("linux");
     expect(platformFor("windows")).toBe("windows");
     expect(platformFor(undefined)).toBe("windows");
+  });
+  it("groups desktop interface presets by OS and references real themes and chrome options", () => {
+    const themeIds = new Set(THEMES.map((t) => t.id));
+    const chromeDef = ADVANCED.find((a) => a.key === "ui.chrome")!;
+    const chromeOpts = new Set(
+      chromeDef.control.type === "select" ? chromeDef.control.options.map((o) => o.value) : [],
+    );
+    const desktopGroups = new Set<string>();
+    for (const p of UI_PRESETS) {
+      expect(themeIds.has(p.themes.dark), `${p.id} dark theme`).toBe(true);
+      expect(themeIds.has(p.themes.light), `${p.id} light theme`).toBe(true);
+      expect(chromeOpts.has(String(p.patch["advanced.ui.chrome"])), `${p.id} chrome`).toBe(true);
+      expect(p.osGroup).toBeTruthy();
+      if (!p.mobile) desktopGroups.add(p.osGroup);
+    }
+    expect([...desktopGroups].sort()).toEqual(["linux", "macos", "windows"]);
   });
 });
 

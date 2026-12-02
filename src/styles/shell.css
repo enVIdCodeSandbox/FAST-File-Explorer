@@ -863,6 +863,57 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .win10-qat .qat-btn:hover:not(:disabled) { background: var(--surface-hover); }
 .win10-qat-sep { width: 1px; height: 15px; margin: 0 4px; background: var(--border-strong); }
 
+/* ---- Windows XP Luna, Windows 95 Classic 3D, Liquid Glass, Classic Mac OS, KDE Breeze, XFCE ---- */
+:root[data-chrome="winxp"] .title-bar { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 82%, white) 0%, var(--accent) 45%, color-mix(in srgb, var(--accent) 78%, black) 100%); color: var(--accent-text); }
+:root[data-chrome="winxp"] .tab[data-active] { background: var(--surface); color: var(--text); border-top: 2px solid var(--accent); box-shadow: none; }
+:root[data-chrome="winxp"] .side-heading { color: var(--accent); font-weight: 700; }
+
+:root[data-chrome="win95"] .content,
+:root[data-chrome="win95"] .tab,
+:root[data-chrome="win95"] .primary,
+:root[data-chrome="win95"] .secondary,
+:root[data-chrome="win95"] .address-bar,
+:root[data-chrome="win95"] .search-box,
+:root[data-chrome="win95"] .preset-card,
+:root[data-chrome="win95"] .context-menu,
+:root[data-chrome="win95"] .dialog,
+:root[data-chrome="win95"] .card { border-radius: 0; }
+:root[data-chrome="win95"] .title-bar { background: var(--bg); border-bottom: 1px solid var(--border-strong); }
+:root[data-chrome="win95"] .sidebar-wrap,
+:root[data-chrome="win95"] .toolbar { box-shadow: inset 1px 1px 0 rgba(255,255,255,.35), inset -1px -1px 0 var(--border-strong); }
+:root[data-chrome="win95"] .primary,
+:root[data-chrome="win95"] .secondary { border-top-color: rgba(255,255,255,.55); border-left-color: rgba(255,255,255,.55); border-right-color: var(--border-strong); border-bottom-color: var(--border-strong); }
+
+:root[data-chrome="mac-glass"] .side-toggle,
+:root[data-chrome="mac-glass"] .nav-buttons [data-nav],
+:root[data-chrome="mac-classic"] .side-toggle,
+:root[data-chrome="mac-classic"] .nav-buttons [data-nav] { display: none; }
+:root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) { min-height: 52px; padding: 0 12px 0 0; gap: 8px; background: color-mix(in srgb, var(--surface) 58%, transparent); backdrop-filter: blur(28px) saturate(1.4); border-bottom: 1px solid var(--border-strong); }
+:root[data-chrome="mac-glass"] .sidebar-wrap { background: color-mix(in srgb, var(--surface) 48%, transparent); backdrop-filter: blur(28px) saturate(1.4); }
+:root[data-chrome="mac-glass"] .card,
+:root[data-chrome="mac-glass"] .preset-card { backdrop-filter: blur(18px); border-radius: 14px; }
+:root[data-chrome="mac-glass"] .title-bar:not(.caption-strip) { justify-content: center; }
+
+:root[data-chrome="mac-classic"] .title-bar { background: repeating-linear-gradient(180deg, var(--bg) 0px, var(--bg) 1px, color-mix(in srgb, var(--border) 55%, var(--bg)) 1px, color-mix(in srgb, var(--border) 55%, var(--bg)) 2px); border-bottom: 1px solid var(--border-strong); }
+:root[data-chrome="mac-classic"] .content,
+:root[data-chrome="mac-classic"] .preset-card,
+:root[data-chrome="mac-classic"] .dialog,
+:root[data-chrome="mac-classic"] .card { border-radius: 3px; border-color: var(--border-strong); }
+
+:root[data-chrome="kde"] .toolbar,
+:root[data-chrome="kde"] .sidebar-wrap,
+:root[data-chrome="kde"] .status-bar { border-color: var(--border-strong); }
+:root[data-chrome="kde"] .side-item[data-active] { border-left: 2px solid var(--accent); background: var(--surface-active); }
+
+:root[data-chrome="xfce"] .toolbar { border-bottom: 1px solid var(--border-strong); background: var(--surface); }
+:root[data-chrome="xfce"] .side-item { border-radius: 4px; }
+
+/* ---- OS-grouped Interface presets & era badges ---- */
+.preset-os-groups { display: flex; flex-direction: column; gap: 18px; width: 100%; }
+.preset-os-group { display: flex; flex-direction: column; gap: 8px; }
+.preset-os-heading { margin: 0; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.preset-era { font-size: 10px; opacity: 0.85; }
+
 /* Address bar row sits cleanly beneath the Ribbon with sharp 1px inputs */
 :root[data-chrome="windows10"] .toolbar { padding: 4px 8px; gap: 6px; background: var(--surface); border-bottom: 1px solid var(--border); }
 :root[data-chrome="windows10"] .toolbar button { height: 26px; min-width: 26px; padding: 0 6px; }

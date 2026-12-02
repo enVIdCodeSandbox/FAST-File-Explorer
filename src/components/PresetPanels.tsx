@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type ResourceUsage } from "../api";
 import { adv } from "../settings/advanced";
 import {
+  OS_GROUPS,
   capsText,
   applyPatch,
   applyProfile,
@@ -174,37 +175,55 @@ export function UiPresetsPanel({ compact = false, roomy = false }: { compact?: b
   const mobile = useMobile();
   const { updateSettings, showToast } = useStore.getState();
   const mine = mobile ? mobilePlatformFor(os, deviceMaker()) : platformFor(os);
+  const all = uiPresetsFor(mobile);
+  const renderCard = (p: (typeof all)[number]) => {
+    const same = differences(settings, p.patch).length === 0;
+    return (
+      <div
+        key={p.id}
+        className="preset-card preset-card-ui"
+        data-clickable
+        data-on={same || undefined}
+        data-recommended={p.id === mine || undefined}
+        data-preset={p.id}
+        onClick={() => {
+          updateSettings((s) => applyUiPreset(s, p, systemDark()));
+          showToast(`${p.name}-style interface applied.`);
+        }}
+      >
+        <button role="radio" aria-checked={same} className="preset-pick">
+          <strong>{p.name}</strong>
+          {p.era && <span className="pill preset-era">{p.era === "classic" ? "Classic" : "Modern"}</span>}
+          {p.id === mine && <span className="pill">Matches this {mobile ? "device" : "computer"}</span>}
+          {same && <span className="pill" data-kind="current">In use</span>}
+        </button>
+        {(!compact || roomy) && <span className="muted">{p.description}</span>}
+        <span className="preset-for">
+          <b>Suits:</b> {p.recommendedFor}
+        </span>
+      </div>
+    );
+  };
   return (
     <div className="preset-panel">
-      <div className="preset-grid" role="radiogroup" aria-label="Interface style">
-        {uiPresetsFor(mobile).map((p) => {
-          const same = differences(settings, p.patch).length === 0;
-          return (
-            <div
-              key={p.id}
-              className="preset-card preset-card-ui"
-              data-clickable
-              data-on={same || undefined}
-              data-recommended={p.id === mine || undefined}
-              data-preset={p.id}
-              onClick={() => {
-                updateSettings((s) => applyUiPreset(s, p, systemDark()));
-                showToast(`${p.name}-style interface applied.`);
-              }}
-            >
-              <button role="radio" aria-checked={same} className="preset-pick">
-                <strong>{p.name}</strong>
-                {p.id === mine && <span className="pill">Matches this {mobile ? "device" : "computer"}</span>}
-                {same && <span className="pill" data-kind="current">In use</span>}
-              </button>
-              {(!compact || roomy) && <span className="muted">{p.description}</span>}
-              <span className="preset-for">
-                <b>Suits:</b> {p.recommendedFor}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+      {mobile ? (
+        <div className="preset-grid" role="radiogroup" aria-label="Interface style">
+          {all.map(renderCard)}
+        </div>
+      ) : (
+        <div className="preset-os-groups" role="radiogroup" aria-label="Interface style">
+          {OS_GROUPS.map((group) => {
+            const list = all.filter((p) => p.osGroup === group.id);
+            if (!list.length) return null;
+            return (
+              <div key={group.id} className="preset-os-group">
+                <h4 className="preset-os-heading">{group.label}</h4>
+                <div className="preset-grid">{list.map(renderCard)}</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
       <p className="muted">
         A style sets the window layout, colors, icons, corner shapes, where the window buttons sit, and the keyboard shortcuts. Anything it changes can still be changed afterwards in Layout, Themes and Advanced. To keep your own version, save it as a profile.
       </p>

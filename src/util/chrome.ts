@@ -5,19 +5,47 @@
 import { adv } from "../settings/advanced";
 import { useStore } from "../store";
 
-export type Chrome = "windows" | "windows10" | "macos" | "linux";
+export type Chrome =
+  | "windows"
+  | "windows10"
+  | "winxp"
+  | "win95"
+  | "mac-glass"
+  | "macos"
+  | "mac-classic"
+  | "linux"
+  | "kde"
+  | "xfce";
+
 /** The phone arrangements, each like the file manager that comes with that maker's phones. */
 export type PhoneChrome = "google" | "samsung" | "apple";
 
-/** The computer arrangement to use. A phone look saved in the settings shows as the nearest computer one. */
-export const asChrome = (v: unknown): Chrome =>
-  v === "windows10" ? "windows10" : v === "macos" || v === "apple" ? "macos" : v === "linux" ? "linux" : "windows";
+const ALL_CHROMES = new Set<Chrome>([
+  "windows",
+  "windows10",
+  "winxp",
+  "win95",
+  "mac-glass",
+  "macos",
+  "mac-classic",
+  "linux",
+  "kde",
+  "xfce",
+]);
 
-/** True for either Windows desktop chrome (Windows 11 or Windows 10). */
-export const isWindowsChrome = (c: Chrome): boolean => c === "windows" || c === "windows10";
+/** The computer arrangement to use. A phone look saved in the settings shows as the nearest computer one. */
+export const asChrome = (v: unknown): Chrome => {
+  if (typeof v === "string" && ALL_CHROMES.has(v as Chrome)) return v as Chrome;
+  if (v === "apple") return "macos";
+  return "windows";
+};
+
+/** True for Windows desktop chromes (Windows 11, 10, XP, 95). */
+export const isWindowsChrome = (c: Chrome): boolean => c === "windows" || c === "windows10" || c === "winxp" || c === "win95";
 
 /** The phone arrangement to use. A computer look saved in the settings shows as the nearest phone one. */
-export const asPhoneChrome = (v: unknown): PhoneChrome => (v === "samsung" ? "samsung" : v === "apple" || v === "macos" ? "apple" : "google");
+export const asPhoneChrome = (v: unknown): PhoneChrome =>
+  v === "samsung" ? "samsung" : v === "apple" || v === "macos" || v === "mac-glass" || v === "mac-classic" ? "apple" : "google";
 
 export function usePhoneChrome(): PhoneChrome {
   return useStore((s) => asPhoneChrome(s.settings ? adv<string>(s.settings, "ui.chrome") : "google"));
@@ -27,11 +55,20 @@ export function useChrome(): Chrome {
   return useStore((s) => asChrome(s.settings ? adv<string>(s.settings, "ui.chrome") : "windows"));
 }
 
-/** What each system calls the navigation pane's sections. An empty name hides the heading. "Frequently used" keeps its
- * own name everywhere: renaming it "Recents" put two sections of that name side by side, since Recents is a section too. */
+const MAC_SIDE: Record<string, string> = { Navigation: "", Pinned: "Favorites", Drives: "Locations", Servers: "Shared" };
+const LINUX_SIDE: Record<string, string> = { Navigation: "", Pinned: "Starred", Drives: "Devices", Servers: "Network" };
+const KDE_SIDE: Record<string, string> = { Navigation: "", Pinned: "Places", Drives: "Devices", Servers: "Remote" };
+
+/** What each system calls the navigation pane's sections. */
 export const SIDE_NAMES: Record<Chrome, Record<string, string>> = {
   windows: {},
   windows10: {},
-  macos: { Navigation: "", Pinned: "Favorites", Drives: "Locations", Servers: "Shared" },
-  linux: { Navigation: "", Pinned: "Starred", Drives: "Devices", Servers: "Network" },
+  winxp: { Pinned: "File and Folder Tasks" },
+  win95: {},
+  "mac-glass": MAC_SIDE,
+  macos: MAC_SIDE,
+  "mac-classic": MAC_SIDE,
+  linux: LINUX_SIDE,
+  kde: KDE_SIDE,
+  xfce: LINUX_SIDE,
 };
