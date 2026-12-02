@@ -630,6 +630,37 @@ pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<b
     .await
 }
 
+#[tauri::command]
+pub async fn multi_selection_stats(
+    state: State<'_, Shared>,
+    paths: Vec<String>,
+    measure_folders: bool,
+    force_live: Option<bool>,
+) -> CmdResult<details::MultiStats> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let pbufs: Vec<PathBuf> = paths.into_iter().take(2000).map(PathBuf::from).collect();
+        let hints = {
+            let cache = st.folder_sizes.lock();
+            pbufs
+                .iter()
+                .filter_map(|p| cache.get(p).map(|e| (p.clone(), e)))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let index = st.index.read().clone();
+        let pool = st.pools.active_io();
+        Ok(details::multi_selection_stats(
+            &pbufs,
+            &index,
+            &hints,
+            measure_folders,
+            force_live.unwrap_or(false),
+            &pool,
+        ))
+    })
+    .await
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct FolderSizeEvent {

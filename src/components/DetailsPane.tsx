@@ -2,7 +2,7 @@
 // statistics and checksums computed on demand in the background.
 
 import { useEffect, useMemo, useState } from "react";
-import { api, type Details, type FolderStats } from "../api";
+import { api, type Details, type FolderStats, type MultiStats } from "../api";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
 import {
@@ -108,135 +108,293 @@ function LiveRows({ file, name }: { file: LiveFile; name?: string }) {
   );
 }
 
-/** What a group of selected items adds up to. */
+/** What a group of selected items adds up to: rich collective stats powered by index/cache + parallel stat. */
 function MultiSummary({ paths }: { paths: string[] }) {
-  const [items, setItems] = useState<Details[] | null>(null);
-  const [folders, setFolders] = useState<FolderStats | "loading" | null>(null);
+  const [multi, setMulti] = useState<MultiStats | null>(null);
+  const [remoteItems, setRemoteItems] = useState<Details[] | null>(null);
+  const [remoteFolders, setRemoteFolders] = useState<FolderStats | "loading" | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [nonce, setNonce] = useState(0);
+  const [forceLive, setForceLive] = useState(false);
   const key = paths.join("\n");
   const settings = useStore((st) => st.settings);
   const liveOn = !!settings && adv<boolean>(settings, "live.enabled") && adv<boolean>(settings, "live.details");
+  const autoMeasure = !!settings && adv<boolean>(settings, "cache.autoMeasureSelection") && adv<boolean>(settings, "files.folderSizes");
   const growing = useGrowing(paths, liveOn);
+  const hasRemote = paths.some((p) => isRemote(p) || isArchiveLoc(p));
 
   useEffect(() => {
-    setItems(null);
-    setFolders(null);
+    setForceLive(false);
+  }, [key]);
+
+  useEffect(() => {
+    if (hasRemote) {
+      setMulti(null);
+      setRemoteItems(null);
+      setRemoteFolders(null);
+      let alive = true;
+      const t = setTimeout(async () => {
+        const got: Details[] = [];
+        const queue = paths.slice(0, 500);
+        await Promise.all(
+          Array.from({ length: 6 }, async () => {
+            for (let p = queue.shift(); p !== undefined && alive; p = queue.shift()) {
+              const d = await api.getDetails(p).catch(() => null);
+              if (d) got.push(d);
+            }
+          }),
+        );
+        if (alive) setRemoteItems(got);
+      }, 120);
+      return () => {
+        alive = false;
+        clearTimeout(t);
+      };
+    }
+
     let alive = true;
-    // Short pause so dragging a selection over many rows does not stat them all at each step.
-    const t = setTimeout(async () => {
-      const got: Details[] = [];
-      const queue = paths.slice(0, 500);
-      await Promise.all(
-        Array.from({ length: 6 }, async () => {
-          for (let p = queue.shift(); p !== undefined && alive; p = queue.shift()) {
-            const d = await api.getDetails(p).catch(() => null);
-            if (d) got.push(d);
+    const t = setTimeout(() => {
+      setRefreshing(forceLive || nonce > 0);
+      void api
+        .multiSelectionStats(paths, autoMeasure || forceLive, forceLive)
+        .then((res) => {
+          if (alive) {
+            setMulti(res);
+            setRefreshing(false);
           }
-        }),
-      );
-      if (alive) setItems(got);
-    }, 120);
+        })
+        .catch(() => alive && setRefreshing(false));
+    }, 90);
     return () => {
       alive = false;
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, autoMeasure, hasRemote, nonce, forceLive]);
 
-  const title = <div className="details-title"><strong>{paths.length.toLocaleString()} items selected</strong></div>;
-  if (!items) return <>{title}<p className="muted">Adding up…</p></>;
+  const title = (
+    <div className="details-title">
+      <div className="multi-head-row">
+        <strong>{paths.length.toLocaleString()} items selected</strong>
+        {multi && multi.foldersFromCache > 0 && (
+          <span className="pill multi-cache-pill" title="Folder totals loaded instantaneously from cache and drive index">
+            Cached
+          </span>
+        )}
+        {!hasRemote && multi && (
+          <button
+            className="link-button"
+            disabled={refreshing}
+            onClick={() => {
+              setForceLive(true);
+              setNonce((n) => n + 1);
+            }}
+          >
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 
-  const dirs = items.filter((d) => d.kind === "folder");
-  const files = items.filter((d) => d.kind !== "folder");
-  // Files being written count with the size they have now.
+  if (!hasRemote) {
+    if (!multi) {
+      return (
+        <>
+          {title}
+          <div className="loading-bar" />
+          <p className="muted">Analyzing selection…</p>
+        </>
+      );
+    }
+    const maxCat = Math.max(1, ...multi.categories.map((c) => c.bytes));
+    const maxExt = Math.max(1, ...multi.byType.map((t) => t.bytes));
+    const unmeasuredFolders = multi.folderCount - multi.foldersMeasured;
+    const directLabel = [
+      multi.fileCount ? `${formatCount(multi.fileCount)} file${multi.fileCount === 1 ? "" : "s"}` : "",
+      multi.folderCount ? `${formatCount(multi.folderCount)} folder${multi.folderCount === 1 ? "" : "s"}` : "",
+      multi.symlinkCount ? `${formatCount(multi.symlinkCount)} link${multi.symlinkCount === 1 ? "" : "s"}` : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    const slackBytes = multi.totalSizeOnDisk > multi.totalBytes ? multi.totalSizeOnDisk - multi.totalBytes : 0;
+
+    return (
+      <div className="multi-summary">
+        {title}
+        <dl className="details-list">
+          <Row label="Selected items" value={directLabel || formatCount(multi.totalItems)} />
+          <Row
+            label="Total size"
+            value={`${formatSize(multi.totalBytes)} (${formatCount(multi.totalBytes)} bytes)${multi.complete ? "" : " · partial"}`}
+          />
+          {multi.totalSizeOnDisk !== multi.totalBytes && (
+            <Row
+              label="Size on disk"
+              value={`${formatSize(multi.totalSizeOnDisk)}${slackBytes > 0 ? ` (+${formatSize(slackBytes)} slack)` : ""}`}
+            />
+          )}
+          {multi.folderCount > 0 && multi.foldersMeasured > 0 && (
+            <Row
+              label="Nested contents"
+              value={`${formatCount(multi.nestedFiles)} files, ${formatCount(multi.nestedFolders)} folders${multi.emptyFolders ? `, ${formatCount(multi.emptyFolders)} empty` : ""}`}
+            />
+          )}
+          {multi.maxDepth > 0 && <Row label="Max depth" value={`${multi.maxDepth} level${multi.maxDepth === 1 ? "" : "s"}`} />}
+          <Row
+            label="Location"
+            value={multi.commonParent ? maskAddresses(multi.commonParent) : `${formatCount(multi.uniqueParents)} folders`}
+            mono
+          />
+          <Row label="Distinct types" value={multi.uniqueExtensions ? `${formatCount(multi.uniqueExtensions)} extensions` : undefined} />
+          {paths.length > multi.totalItems && (
+            <Row label="Coverage" value={`Includes the first ${formatCount(multi.totalItems)} selected items.`} />
+          )}
+        </dl>
+
+        {unmeasuredFolders > 0 && (
+          <div className="details-section">
+            <button
+              className="secondary"
+              disabled={refreshing}
+              onClick={() => {
+                setForceLive(true);
+                setNonce((n) => n + 1);
+              }}
+            >
+              {refreshing ? "Measuring folders…" : `Measure ${unmeasuredFolders === 1 ? "1 uncached folder" : `${unmeasuredFolders} uncached folders`}`}
+            </button>
+          </div>
+        )}
+
+        {multi.fileCount > 0 && multi.minSize != null && multi.maxSize != null && (
+          <div className="details-section">
+            <strong>Size distribution</strong>
+            <dl className="details-list">
+              <Row label="Average file" value={multi.averageSize != null ? formatSize(multi.averageSize) : undefined} />
+              <Row label="Median file" value={multi.medianSize != null ? formatSize(multi.medianSize) : undefined} />
+              <Row label="Smallest file" value={formatSize(multi.minSize)} />
+              <Row label="Largest file" value={formatSize(multi.maxSize)} />
+              <Row label="Empty files" value={multi.zeroByteCount ? `${formatCount(multi.zeroByteCount)} (0 B)` : undefined} />
+            </dl>
+          </div>
+        )}
+
+        {(multi.newestModified || multi.oldestModified || multi.newestCreated || multi.oldestCreated) && (
+          <div className="details-section">
+            <strong>Timeline</strong>
+            <dl className="details-list">
+              <Row label="Newest change" value={multi.newestModified ? `${baseName(multi.newestModified.path)} · ${formatDate(multi.newestModified.value)}` : undefined} />
+              <Row label="Oldest change" value={multi.oldestModified ? `${baseName(multi.oldestModified.path)} · ${formatDate(multi.oldestModified.value)}` : undefined} />
+              <Row
+                label="Created span"
+                value={
+                  multi.oldestCreated && multi.newestCreated
+                    ? `${formatDate(multi.oldestCreated.value)} — ${formatDate(multi.newestCreated.value)}`
+                    : undefined
+                }
+              />
+            </dl>
+          </div>
+        )}
+
+        {(multi.hiddenCount > 0 || multi.readonlyCount > 0 || multi.attributes.length > 0) && (
+          <div className="details-section">
+            <strong>Attributes</strong>
+            <dl className="details-list">
+              <Row label="Hidden" value={multi.hiddenCount ? `${formatCount(multi.hiddenCount)} of ${formatCount(multi.totalItems)}` : undefined} />
+              <Row label="Read-only" value={multi.readonlyCount ? `${formatCount(multi.readonlyCount)} of ${formatCount(multi.totalItems)}` : undefined} />
+              {multi.attributes.slice(0, 6).map((a) => (
+                <Row key={a.name} label={a.name} value={`${formatCount(a.count)} item${a.count === 1 ? "" : "s"}`} />
+              ))}
+            </dl>
+          </div>
+        )}
+
+        {growing.length > 0 && (
+          <div className="details-section" data-live>
+            <strong>Being written now ({growing.length})</strong>
+            <dl className="details-list live-rows">
+              <Row label="Total speed" value={`${formatSize(growing.reduce((n, l) => n + l.rate, 0))}/s`} />
+            </dl>
+            {growing.map((l) => (
+              <LiveRows key={l.path} file={l} name={baseName(l.path)} />
+            ))}
+          </div>
+        )}
+
+        {multi.categories.length > 0 && (
+          <div className="details-section">
+            <strong>Space by category</strong>
+            {multi.categories.map((c) => (
+              <div key={c.category} className="type-row" title={`${formatCount(c.count)} items · ${formatSize(c.bytes)}`}>
+                <span className="type-name">{c.category}</span>
+                <div className="meter">
+                  <div className="meter-fill" style={{ width: `${(c.bytes / maxCat) * 100}%` }} />
+                </div>
+                <span className="type-size">{formatSize(c.bytes)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {multi.byType.length > 0 && (
+          <div className="details-section">
+            <strong>Space by type</strong>
+            {multi.byType.map((t) => (
+              <div key={t.extension} className="type-row" title={`${formatCount(t.count)} files`}>
+                <span className="type-name">{t.extension === "(none)" ? t.extension : `.${t.extension}`}</span>
+                <div className="meter">
+                  <div className="meter-fill" style={{ width: `${(t.bytes / maxExt) * 100}%` }} />
+                </div>
+                <span className="type-size">{formatSize(t.bytes)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {multi.largest.length > 0 && (
+          <div className="details-section">
+            <strong>Largest in selection</strong>
+            {multi.largest.slice(0, 6).map((f) => (
+              <div key={f.path} className="type-row" title={f.path}>
+                <FileIcon kind={kindOf(f.path, false)} size={14} />
+                <span className="grow file-name">{baseName(f.path)}</span>
+                <span className="type-size">{formatSize(f.value)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Fallback for mixed remote / archive selections.
+  if (!remoteItems) return <>{title}<p className="muted">Adding up…</p></>;
+  const dirs = remoteItems.filter((d) => d.kind === "folder");
+  const files = remoteItems.filter((d) => d.kind !== "folder");
   const liveSize = (d: Details) => growing.find((l) => l.path === d.path)?.size ?? d.size;
   const fileBytes = files.reduce((n, d) => n + liveSize(d), 0);
-  const onDisk = files.reduce((n, d) => n + (growing.some((l) => l.path === d.path) ? liveSize(d) : (d.sizeOnDisk ?? d.size)), 0);
-  const times = items.map((d) => d.modified).filter((m): m is number => m != null);
-  const parents = new Set(items.map((d) => d.parent));
-  const byType = new Map<string, { count: number; bytes: number }>();
-  for (const d of files) {
-    const label = typeLabel(d.name, false);
-    const e = byType.get(label) ?? { count: 0, bytes: 0 };
-    byType.set(label, { count: e.count + 1, bytes: e.bytes + d.size });
-  }
-  const types = [...byType.entries()].sort((a, b) => b[1].bytes - a[1].bytes);
-  const big = [...files].sort((a, b) => b.size - a.size)[0];
-  const stats = folders && folders !== "loading" ? folders : null;
-  const measure = () => {
-    setFolders("loading");
-    void Promise.all(dirs.map((d) => api.folderStats(d.path).catch(() => null))).then((all) => {
-      const ok = all.filter((x): x is FolderStats => !!x);
-      setFolders({
-        files: ok.reduce((n, x) => n + x.files, 0),
-        folders: ok.reduce((n, x) => n + x.folders, 0),
-        totalBytes: ok.reduce((n, x) => n + x.totalBytes, 0),
-        maxDepth: Math.max(0, ...ok.map((x) => x.maxDepth)),
-        largest: [],
-        byType: [],
-        newest: null,
-        oldest: null,
-        emptyFolders: ok.reduce((n, x) => n + x.emptyFolders, 0),
-        complete: ok.every((x) => x.complete),
-      });
-    });
-  };
+  const parents = new Set(remoteItems.map((d) => d.parent));
+  const stats = remoteFolders && remoteFolders !== "loading" ? remoteFolders : null;
 
   return (
-    <>
+    <div className="multi-summary">
       {title}
       <dl className="details-list">
-        <Row label="Contains" value={[files.length && `${formatCount(files.length)} file${files.length === 1 ? "" : "s"}`, dirs.length && `${formatCount(dirs.length)} folder${dirs.length === 1 ? "" : "s"}`].filter(Boolean).join(" and ")} />
+        <Row label="Contains" value={[files.length && `${formatCount(files.length)} files`, dirs.length && `${formatCount(dirs.length)} folders`].filter(Boolean).join(" and ")} />
         <Row label="Size" value={files.length ? `${formatSize(fileBytes)}${dirs.length ? " in the files" : ""}` : undefined} />
-        <Row label="On disk" value={files.length && onDisk !== fileBytes ? formatSize(onDisk) : undefined} />
-        <Row label="Largest file" value={big ? `${big.name} (${formatSize(big.size)})` : undefined} />
-        <Row label="Location" value={parents.size === 1 ? maskAddresses([...parents][0] ?? "") : `${parents.size} different folders`} mono />
-        <Row label="Oldest change" value={times.length ? formatDate(Math.min(...times)) : undefined} />
-        <Row label="Newest change" value={times.length ? formatDate(Math.max(...times)) : undefined} />
-        <Row label="Read-only" value={items.some((d) => d.readonly) ? `${items.filter((d) => d.readonly).length} of ${items.length}` : undefined} />
-        <Row label="Hidden" value={items.some((d) => d.hidden) ? `${items.filter((d) => d.hidden).length} of ${items.length}` : undefined} />
-        {paths.length > items.length && <Row label="Note" value={`Totals cover the first ${items.length} items.`} />}
+        <Row label="Location" value={parents.size === 1 ? maskAddresses([...parents][0] ?? "") : `${parents.size} folders`} mono />
       </dl>
-      {growing.length > 0 && (
-        <div className="details-section" data-live>
-          <strong>Being written now ({growing.length})</strong>
+      {stats && (
+        <div className="details-section">
           <dl className="details-list">
-            <Row label="Total speed" value={`${formatSize(growing.reduce((n, l) => n + l.rate, 0))}/s`} />
+            <Row label="Inside folders" value={`${formatCount(stats.files)} files, ${formatCount(stats.folders)} folders`} />
+            <Row label="Everything" value={formatSize(stats.totalBytes + fileBytes)} />
           </dl>
-          {growing.map((l) => (
-            <LiveRows key={l.path} file={l} name={baseName(l.path)} />
-          ))}
         </div>
       )}
-      {types.length > 0 && (
-        <div className="details-section">
-          <strong>Types</strong>
-          {types.slice(0, 8).map(([label, t]) => (
-            <div key={label} className="type-row">
-              <span className="type-name" title={label}>{label}</span>
-              <span className="muted">×{t.count}</span>
-              <span className="grow" />
-              <span className="type-size">{formatSize(t.bytes)}</span>
-            </div>
-          ))}
-        </div>
-      )}
-      {dirs.length > 0 && (
-        <div className="details-section">
-          {stats ? (
-            <dl className="details-list">
-              <Row label="Inside folders" value={`${formatCount(stats.files)} files, ${formatCount(stats.folders)} folders`} />
-              <Row label="Folders' size" value={`${stats.complete ? "" : "≥ "}${formatSize(stats.totalBytes)}`} />
-              <Row label="Everything" value={`${formatSize(stats.totalBytes + fileBytes)}`} />
-              <Row label="Empty folders" value={stats.emptyFolders ? formatCount(stats.emptyFolders) : undefined} />
-            </dl>
-          ) : (
-            <button className="secondary" disabled={folders === "loading"} onClick={measure}>
-              {folders === "loading" ? "Measuring…" : `Measure ${dirs.length === 1 ? "the folder" : `${dirs.length} folders`}`}
-            </button>
-          )}
-        </div>
-      )}
-    </>
+    </div>
   );
 }
 

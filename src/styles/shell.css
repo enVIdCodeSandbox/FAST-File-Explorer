@@ -1887,3 +1887,20 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   color: var(--text-muted);
   white-space: nowrap;
 }
+
+.multi-summary .details-list dd {
+  font-variant-numeric: tabular-nums;
+}
+.multi-summary .details-section > strong {
+  display: block;
+  margin-bottom: 6px;
+}
+.multi-head-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.multi-cache-pill {
+  font-size: 10px;
+}

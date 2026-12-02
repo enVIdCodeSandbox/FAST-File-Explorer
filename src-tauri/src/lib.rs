@@ -259,6 +259,7 @@ pub fn run() {
             tools::view_find,
             commands::thumbs_prewarm,
             commands::stat_many,
+            commands::multi_selection_stats,
             commands::trash_list,
             commands::trash_restore,
             commands::trash_purge,

@@ -187,6 +187,53 @@ export interface FolderStats {
   complete: boolean;
 }
 
+export interface CategoryUsage {
+  category: string;
+  count: number;
+  bytes: number;
+}
+
+export interface AttrCount {
+  name: string;
+  count: number;
+}
+
+export interface MultiStats {
+  totalItems: number;
+  fileCount: number;
+  folderCount: number;
+  symlinkCount: number;
+  hiddenCount: number;
+  readonlyCount: number;
+  zeroByteCount: number;
+  nestedFiles: number;
+  nestedFolders: number;
+  emptyFolders: number;
+  maxDepth: number;
+  foldersMeasured: number;
+  foldersFromCache: number;
+  totalBytes: number;
+  directFileBytes: number;
+  folderBytes: number;
+  totalSizeOnDisk: number;
+  minSize: number | null;
+  maxSize: number | null;
+  averageSize: number | null;
+  medianSize: number | null;
+  newestModified: PathStat | null;
+  oldestModified: PathStat | null;
+  newestCreated: PathStat | null;
+  oldestCreated: PathStat | null;
+  commonParent: string | null;
+  uniqueParents: number;
+  uniqueExtensions: number;
+  categories: CategoryUsage[];
+  byType: { extension: string; count: number; bytes: number }[];
+  largest: PathStat[];
+  attributes: AttrCount[];
+  complete: boolean;
+}
+
 export interface OpenApp {
   id: string;
   name: string;
@@ -1040,6 +1087,8 @@ export const api = {
   getPermissions: (path: string) => invoke<FilePermissions>("get_permissions", { path }),
   /** `auto`: measured without being asked, so places that need a permission prompt are refused. */
   folderStats: (path: string, auto = false, forceLive = false) => invoke<FolderStats>("folder_stats", { path, auto, forceLive }),
+  multiSelectionStats: (paths: string[], measureFolders: boolean, forceLive = false) =>
+    invoke<MultiStats>("multi_selection_stats", { paths, measureFolders, forceLive }),
   hashFile: (path: string) => invoke<string>("hash_file", { path }),
   /** What files that share a name with other kinds (".ts", ".mod"…) really are: a look's name, "default" or "unknown". */
   sniffTypes: (paths: string[]) => invoke<string[]>("sniff_types", { paths }),
