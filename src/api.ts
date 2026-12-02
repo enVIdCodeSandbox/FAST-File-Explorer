@@ -689,6 +689,7 @@ export interface Settings {
     reduceOnBattery: boolean;
     backgroundMode: "off" | "gentle" | "aggressive";
     backgroundLocked: boolean;
+    keepRunningInBackground: boolean;
     renderBackend: "auto" | "directx12" | "directx11" | "vulkan" | "opengl" | "metal" | "software";
     hardwareAcceleration: boolean;
     gpuRasterization: boolean;

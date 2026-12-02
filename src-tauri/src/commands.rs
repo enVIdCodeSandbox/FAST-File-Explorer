@@ -1468,15 +1468,21 @@ fn run_index_updates(app: AppHandle, st: Shared) {
     let mut unsaved: std::collections::HashSet<PathBuf> = Default::default();
     let mut last_save = std::time::Instant::now();
     loop {
+        if st.shutdown.load(Ordering::Relaxed) {
+            return;
+        }
         let dirs: Vec<PathBuf> = {
             let mut pending = st.index_pending.lock();
-            while pending.0.is_empty() {
+            while pending.0.is_empty() && !st.shutdown.load(Ordering::Relaxed) {
                 if !unsaved.is_empty() && last_save.elapsed() >= INDEX_SAVE_EVERY {
                     break;
                 }
                 // Wake for changes, or when saved changes are due to be written.
                 let timeout = if unsaved.is_empty() { std::time::Duration::from_secs(3600) } else { INDEX_SAVE_EVERY.saturating_sub(last_save.elapsed()).max(std::time::Duration::from_secs(1)) };
                 st.index_wake.wait_for(&mut pending, timeout);
+            }
+            if st.shutdown.load(Ordering::Relaxed) {
+                return;
             }
             // Let a burst settle.
             while let Some(at) = pending.1 {
@@ -1572,10 +1578,18 @@ pub fn start_indexing(app: AppHandle, st: Shared) {
             let has_index = !st.index.read().is_empty();
             publish_index_status(&app, &st, if has_index { "ready" } else { "idle" });
             loop {
+                if st.shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
                 if st.budget.read().background_indexing {
                     rebuild_index(&app, &st);
                 }
-                std::thread::sleep(std::time::Duration::from_secs(REFRESH_SECS));
+                for _ in 0..REFRESH_SECS {
+                    if st.shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
             }
         })
         .expect("spawn indexer");
@@ -2896,8 +2910,14 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
         let mut tick: u32 = 0;
         let mut dev_sig: u64 = 0;
         loop {
+            if st.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
             let (on, poll, refresh) = drive_watch_settings(&st);
             std::thread::sleep(std::time::Duration::from_millis(if on { poll } else { 1000 }));
+            if st.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
             if !on {
                 continue;
             }
@@ -3086,6 +3106,8 @@ pub async fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Se
         }
         apply_budget(&app, &st);
         apply_transfer_limits(&st);
+        #[cfg(desktop)]
+        crate::tray::sync_tray(&app, st.settings.read().performance.keep_running_in_background);
         let rendering = fast_core::rendering::status(&st.settings.read().performance, &st.budget.read());
         let _ = app.emit("rendering-changed", rendering);
         // Other windows (a detached Settings window, tabs in their own windows) follow.

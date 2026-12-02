@@ -19,6 +19,7 @@ import { DeleteGuardPanel, LocksPanel, SshLoginsPanel } from "./Locks";
 import { MacAccessPanel } from "./MacAccess";
 import { UpdatesPanel } from "./UpdatesPanel";
 import { PerfPresetsPanel, ProfilesPanel, ResourcesPanel, UiPresetsPanel } from "./PresetPanels";
+import { shouldShowBatteryWarning, useBatteryStatus } from "../util/battery";
 import { ActivityLogPanel } from "./ActivityLogPanel";
 import { MetricsSettingsSection } from "./Metrics";
 import { FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, StoragePanel, ThemeGallery } from "./SettingsPanels";
@@ -308,6 +309,7 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
   };
 
   const available = useMemo(() => SETTINGS.filter((d) => !d.os || (os && d.os.includes(os))), [os]);
+  const battery = useBatteryStatus();
   const q = query.trim().toLowerCase();
   const matches = useMemo(
     () =>
@@ -408,6 +410,9 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
                       </span>
                       {d.description && <span className="muted">{t(d.description)}</span>}
                       {d.warning && <span className="setting-warning" role="note">⚠ {t(d.warning)}</span>}
+                      {d.batteryWarning && shouldShowBatteryWarning(battery.onBattery, d.batteryWarnAlways, !!settings && getSetting(settings, d.key) === true) && (
+                        <span className="setting-warning" role="note">⚠ {t(d.batteryWarning)}</span>
+                      )}
                     </div>
                     <ControlFor def={d} />
                   </div>

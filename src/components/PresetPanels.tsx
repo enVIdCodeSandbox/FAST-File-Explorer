@@ -19,6 +19,7 @@ import {
   uiPresetsFor,
 } from "../settings/presets";
 import { deviceMaker, isMobileNow, useMobile } from "../util/device";
+import { batteryWarningForPreset, useBatteryStatus } from "../util/battery";
 import { PerfSlider } from "./PerfSlider";
 import { ask, promptText, useStore } from "../store";
 import { formatSize } from "../util/format";
@@ -66,6 +67,11 @@ export function PerfPresetsPanel({ compact = false, roomy = false }: { compact?:
     </ul>
   );
   const rendering = info?.rendering;
+  const battery = useBatteryStatus();
+  const focusId = view === "slider" ? presets[showIdx]?.id : current?.id;
+  const batteryWarn =
+    batteryWarningForPreset(focusId, battery.onBattery) ??
+    batteryWarningForPreset(current?.id, battery.onBattery);
   const lockedCount = (settings.performance.backgroundLocked ? 1 : 0) + (settings.performance.renderingLocked ? 1 : 0) + (settings.performance.lockedKeys?.length ?? 0);
   const unlockAll = () =>
     updateSettings((s) => {
@@ -153,6 +159,7 @@ export function PerfPresetsPanel({ compact = false, roomy = false }: { compact?:
         </div>
       )}
       {!current && !compact && <p className="muted">Your settings do not match one preset exactly (you changed something by hand). Choosing a preset replaces those values.</p>}
+      {batteryWarn && <p className="setting-warning" role="note">⚠ {batteryWarn}</p>}
     </div>
   );
 }

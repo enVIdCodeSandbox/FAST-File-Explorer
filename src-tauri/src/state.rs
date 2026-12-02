@@ -180,6 +180,10 @@ pub struct AppState {
     /// Bumped each time a folder asks for its videos to be prepared; older runs stop.
     pub prewarm_generation: std::sync::atomic::AtomicU64,
     pub started: std::time::Instant,
+    /// Set during clean shutdown so long-lived background threads exit promptly.
+    pub shutdown: AtomicBool,
+    /// Set when the user explicitly clicks Quit from the tray menu (overrides keep_running_in_background).
+    pub explicit_quit: AtomicBool,
     #[cfg(desktop)]
     pub terminal: crate::terminal::Bridge,
 }

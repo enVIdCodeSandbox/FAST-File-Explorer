@@ -14,6 +14,8 @@ mod smartclear;
 mod state;
 #[cfg(desktop)]
 mod terminal;
+#[cfg(desktop)]
+mod tray;
 // Used by the desktop build only; a phone compiles the code but never calls it.
 #[cfg_attr(not(desktop), allow(unused))]
 mod tasks;
@@ -118,6 +120,8 @@ pub fn run() {
                 )),
                 pools,
                 started: std::time::Instant::now(),
+                shutdown: AtomicBool::new(false),
+                explicit_quit: AtomicBool::new(false),
                 #[cfg(desktop)]
                 terminal: Default::default(),
                 thumb_permits: RwLock::new(Arc::new(tokio::sync::Semaphore::new(budget.thumb_threads.max(1)))),
@@ -176,7 +180,10 @@ pub fn run() {
             crash::send_pending(&state);
 
             #[cfg(desktop)]
-            launch::start(app.handle());
+            {
+                launch::start(app.handle());
+                tray::sync_tray(app.handle(), state.settings.read().performance.keep_running_in_background);
+            }
             commands::start_indexing(app.handle().clone(), state.clone());
             commands::start_drive_watch(app.handle().clone(), state.clone());
             commands::apply_transfer_limits(&state);
@@ -197,7 +204,15 @@ pub fn run() {
             std::thread::Builder::new().name("governor".into()).spawn(move || {
                 let mut tick: u64 = 0;
                 loop {
-                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    for _ in 0..30 {
+                        if state.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                    if state.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
                     commands::apply_budget(&handle, &state);
                     // Every ten minutes, keep the thumbnail cache inside its size limit.
                     if tick % 20 == 1 {
@@ -211,7 +226,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             // Panels that were detached from the main window go with it.
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                for label in ["settings", "transfers"] {
+                for label in ["settings", "transfers", "metrics"] {
                     if let Some(w) = window.app_handle().get_webview_window(label) {
                         let _ = w.destroy();
                     }
@@ -240,7 +255,7 @@ pub fn run() {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {
                 commands::attention_changed_debounced(window.app_handle());
             }
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<state::Shared>().inner().clone();
                 let pred_bytes = st.predictor.lock().save_bytes().ok();
                 let sess = st.session.lock().clone();
@@ -249,7 +264,27 @@ pub fn run() {
                         let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
                     }
                     let _ = sess.save(&st.paths.session);
+                    fast_core::thumbs::flush_manifest_notes();
                 });
+                #[cfg(desktop)]
+                {
+                    let st = window.state::<state::Shared>().inner().clone();
+                    let keep_bg = st.settings.read().performance.keep_running_in_background
+                        && !st.explicit_quit.load(std::sync::atomic::Ordering::Relaxed);
+                    if window.label() == "main" && keep_bg {
+                        api.prevent_close();
+                        tray::sync_tray(window.app_handle(), true);
+                        let _ = window.hide();
+                        for label in ["settings", "transfers", "metrics"] {
+                            if let Some(w) = window.app_handle().get_webview_window(label) {
+                                let _ = w.destroy();
+                            }
+                        }
+                        commands::attention_changed_debounced(window.app_handle());
+                    }
+                }
+                #[cfg(not(desktop))]
+                let _ = api;
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -497,20 +532,58 @@ pub fn run() {
         .expect("error while building FAST File Explorer")
         .run(|app, event| {
             // Links only work while the app runs: end them (and any tunnel process) on the way out.
-            // Stop what the tasks are doing (and note how far they got) before the app goes.
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                tasks::shutdown(app);
+            // When background tray mode is opted in and not explicitly quit, stay alive in the tray;
+            // otherwise shut down all background workers and flush pending caches cleanly.
+            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+                use tauri::Manager;
+                if let Some(st) = app.try_state::<state::Shared>() {
+                    #[cfg(desktop)]
+                    let keep_bg = st.settings.read().performance.keep_running_in_background
+                        && !st.explicit_quit.load(std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(not(desktop))]
+                    let keep_bg = false;
+                    if keep_bg {
+                        api.prevent_exit();
+                    } else {
+                        st.shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+                        st.index_wake.notify_all();
+                        st.search_cancel.lock().store(true, std::sync::atomic::Ordering::SeqCst);
+                        st.size_cancel.lock().store(true, std::sync::atomic::Ordering::SeqCst);
+                        for cancel in st.analyses.lock().values() {
+                            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        fast_core::thumbs::flush_manifest_notes();
+                        let (dir_opt, batch, max_bytes) = {
+                            let mut fc = st.listings.lock();
+                            if fc.disk_enabled {
+                                (fc.disk_dir.clone(), fc.take_dirty(512), fc.disk_max_bytes)
+                            } else {
+                                (None, Vec::new(), 0)
+                            }
+                        };
+                        if let Some(dir) = dir_opt {
+                            if !batch.is_empty() {
+                                let _ = fast_core::foldercache::flush_items_to_disk(&dir, &batch, max_bytes);
+                            }
+                        }
+                        tasks::shutdown(app);
+                    }
+                } else {
+                    tasks::shutdown(app);
+                }
             }
             if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Some(st) = app.try_state::<state::Shared>() {
+                    st.shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+                    st.index_wake.notify_all();
+                    st.shares.stop_all();
+                }
                 fast_core::crashlog::note("app closing");
                 fast_core::crashlog::clean_exit();
                 tasks::shutdown(app);
                 #[cfg(desktop)]
                 terminal::on_exit(app);
-                use tauri::Manager;
-                if let Some(state) = app.try_state::<state::Shared>() {
-                    state.shares.stop_all();
-                }
             }
             // macOS: a folder or file handed to the app by the system (Open With,
             // the Dock, or another app revealing a file). iOS: a file sent with "Open in".

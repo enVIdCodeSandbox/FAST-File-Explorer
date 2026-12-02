@@ -26,7 +26,7 @@ const blank = (): Settings =>
   ({
     general: { showHidden: false },
     appearance: { theme: "dark", accent: "#4cc2ff", density: "compact", hideNetworkAddress: true, layout: {}, style: { icons: "outline", radius: 8, menu: "glass", folderColor: "classic", font: "system" }, showDetailsPane: true },
-    performance: { priority: "dynamic", maxThreads: 0, maxCacheMb: 256, maxCpuPercent: 0, maxMemoryPercent: 0, backgroundIndexing: true, indexDrives: true, lazyLoading: true, metadataCaching: true, thumbnails: true, thumbnailSize: 96, predictivePrefetch: true, reduceOnBattery: true, backgroundMode: "aggressive", backgroundLocked: false, renderBackend: "auto", hardwareAcceleration: true, gpuRasterization: true, zeroCopy: true, vsync: true, processPriority: "auto", renderingLocked: false, lockedKeys: [] },
+    performance: { priority: "dynamic", maxThreads: 0, maxCacheMb: 256, maxCpuPercent: 0, maxMemoryPercent: 0, backgroundIndexing: true, indexDrives: true, lazyLoading: true, metadataCaching: true, thumbnails: true, thumbnailSize: 96, predictivePrefetch: true, reduceOnBattery: true, backgroundMode: "aggressive", backgroundLocked: false, keepRunningInBackground: false, renderBackend: "auto", hardwareAcceleration: true, gpuRasterization: true, zeroCopy: true, vsync: true, processPriority: "auto", renderingLocked: false, lockedKeys: [] },
     transfer: {},
     search: {},
     contextMenu: { hidden: [] },
@@ -57,6 +57,14 @@ describe("performance presets", () => {
         if (key.startsWith("advanced.")) expect(known.has(key), `${p.id}: ${key}`).toBe(true);
         else expect(getSetting(blank(), key), `${p.id}: ${key}`).not.toBeUndefined();
       }
+    }
+  });
+  it("never enables keepRunningInBackground automatically in any preset", () => {
+    for (const p of PERF_PRESETS) {
+      expect((p.patch as Record<string, unknown>)["performance.keepRunningInBackground"]).toBeUndefined();
+      const s = blank();
+      applyPatch(s, p.patch);
+      expect(s.performance.keepRunningInBackground).toBe(false);
     }
   });
   it("sets the background saver, unless the person chose their own", () => {

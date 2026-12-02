@@ -312,6 +312,8 @@ pub struct Performance {
     pub background_mode: String,
     /// The person chose `background_mode` themselves, so applying a performance preset leaves it alone.
     pub background_locked: bool,
+    /// Keep FAST File Explorer alive in the system tray when closing the window (off by default across all tiers).
+    pub keep_running_in_background: bool,
     /// Native graphics backend for rendering ("auto", "directx12", "directx11", "vulkan", "opengl", "metal", "software").
     pub render_backend: String,
     /// Use the system GPU for compositing, scrolling and painting.
@@ -348,6 +350,7 @@ impl Default for Performance {
             reduce_on_battery: true,
             background_mode: "aggressive".into(),
             background_locked: false,
+            keep_running_in_background: false,
             render_backend: "auto".into(),
             hardware_acceleration: true,
             gpu_rasterization: true,
@@ -629,5 +632,12 @@ mod tests {
         s.save(&f).unwrap();
         assert_eq!(Settings::load(&f), s);
         assert_eq!(Settings::load(&d.path().join("missing.json")), Settings::default());
+    }
+
+    #[test]
+    fn keep_running_in_background_defaults_false() {
+        assert!(!Performance::default().keep_running_in_background);
+        let parsed: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!parsed.performance.keep_running_in_background);
     }
 }

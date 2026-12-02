@@ -44,6 +44,10 @@ export interface SettingDef {
   description?: string;
   /** A caution shown beside the setting in a warning color. */
   warning?: string;
+  /** Battery-drain notice shown while unplugged (or always when active if `batteryWarnAlways` is true). */
+  batteryWarning?: string;
+  /** Show `batteryWarning` even while plugged in when this toggle is enabled. */
+  batteryWarnAlways?: boolean;
   control: Control;
   /** Only shown on these operating systems. */
   os?: string[];
@@ -178,10 +182,21 @@ export const SETTINGS: SettingDef[] = [
   { key: "performance.processPriority", section: "Performance", label: "System scheduling priority", description: "Native OS process priority class for directory reads, thumbnail decoding and search workers. Automatic raises priority while in use on high performance presets.", control: { type: "select", options: [{ value: "auto", label: "Automatic (follows the preset tier)" }, { value: "low", label: "Low (yields to everything else)" }, { value: "normal", label: "Normal" }, { value: "high", label: "High (Above Normal while active)" }] }, keywords: "priority cpu scheduling os native thread process" },
   { key: "performance.renderingLocked", section: "Performance", label: "Keep my rendering and priority settings when I apply a preset", description: "On: switching performance presets will not override your graphics backend, GPU pipeline options, VSync or process priority. Turns on automatically when you customize any of them.", control: toggle, keywords: "preset lock override render gpu" },
   { key: "performance.reduceOnBattery", section: "Performance", label: "Do less on battery", description: "Pauses background indexing and uses fewer threads when unplugged.", control: toggle, keywords: "laptop power" },
-  { key: "performance.backgroundIndexing", section: "Performance", label: "Index files in the background", description: "Keeps search instant. Without it, searches scan the folder each time.", control: toggle, keywords: "cache search" },
-  { key: "performance.indexDrives", section: "Performance", label: "Index all local drives", description: "Every local drive is indexed in the background so search answers instantly. Turn off to index only your home folder. Network shares are never indexed automatically.", control: toggle },
+  {
+    key: "performance.keepRunningInBackground",
+    section: "Performance",
+    label: "Keep running in the background when closed (system tray)",
+    description: "Off by default across all presets. Off: closing the window shuts down every worker and process cleanly. On: closing the window hides to the system tray so folder caches and indexes stay warm until you Quit from the tray icon or Task Manager.",
+    batteryWarning: "Keeping background watchers and indexing active after closing drains battery faster when unplugged.",
+    batteryWarnAlways: true,
+    control: toggle,
+    os: ["windows", "macos", "linux"],
+    keywords: "tray background close exit quit keep alive daemon battery",
+  },
+  { key: "performance.backgroundIndexing", section: "Performance", label: "Index files in the background", description: "Keeps search instant. Without it, searches scan the folder each time.", batteryWarning: "Active background indexing uses extra CPU and storage power on battery.", control: toggle, keywords: "cache search" },
+  { key: "performance.indexDrives", section: "Performance", label: "Index all local drives", description: "Every local drive is indexed in the background so search answers instantly. Turn off to index only your home folder. Network shares are never indexed automatically.", batteryWarning: "Scanning every drive can wake secondary disks and increase battery drain when unplugged.", control: toggle },
   { key: "performance.metadataCaching", section: "Performance", label: "Cache folder listings", description: "Folders you revisit appear instantly and refresh in the background.", control: toggle, keywords: "metadata cache" },
-  { key: "performance.predictivePrefetch", section: "Performance", label: "Preload folders you are likely to open", description: "Loads a folder when you point at it, and the ones you usually open next.", control: toggle, keywords: "predict prefetch hover" },
+  { key: "performance.predictivePrefetch", section: "Performance", label: "Preload folders you are likely to open", description: "Loads a folder when you point at it, and the ones you usually open next.", batteryWarning: "Speculative preloading increases disk activity while on battery.", control: toggle, keywords: "predict prefetch hover" },
   { key: "performance.lazyLoading", section: "Performance", label: "Lazy rendering", description: "Only draws rows near the screen. Turning this off renders further ahead and uses more memory.", control: toggle, keywords: "virtual scroll" },
 
   // ---- Metrics ----

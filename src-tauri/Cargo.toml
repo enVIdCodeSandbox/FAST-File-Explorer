@@ -57,8 +57,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSURL",
 ] }
 
-# Desktop only: system clipboard with files, dragging files out to other apps, and extended hardware telemetry.
+# Desktop only: system clipboard with files, dragging files out to other apps, tray icon, and extended hardware telemetry.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
 sysinfo = { version = "0.33", default-features = false, features = ["system", "network", "disk"] }
 clipboard-rs = "0.3"
 open = "5"
