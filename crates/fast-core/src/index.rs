@@ -476,6 +476,36 @@ impl Index {
         self.roots.iter().any(|&r| path.starts_with(self.name(r)))
     }
 
+    /// Reconstruct direct children of an indexed directory as `FileEntry` values
+    /// so opening a folder already covered by the drive index is instant.
+    pub fn direct_children(&self, dir: &Path, show_hidden: bool) -> Option<Vec<crate::entry::FileEntry>> {
+        let dir_id = self.find_path(dir)?;
+        if !self.node(dir_id).is_dir() {
+            return None;
+        }
+        let end = self.subtree_end(dir_id);
+        let mut out = Vec::new();
+        for id in (dir_id + 1)..end {
+            let n = self.node(id);
+            if n.parent != dir_id {
+                continue;
+            }
+            if n.is_hidden() && !show_hidden {
+                continue;
+            }
+            out.push(crate::entry::FileEntry {
+                name: self.name(id).to_string(),
+                is_dir: n.is_dir(),
+                is_symlink: false,
+                is_hidden: n.is_hidden(),
+                size: if n.is_dir() { 0 } else { n.size },
+                modified: (n.mtime > 0).then_some(n.mtime * 1000),
+                created: None,
+            });
+        }
+        Some(out)
+    }
+
     /// Total size of every subtree, indexed by node id. Single reverse pass.
     pub fn subtree_sizes(&self) -> Vec<u64> {
         let mut sizes: Vec<u64> = self.nodes.iter().map(|n| n.size).collect();
@@ -739,5 +769,18 @@ pub(crate) mod tests {
         );
         assert!(capped.truncated);
         assert!(capped.len() < 10);
+    }
+
+    #[test]
+    fn direct_children_lists_immediate_items_only() {
+        let d = sample_tree();
+        let p = d.path();
+        let idx = Index::scan(&[p.to_path_buf()], &ScanOptions { threads: 1, ..Default::default() });
+        let children = idx.direct_children(&p.join("docs"), true).unwrap();
+        let names: Vec<&str> = children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"readme.md"));
+        assert!(names.contains(&"reports"));
+        assert!(idx.direct_children(&p.join("notes.txt"), true).is_none());
     }
 }

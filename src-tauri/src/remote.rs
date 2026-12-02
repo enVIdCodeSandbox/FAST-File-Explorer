@@ -268,6 +268,29 @@ pub fn list_streaming(
     Ok(Listing { path: loc.url(), parent: loc.parent().map(|p| p.url()), entries: Arc::new(entries), cached: false, streamed: false })
 }
 
+/// Walk a remote server or consented mobile device to build a Disk Usage analysis snapshot.
+pub fn analyze_remote(
+    st: &Shared,
+    url: &str,
+    opts: &fast_core::usage::UsageOptions,
+) -> Option<fast_core::treemap::Analysis> {
+    let loc = Location::parse(url).ok()?;
+    let key = loc.key();
+    let remote_path = loc.path.clone();
+    let base_url = loc.url();
+    let mut lease = Lease::new(st, &key, false).ok()?;
+    let res = fast_core::usage::scan_remote_with(
+        &base_url,
+        &remote_path,
+        |rp| lease.get().list(rp),
+        opts,
+    );
+    if res.is_none() && opts.cancel.is_some_and(|c| !c.load(Ordering::Relaxed)) {
+        lease.broken = true;
+    }
+    res
+}
+
 /// Copy a file from a server into a scratch file, for making a thumbnail. Stops (and removes
 /// the partial copy) once more than `max_bytes` have arrived.
 pub fn fetch_for_thumbnail(st: &Shared, url: &str, max_bytes: u64) -> CmdResult<PathBuf> {

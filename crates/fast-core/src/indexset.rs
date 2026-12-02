@@ -90,6 +90,24 @@ impl IndexSet {
         self.parts.iter().any(|p| p.covers(path))
     }
 
+    /// Reconstruct immediate folder entries from whichever drive index covers `dir`.
+    pub fn direct_children(&self, dir: &Path, show_hidden: bool) -> Option<Vec<crate::entry::FileEntry>> {
+        self.parts.iter().filter(|p| p.covers(dir)).find_map(|p| p.direct_children(dir, show_hidden))
+    }
+
+    /// Compute full folder statistics (bytes, files, subfolders, breakdown by type, largest files)
+    /// instantaneously from the in-memory index when `path` is indexed.
+    pub fn folder_stats(&self, path: &Path) -> Option<crate::details::FolderStats> {
+        for p in self.parts.iter().filter(|p| p.covers(path)) {
+            if let Some(id) = p.find_path(path) {
+                if p.node(id).is_dir() {
+                    return Some(crate::details::stats_from_index(p, id));
+                }
+            }
+        }
+        None
+    }
+
     pub fn search(&self, q: &Query, scope: Option<&Path>, include_hidden: bool, limit: usize) -> Vec<Hit> {
         if q.is_empty() {
             return Vec::new();
@@ -161,6 +179,8 @@ mod tests {
         let set = IndexSet::default().with_part(part(&a)).with_part(part(&a));
         assert_eq!(set.parts().len(), 1);
         assert!(set.covers(&a.path().join("docs")));
+        assert!(set.folder_stats(&a.path().join("docs")).is_some());
+        assert!(set.direct_children(&a.path().join("docs"), true).is_some());
         assert!(!set.covers(&a.path().join("missing")));
         assert!(set.has_root_for(&a.path().join("missing")));
         assert!(set.retain_roots(&[]).is_empty());

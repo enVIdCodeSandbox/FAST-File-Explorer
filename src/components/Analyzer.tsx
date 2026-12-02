@@ -28,6 +28,7 @@ import { colorFor, layoutNested, typeColor, type Tile } from "../util/treemap";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
 import { FileIcon, Icon } from "./Icons";
 import { sameShell, useShellItems } from "./shellMenu";
+import { grantMobileConsent, isMobileConsented, isMobilePath, mobileDeviceRoot } from "../util/mobileConsent";
 
 type Tab = "types" | "largest" | "folders";
 
@@ -68,9 +69,15 @@ export function AnalyzerView({ path }: { path: string }) {
   const wrap = useRef<HTMLDivElement>(null);
   const menuTicket = useRef(0);
   const { fetchFor, peek } = useShellItems();
+  const settings = useStore((s) => s.settings);
+  const mobileGate = isMobilePath(path) && !isMobileConsented(settings, path);
 
   // Show the last saved result at once, then refresh it in the background.
   useEffect(() => {
+    if (mobileGate) {
+      setScanning(false);
+      return;
+    }
     let alive = true;
     setData(null);
     setProgress(null);
@@ -106,7 +113,7 @@ export function AnalyzerView({ path }: { path: string }) {
       subs.forEach((s) => void s.then((off) => off()));
       void api.analyzeCancel(path).catch(() => {});
     };
-  }, [path, nonce]);
+  }, [path, nonce, mobileGate]);
 
   useEffect(() => {
     const el = wrap.current;
@@ -350,6 +357,28 @@ export function AnalyzerView({ path }: { path: string }) {
       <span>Up to date · measured {formatDate(data.takenAt * 1000)}</span>
     </div>
   ) : null;
+
+  if (mobileGate) {
+    const devName = (mobileDeviceRoot(path) ?? path).replace(/^mtp:\/\//, "");
+    return (
+      <div className="page">
+        {picker}
+        <div className="empty-state">
+          <strong>Permission required to analyze {devName}</strong>
+          <span>Mobile devices are only scanned and cached once you allow reading from them.</span>
+          <button
+            className="primary"
+            onClick={() => {
+              useStore.getState().updateSettings((s) => grantMobileConsent(s, path, true));
+              setNonce((n) => n + 1);
+            }}
+          >
+            Allow reading &amp; caching
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (error && !data) {
     return (

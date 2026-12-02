@@ -26,6 +26,7 @@ pub mod virtual_clip;
 pub mod entry;
 pub mod error;
 pub mod filemanager;
+pub mod foldercache;
 pub mod history;
 pub mod index;
 pub mod indexset;

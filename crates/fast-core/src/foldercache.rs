@@ -1,0 +1,493 @@
+//! Two-tier folder listing cache:
+//! - Tier 1 (RAM): fast bounded LRU + configurable freshness TTL ("how many folders back" / "how long fresh").
+//! - Tier 2 (Disk): persistent bincode listing files in `cache/listings/` so reopening folders or restarting
+//!   the app loads listings immediately while validating changes in the background.
+
+use crate::drives::{Drive, Media};
+use crate::entry::FileEntry;
+use crate::remote;
+use crate::{CoreError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const DISK_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SourceKind {
+    Local = 0,
+    Network = 1,
+    Server = 2,
+    Mobile = 3,
+}
+
+impl SourceKind {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => SourceKind::Network,
+            2 => SourceKind::Server,
+            3 => SourceKind::Mobile,
+            _ => SourceKind::Local,
+        }
+    }
+}
+
+/// Classify a path/URI so cache policy toggles can govern local, network, server, and mobile sources.
+pub fn source_kind(path: &str, drives: &[Drive]) -> SourceKind {
+    let trimmed = path.trim();
+    if trimmed.starts_with("mtp://") {
+        return SourceKind::Mobile;
+    }
+    if remote::is_remote(trimmed) {
+        return SourceKind::Server;
+    }
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return SourceKind::Network;
+    }
+    if drives
+        .iter()
+        .any(|d| d.media == Media::Network && crate::cachepolicy::is_under(Path::new(trimmed), &d.mount))
+    {
+        return SourceKind::Network;
+    }
+    SourceKind::Local
+}
+
+/// Canonical cache key preserving `/` on URLs while normalizing local folder separators and case on Windows/macOS.
+pub fn norm_key(path: &str) -> String {
+    let p = path.trim();
+    if remote::is_remote(p) {
+        return p.trim_end_matches('/').to_string();
+    }
+    let replaced = p.replace('\\', "/");
+    let stripped = replaced.trim_end_matches('/');
+    let base = if stripped.is_empty() {
+        "/"
+    } else if stripped.len() == 2 && stripped.as_bytes()[1] == b':' {
+        // Keep drive roots distinct from bare drive letters if needed.
+        stripped
+    } else {
+        stripped
+    };
+    if cfg!(any(windows, target_os = "macos")) {
+        base.to_lowercase()
+    } else {
+        base.to_string()
+    }
+}
+
+fn disk_file(dir: &Path, key: &str, show_hidden: bool) -> PathBuf {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in key.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= u64::from(show_hidden);
+    h = h.wrapping_mul(0x100000001b3);
+    dir.join(format!("{h:016x}.bin"))
+}
+
+#[derive(Clone)]
+struct RamEntry {
+    display_path: String,
+    entries: Arc<Vec<FileEntry>>,
+    show_hidden: bool,
+    cached_at_secs: u64,
+    stamp: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskListing {
+    version: u32,
+    key: String,
+    display_path: String,
+    show_hidden: bool,
+    saved_at_secs: u64,
+    source: u8,
+    entries: Vec<FileEntry>,
+}
+
+#[derive(Clone)]
+pub struct DiskFlushItem {
+    pub key: String,
+    pub display_path: String,
+    pub show_hidden: bool,
+    pub saved_at_secs: u64,
+    pub source: SourceKind,
+    pub entries: Arc<Vec<FileEntry>>,
+}
+
+pub struct FolderCache {
+    ram: HashMap<String, RamEntry>,
+    dirty: HashMap<String, DiskFlushItem>,
+    clock: u64,
+    pub max_dirs: usize,
+    pub ttl_secs: u64,
+    pub disk_dir: Option<PathBuf>,
+    pub disk_enabled: bool,
+    pub disk_max_bytes: u64,
+}
+
+impl FolderCache {
+    pub fn new(
+        max_dirs: usize,
+        ttl_secs: u64,
+        disk_dir: Option<PathBuf>,
+        disk_enabled: bool,
+        disk_max_mb: usize,
+    ) -> Self {
+        Self {
+            ram: HashMap::new(),
+            dirty: HashMap::new(),
+            clock: 0,
+            max_dirs,
+            ttl_secs: ttl_secs.max(5),
+            disk_dir,
+            disk_enabled,
+            disk_max_bytes: if disk_max_mb == 0 { u64::MAX } else { (disk_max_mb as u64) * 1024 * 1024 },
+        }
+    }
+
+    pub fn configure(&mut self, max_dirs: usize, ttl_secs: u64, disk_enabled: bool, disk_max_mb: usize) {
+        self.ttl_secs = ttl_secs.max(5);
+        self.disk_enabled = disk_enabled;
+        self.disk_max_bytes = if disk_max_mb == 0 { u64::MAX } else { (disk_max_mb as u64) * 1024 * 1024 };
+        self.set_capacity(max_dirs);
+    }
+
+    pub fn set_capacity(&mut self, capacity: usize) {
+        self.max_dirs = capacity;
+        self.trim_ram(capacity);
+    }
+
+    pub fn trim_ram(&mut self, max_dirs: usize) {
+        if max_dirs == 0 {
+            self.ram.clear();
+            return;
+        }
+        while self.ram.len() > max_dirs {
+            let Some(oldest) = self.ram.iter().min_by_key(|(_, e)| e.stamp).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            self.ram.remove(&oldest);
+        }
+    }
+
+    /// Look up in Tier 1 RAM. Returns `(entries, is_fresh_within_ttl)`.
+    /// Even expired entries are returned so UI renders immediately while revalidating in background.
+    pub fn get_ram(&mut self, path: &Path, show_hidden: bool, now_secs: u64) -> Option<(Arc<Vec<FileEntry>>, bool)> {
+        let k = norm_key(&path.to_string_lossy());
+        self.clock += 1;
+        let clock = self.clock;
+        let entry = self.ram.get_mut(&k)?;
+        if entry.show_hidden != show_hidden {
+            return None;
+        }
+        entry.stamp = clock;
+        let fresh = now_secs.saturating_sub(entry.cached_at_secs) < self.ttl_secs;
+        Some((entry.entries.clone(), fresh))
+    }
+
+    /// Backwards-compatible helper used by callers that only pass `(path, show_hidden)`.
+    pub fn get(&mut self, path: &Path, show_hidden: bool) -> Option<Arc<Vec<FileEntry>>> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.get_ram(path, show_hidden, now).map(|(e, _)| e)
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        let k = norm_key(&path.to_string_lossy());
+        self.ram.contains_key(&k)
+    }
+
+    pub fn put_with(
+        &mut self,
+        path: &str,
+        entries: Arc<Vec<FileEntry>>,
+        show_hidden: bool,
+        source: SourceKind,
+        now_secs: u64,
+        mark_dirty: bool,
+    ) {
+        let k = norm_key(path);
+        if self.max_dirs > 0 {
+            self.clock += 1;
+            self.ram.insert(
+                k.clone(),
+                RamEntry {
+                    display_path: path.to_string(),
+                    entries: entries.clone(),
+                    show_hidden,
+                    cached_at_secs: now_secs,
+                    stamp: self.clock,
+                },
+            );
+            self.trim_ram(self.max_dirs);
+        }
+        if mark_dirty && self.disk_enabled && self.disk_dir.is_some() {
+            self.dirty.insert(
+                k.clone(),
+                DiskFlushItem {
+                    key: k,
+                    display_path: path.to_string(),
+                    show_hidden,
+                    saved_at_secs: now_secs,
+                    source,
+                    entries,
+                },
+            );
+        }
+    }
+
+    pub fn put(&mut self, path: PathBuf, entries: Arc<Vec<FileEntry>>, show_hidden: bool) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.put_with(&path.to_string_lossy(), entries, show_hidden, SourceKind::Local, now, true);
+    }
+
+    pub fn take_dirty(&mut self, max_batch: usize) -> Vec<DiskFlushItem> {
+        let take = max_batch.max(1);
+        let keys: Vec<String> = self.dirty.keys().take(take).cloned().collect();
+        keys.into_iter().filter_map(|k| self.dirty.remove(&k)).collect()
+    }
+
+    pub fn dirty_len(&self) -> usize {
+        self.dirty.len()
+    }
+
+    pub fn invalidate(&mut self, path: &Path) {
+        let k = norm_key(&path.to_string_lossy());
+        self.ram.remove(&k);
+        self.dirty.remove(&k);
+        if let Some(dir) = &self.disk_dir {
+            let _ = fs::remove_file(disk_file(dir, &k, false));
+            let _ = fs::remove_file(disk_file(dir, &k, true));
+        }
+    }
+
+    pub fn remove_under(&mut self, root: &Path) -> usize {
+        let rule = root.to_string_lossy().into_owned();
+        let before = self.ram.len();
+        self.ram.retain(|_, e| !crate::cachepolicy::is_under(Path::new(&e.display_path), &rule));
+        self.dirty.retain(|_, e| !crate::cachepolicy::is_under(Path::new(&e.display_path), &rule));
+        if let Some(dir) = &self.disk_dir {
+            if let Ok(rd) = fs::read_dir(dir) {
+                for de in rd.filter_map(|e| e.ok()) {
+                    let fp = de.path();
+                    if fp.extension().is_none_or(|x| x != "bin") {
+                        continue;
+                    }
+                    if let Some(dl) = fs::read(&fp).ok().and_then(|b| bincode::deserialize::<DiskListing>(&b).ok()) {
+                        if crate::cachepolicy::is_under(Path::new(&dl.display_path), &rule) {
+                            let _ = fs::remove_file(fp);
+                        }
+                    }
+                }
+            }
+        }
+        before - self.ram.len()
+    }
+
+    /// Clear Tier 1 RAM only (never wipes persistent Tier 2 disk cache).
+    pub fn clear_ram(&mut self) {
+        self.ram.clear();
+    }
+
+    /// Clear both Tier 1 RAM and Tier 2 disk cache (explicit user Clear Cache).
+    pub fn clear(&mut self) {
+        self.ram.clear();
+        self.dirty.clear();
+        if let Some(dir) = &self.disk_dir {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.ram.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ram.is_empty()
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        self.ram
+            .values()
+            .map(|c| c.entries.iter().map(|e| std::mem::size_of_val(e) + e.name.len() + 32).sum::<usize>())
+            .sum()
+    }
+}
+
+/// Lock-free Tier 2 disk read: loads cached listing from disk if present and matching `show_hidden`.
+pub fn read_disk_entry(
+    disk_dir: &Path,
+    path: &str,
+    show_hidden: bool,
+    ttl_secs: u64,
+    now_secs: u64,
+) -> Option<(Arc<Vec<FileEntry>>, SourceKind, u64, bool)> {
+    let k = norm_key(path);
+    let file = disk_file(disk_dir, &k, show_hidden);
+    let bytes = fs::read(file).ok()?;
+    let dl: DiskListing = bincode::deserialize(&bytes).ok()?;
+    if dl.version != DISK_VERSION || dl.key != k || dl.show_hidden != show_hidden {
+        return None;
+    }
+    let fresh = now_secs.saturating_sub(dl.saved_at_secs) < ttl_secs.max(5);
+    Some((Arc::new(dl.entries), SourceKind::from_u8(dl.source), dl.saved_at_secs, fresh))
+}
+
+/// Lock-free Tier 2 disk flush: writes pending dirty listings atomically and trims oldest disk files past `max_bytes`.
+pub fn flush_items_to_disk(disk_dir: &Path, items: &[DiskFlushItem], max_bytes: u64) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(disk_dir).map_err(|e| CoreError::io(disk_dir, e))?;
+    for item in items {
+        let dl = DiskListing {
+            version: DISK_VERSION,
+            key: item.key.clone(),
+            display_path: item.display_path.clone(),
+            show_hidden: item.show_hidden,
+            saved_at_secs: item.saved_at_secs,
+            source: item.source as u8,
+            entries: (*item.entries).clone(),
+        };
+        if let Ok(bytes) = bincode::serialize(&dl) {
+            let file = disk_file(disk_dir, &item.key, item.show_hidden);
+            let tmp = file.with_extension("tmp");
+            if fs::write(&tmp, &bytes).is_ok() {
+                let _ = fs::rename(&tmp, &file);
+            }
+        }
+    }
+    trim_disk_dir(disk_dir, max_bytes);
+    Ok(())
+}
+
+pub fn trim_disk_dir(disk_dir: &Path, max_bytes: u64) {
+    if max_bytes == u64::MAX {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(disk_dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((m.modified().ok()?, m.len(), e.path()))
+        })
+        .collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut total = 0u64;
+    for (_, len, path) in files {
+        total = total.saturating_add(len);
+        if total > max_bytes {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_entry(name: &str, size: u64) -> FileEntry {
+        FileEntry {
+            name: name.into(),
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: false,
+            size,
+            modified: Some(1234),
+            created: None,
+        }
+    }
+
+    #[test]
+    fn ram_lru_and_ttl_behave_cleanly() {
+        let mut fc = FolderCache::new(2, 60, None, false, 0);
+        let e1 = Arc::new(vec![mk_entry("a.txt", 10)]);
+        let e2 = Arc::new(vec![mk_entry("b.txt", 20)]);
+        let e3 = Arc::new(vec![mk_entry("c.txt", 30)]);
+
+        fc.put_with("/d/1", e1, false, SourceKind::Local, 100, false);
+        fc.put_with("/d/2", e2, false, SourceKind::Local, 100, false);
+        // Touch /d/1 so /d/2 becomes LRU.
+        let (got, fresh) = fc.get_ram(Path::new("/d/1"), false, 120).unwrap();
+        assert!(fresh);
+        assert_eq!(got[0].name, "a.txt");
+
+        // Adding /d/3 evicts /d/2.
+        fc.put_with("/d/3", e3, false, SourceKind::Local, 120, false);
+        assert!(fc.get_ram(Path::new("/d/2"), false, 120).is_none());
+
+        // After TTL passes, entry is still returned for instant render, marked stale (`fresh == false`).
+        let (got_stale, fresh_late) = fc.get_ram(Path::new("/d/1"), false, 200).unwrap();
+        assert!(!fresh_late);
+        assert_eq!(got_stale[0].name, "a.txt");
+    }
+
+    #[test]
+    fn tier2_disk_persists_across_restarts_and_survives_clear_ram() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk_dir = dir.path().join("listings");
+        let entries = Arc::new(vec![mk_entry("photo.jpg", 42)]);
+        {
+            let mut fc = FolderCache::new(16, 300, Some(disk_dir.clone()), true, 64);
+            fc.put_with("sftp://user@host/pics", entries, false, SourceKind::Server, 1000, true);
+            let dirty = fc.take_dirty(10);
+            assert_eq!(dirty.len(), 1);
+            flush_items_to_disk(&disk_dir, &dirty, 64 * 1024 * 1024).unwrap();
+            fc.clear_ram();
+            assert_eq!(fc.len(), 0);
+        }
+        // Reload from disk in a fresh cache instance.
+        let (loaded, source, saved_at, fresh) = read_disk_entry(&disk_dir, "sftp://user@host/pics/", false, 300, 1100).unwrap();
+        assert!(fresh);
+        assert_eq!(source, SourceKind::Server);
+        assert_eq!(saved_at, 1000);
+        assert_eq!(loaded[0].name, "photo.jpg");
+    }
+
+    #[test]
+    fn classifies_source_kinds_and_removes_under() {
+        let drives = vec![Drive {
+            name: "NAS".into(),
+            mount: "Z:\\".into(),
+            total: 1,
+            available: 1,
+            fs: "SMB".into(),
+            media: Media::Network,
+            online: true,
+            read_only: false,
+            remote: Some("\\\\nas\\share".into()),
+            removable: false,
+        }];
+        assert_eq!(source_kind("mtp://Phone/DCIM", &drives), SourceKind::Mobile);
+        assert_eq!(source_kind("sftp://h/a", &drives), SourceKind::Server);
+        assert_eq!(source_kind("\\\\nas\\share", &drives), SourceKind::Network);
+        assert_eq!(source_kind("Z:\\movies", &drives), SourceKind::Network);
+        assert_eq!(source_kind("C:\\Users", &drives), SourceKind::Local);
+
+        let dir = tempfile::tempdir().unwrap();
+        let disk_dir = dir.path().join("listings");
+        let mut fc = FolderCache::new(8, 300, Some(disk_dir.clone()), true, 64);
+        let e = Arc::new(vec![mk_entry("x", 1)]);
+        fc.put_with("/keep/a", e.clone(), false, SourceKind::Local, 10, true);
+        fc.put_with("/drop/sub", e, false, SourceKind::Local, 10, true);
+        let dirty = fc.take_dirty(10);
+        flush_items_to_disk(&disk_dir, &dirty, 64 * 1024 * 1024).unwrap();
+        let gone = fc.remove_under(Path::new("/drop"));
+        assert_eq!(gone, 1);
+        assert!(read_disk_entry(&disk_dir, "/drop/sub", false, 300, 10).is_none());
+        assert!(read_disk_entry(&disk_dir, "/keep/a", false, 300, 10).is_some());
+    }
+}

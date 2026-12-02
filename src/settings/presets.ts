@@ -257,6 +257,12 @@ function perfPatch(l: Level): Patch {
     "advanced.cache.usageSnapshots": l.keepUsage,
     "advanced.cache.predictions": l.prefetch,
     "advanced.cache.hardware": l.keepHardware,
+    "advanced.cache.tempMaxFolders": !l.listings ? 16 : l.cacheMb === 0 ? 4096 : l.cacheMb >= 2048 ? 2048 : l.cacheMb >= 512 ? 512 : l.cacheMb >= 128 ? 256 : 64,
+    "advanced.cache.tempTtlSecs": !l.listings ? 60 : l.cacheMb === 0 || l.cacheMb >= 2048 ? 3600 : l.cacheMb >= 256 ? 900 : 300,
+    "advanced.cache.persistentListings": l.listings && l.cacheMb >= 64,
+    "advanced.cache.persistentListingsMaxMb": !l.listings || l.cacheMb < 64 ? 16 : l.cacheMb === 0 ? 2048 : Math.min(2048, Math.max(64, Math.round(l.cacheMb / 2))),
+    "advanced.cache.indexSpeed": l.threads === 0 || l.threads >= 16 ? "max" : l.threads >= 8 ? "fast" : l.threads >= 4 ? "balanced" : "gentle",
+    "advanced.cache.autoMeasureSelection": l.folderSizes && l.listings,
     "advanced.perf.compactWhenIdle": l.compactIdle,
   };
 }

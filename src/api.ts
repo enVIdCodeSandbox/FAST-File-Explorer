@@ -1039,7 +1039,7 @@ export const api = {
   getDetails: (path: string) => invoke<Details>("get_details", { path }),
   getPermissions: (path: string) => invoke<FilePermissions>("get_permissions", { path }),
   /** `auto`: measured without being asked, so places that need a permission prompt are refused. */
-  folderStats: (path: string, auto = false) => invoke<FolderStats>("folder_stats", { path, auto }),
+  folderStats: (path: string, auto = false, forceLive = false) => invoke<FolderStats>("folder_stats", { path, auto, forceLive }),
   hashFile: (path: string) => invoke<string>("hash_file", { path }),
   /** What files that share a name with other kinds (".ts", ".mod"…) really are: a look's name, "default" or "unknown". */
   sniffTypes: (paths: string[]) => invoke<string[]>("sniff_types", { paths }),

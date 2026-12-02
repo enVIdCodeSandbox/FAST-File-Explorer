@@ -43,6 +43,7 @@ import { closestIndex, nextText } from "../util/typeFind";
 import { taskFromSelection } from "./tasksUtil";
 import { LockedCard } from "./Locks";
 import { MacAccessHelp } from "./MacAccess";
+import { grantMobileConsent, isMobileConsented, isMobilePath, mobileDeviceRoot } from "../util/mobileConsent";
 import { commandsFor, keyFor } from "../settings/keys";
 import { beginDrag, type DragPayload } from "../dnd";
 import { analyzeLocation, archiveUrl, insideArchive, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, baseName, joinPath, parentPath, remoteLabel, splitArchive } from "../util/path";
@@ -1446,9 +1447,27 @@ export function FileView({ path }: { path: string }) {
   const totalSize = entries.reduce((s, e) => s + e.size, 0);
   const selectedSize = entries.filter((e) => selected.has(e.name)).reduce((s, e) => s + e.size, 0);
   const filtered = isFiltering(filter);
+  const needsMobileConsent = isMobilePath(path) && !isMobileConsented(settings, path);
+  const mobileRoot = mobileDeviceRoot(path);
 
   return (
     <div className="file-view" data-view={details ? "details" : "grid"} data-level={level} data-selecting={(mobile && selecting) || undefined}>
+      {needsMobileConsent && mobileRoot && (
+        <div className="analysis-banner" role="region" aria-label="Mobile device read and cache permission">
+          <span>
+            Allow caching &amp; disk usage analysis for <strong>{mobileRoot.replace(/^mtp:\/\//, "")}</strong>?
+          </span>
+          <button
+            className="primary"
+            onClick={() => {
+              useStore.getState().updateSettings((s) => grantMobileConsent(s, path, true));
+              refresh();
+            }}
+          >
+            Allow reading &amp; caching
+          </button>
+        </div>
+      )}
       {group && (
         <SelectGroup
           mode={group}

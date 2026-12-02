@@ -29,7 +29,7 @@ use fast_core::resources;
 use fast_core::session::Session;
 use fast_core::settings::Settings;
 use parking_lot::{Mutex, RwLock};
-use state::{AppState, IndexStatus, ListingCache, Paths};
+use state::{AppState, IndexStatus, Paths};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
@@ -93,8 +93,29 @@ pub fn run() {
             fast_core::proc::apply_process_priority(&settings.performance.process_priority, budget.intensity, false);
             let pools = fast_core::pools::WorkerPools::new(&budget);
 
+            let temp_max = settings
+                .advanced
+                .get("cache.tempMaxFolders")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(budget.listing_cache_dirs);
+            let temp_ttl = settings.advanced.get("cache.tempTtlSecs").and_then(|v| v.as_u64()).unwrap_or(600);
+            let disk_on = settings.advanced.get("cache.persistentListings").and_then(|v| v.as_bool()).unwrap_or(true);
+            let disk_mb = settings
+                .advanced
+                .get("cache.persistentListingsMaxMb")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(256);
+
             let state = Arc::new(AppState {
-                listings: Mutex::new(ListingCache::new(budget.listing_cache_dirs)),
+                listings: Mutex::new(fast_core::foldercache::FolderCache::new(
+                    temp_max.min(budget.listing_cache_dirs.max(temp_max)),
+                    temp_ttl,
+                    Some(paths.folder_cache.clone()),
+                    disk_on,
+                    disk_mb,
+                )),
                 pools,
                 started: std::time::Instant::now(),
                 #[cfg(desktop)]

@@ -50,6 +50,7 @@ pub struct Analysis {
     pub types: Vec<TypeStat>,
 }
 
+#[derive(Clone)]
 pub struct TreeOptions {
     /// Levels below the root to include.
     pub max_depth: u32,

@@ -204,6 +204,71 @@ pub fn list_dir_cancel(ticket: u64) {
     }
 }
 
+fn listing_str(path: &str, entries: Arc<Vec<FileEntry>>, cached: bool) -> Listing {
+    let parent = if fast_core::remote::is_remote(path) {
+        fast_core::remote::Location::parse(path).ok().and_then(|l| l.parent().map(|p| p.url()))
+    } else {
+        Path::new(path).parent().map(|p| p.to_string_lossy().into_owned())
+    };
+    Listing { path: path.to_string(), parent, entries, cached, streamed: false }
+}
+
+fn mobile_root(url: &str) -> String {
+    let rest = url.trim().trim_start_matches("mtp://");
+    let dev = rest.split('/').next().unwrap_or("").trim();
+    format!("mtp://{dev}")
+}
+
+fn is_mobile_consented(st: &crate::state::AppState, url: &str) -> bool {
+    let root = mobile_root(url).to_lowercase();
+    let s = st.settings.read();
+    let list = s.advanced.get("cache.mobileConsented").and_then(|v| v.as_str()).unwrap_or("");
+    list.split([',', '\n'])
+        .map(|item| item.trim().trim_end_matches('/').to_lowercase())
+        .any(|item| !item.is_empty() && item == root)
+}
+
+fn cache_source_allowed(
+    st: &crate::state::AppState,
+    path: &str,
+    drives: &[drives::Drive],
+) -> (fast_core::foldercache::SourceKind, bool) {
+    use fast_core::foldercache::{source_kind, SourceKind};
+    let kind = source_kind(path, drives);
+    let allowed = match kind {
+        SourceKind::Local => !cache_off(st, Path::new(path)),
+        SourceKind::Network => advanced_bool(st, "cache.networkLocations", true) && !cache_off(st, Path::new(path)),
+        SourceKind::Server => advanced_bool(st, "cache.servers", true),
+        SourceKind::Mobile => advanced_bool(st, "cache.mobileDevices", false) && is_mobile_consented(st, path),
+    };
+    (kind, allowed)
+}
+
+fn schedule_folder_cache_flush(st: &Shared) {
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    if ARMED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let st2 = st.clone();
+    st.pools.background_io().spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        ARMED.store(false, Ordering::Release);
+        loop {
+            let (batch, max_bytes) = {
+                let mut fc = st2.listings.lock();
+                if !fc.disk_enabled || fc.disk_dir.is_none() {
+                    return;
+                }
+                (fc.take_dirty(64), fc.disk_max_bytes)
+            };
+            if batch.is_empty() {
+                break;
+            }
+            let _ = fast_core::foldercache::flush_items_to_disk(&st2.paths.folder_cache, &batch, max_bytes);
+        }
+    });
+}
+
 /// With a `ticket`, the folder's items are also sent as `dir-chunk` events while it is read,
 /// so the interface can show them at once; the result is still the whole listing.
 #[tauri::command]
@@ -226,32 +291,80 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             return crate::remote::archive_list(&st, &path);
         }
         guard(&st, &path)?;
-        if fast_core::remote::is_remote(&path) {
-            if ticket.is_some() {
-                return crate::remote::list_streaming(&st, &path, &cancel, &mut |e, p| emit_chunk(&path, e, p));
-            }
-            return crate::remote::list(&st, &path);
-        }
-        let p = PathBuf::from(&path);
         let show_hidden = st.settings.read().general.show_hidden;
-        let remember = !cache_off(&st, &p);
-        let hit = if remember { st.listings.lock().get(&p, show_hidden) } else { None };
-        if let Some(entries) = hit {
-            // Stale-while-revalidate: answer now, verify on the background pool.
-            let (st2, p2, shown) = (st.clone(), p.clone(), entries.clone());
-            st.pools.background_io().spawn(move || {
-                let Ok(fresh) = st2.pools.active_io().install(|| entry::list_dir(&p2, show_hidden)) else {
-                    st2.listings.lock().invalidate(&p2);
-                    return;
-                };
-                if entry::fingerprint(&fresh) != entry::fingerprint(&shown) {
-                    let fresh = Arc::new(fresh);
-                    st2.listings.lock().put(p2.clone(), fresh.clone(), show_hidden);
-                    let _ = app.emit("dir-updated", listing(&p2, fresh, false));
+        let meta_caching = st.settings.read().performance.metadata_caching;
+        let ttl_secs = advanced_u64(&st, "cache.tempTtlSecs", 600);
+        let disk_enabled = advanced_bool(&st, "cache.persistentListings", true);
+        let drives = st.drives.read().clone();
+        let (source_kind, source_allowed) = cache_source_allowed(&st, &path, &drives);
+        let remember = meta_caching && source_allowed;
+        let now_u64 = now_secs().max(0) as u64;
+
+        if remember {
+            let mut hit = st.listings.lock().get_ram(Path::new(&path), show_hidden, now_u64);
+            if hit.is_none() && disk_enabled {
+                if let Some((disk_entries, src, saved_at, fresh)) =
+                    fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &path, show_hidden, ttl_secs, now_u64)
+                {
+                    st.listings.lock().put_with(&path, disk_entries.clone(), show_hidden, src, saved_at, false);
+                    hit = Some((disk_entries, fresh));
                 }
-            });
-            return Ok(listing(&p, entries, true));
+            }
+            if hit.is_none() && source_kind == fast_core::foldercache::SourceKind::Local {
+                if let Some(idx_entries) = st.index.read().direct_children(Path::new(&path), show_hidden) {
+                    let entries = Arc::new(idx_entries);
+                    st.listings.lock().put_with(&path, entries.clone(), show_hidden, source_kind, now_u64, false);
+                    hit = Some((entries, false));
+                }
+            }
+            if let Some((entries, fresh)) = hit {
+                let is_remote_src = fast_core::remote::is_remote(&path);
+                // Revalidate in background unless it's a fresh remote/mobile cache hit within TTL.
+                if !is_remote_src || !fresh {
+                    let (st2, path2, shown) = (st.clone(), path.clone(), entries.clone());
+                    st.pools.background_io().spawn(move || {
+                        let fresh_res: Option<Vec<FileEntry>> = if is_remote_src {
+                            crate::remote::list(&st2, &path2).ok().map(|l| (*l.entries).clone())
+                        } else {
+                            let p2 = PathBuf::from(&path2);
+                            st2.pools.active_io().install(|| entry::list_dir(&p2, show_hidden)).ok()
+                        };
+                        let Some(fresh_vec) = fresh_res else {
+                            if !is_remote_src {
+                                st2.listings.lock().invalidate(Path::new(&path2));
+                            }
+                            return;
+                        };
+                        if entry::fingerprint(&fresh_vec) != entry::fingerprint(&shown) {
+                            let fresh_arc = Arc::new(fresh_vec);
+                            let now2 = now_secs().max(0) as u64;
+                            st2.listings.lock().put_with(&path2, fresh_arc.clone(), show_hidden, source_kind, now2, true);
+                            schedule_folder_cache_flush(&st2);
+                            if !is_remote_src {
+                                note_index_change(&st2, &[PathBuf::from(&path2)]);
+                            }
+                            let _ = app.emit("dir-updated", listing_str(&path2, fresh_arc, false));
+                        }
+                    });
+                }
+                return Ok(listing_str(&path, entries, true));
+            }
         }
+
+        if fast_core::remote::is_remote(&path) {
+            let res = if ticket.is_some() {
+                crate::remote::list_streaming(&st, &path, &cancel, &mut |e, p| emit_chunk(&path, e, p))?
+            } else {
+                crate::remote::list(&st, &path)?
+            };
+            if remember {
+                st.listings.lock().put_with(&path, res.entries.clone(), show_hidden, source_kind, now_u64, true);
+                schedule_folder_cache_flush(&st);
+            }
+            return Ok(res);
+        }
+
+        let p = PathBuf::from(&path);
         let streamed = ticket.is_some();
         let entries = if streamed {
             let at = p.to_string_lossy().into_owned();
@@ -273,7 +386,8 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         };
         let entries = Arc::new(entries);
         if remember {
-            st.listings.lock().put(p.clone(), entries.clone(), show_hidden);
+            st.listings.lock().put_with(&path, entries.clone(), show_hidden, source_kind, now_u64, true);
+            schedule_folder_cache_flush(&st);
         }
         if streamed {
             let mut l = listing(&p, Arc::new(Vec::new()), false);
@@ -316,10 +430,19 @@ fn prefetch_now(st: &Shared, paths: Vec<String>) {
         if st.listings.lock().contains(&p) || cache_off(st, &p) || on_network(st, &p) || !bg_ok(st, &p) {
             continue;
         }
-        if let Ok(entries) = entry::list_dir(&p, show_hidden) {
+        if let Ok(entries) = st.pools.background_io().install(|| entry::list_dir(&p, show_hidden)) {
             // Huge folders are not worth holding speculatively unless memory budget allows it.
             if entries.len() <= max_entries {
-                st.listings.lock().put(p, Arc::new(entries), show_hidden);
+                let path_str = p.to_string_lossy().into_owned();
+                st.listings.lock().put_with(
+                    &path_str,
+                    Arc::new(entries),
+                    show_hidden,
+                    fast_core::foldercache::SourceKind::Local,
+                    now_secs().max(0) as u64,
+                    true,
+                );
+                schedule_folder_cache_flush(st);
             }
         }
     }
@@ -481,15 +604,28 @@ pub async fn get_permissions(state: State<'_, Shared>, path: String) -> CmdResul
 }
 
 #[tauri::command]
-pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<bool>) -> CmdResult<FolderStats> {
+pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<bool>, force_live: Option<bool>) -> CmdResult<FolderStats> {
     let st = state.inner().clone();
     blocking(move || {
         // Measured by itself (not because the person pressed the button): never inside a place macOS would ask about.
         if auto.unwrap_or(false) && !bg_ok(&st, Path::new(&path)) {
             return Err("Not measured automatically: this folder is one macOS asks permission for.".to_string());
         }
+        let target = Path::new(&path);
+        if !force_live.unwrap_or(false) {
+            if let Some(indexed) = st.index.read().folder_stats(target) {
+                if !cache_off(&st, target) {
+                    st.folder_sizes.lock().put(target, indexed.total_bytes, indexed.files, now_secs().max(0) as u64);
+                }
+                return Ok(indexed);
+            }
+        }
         let threads = st.budget.read().index_threads;
-        Ok(details::folder_stats(Path::new(&path), threads, None))
+        let stats = st.pools.active_io().install(|| details::folder_stats(target, threads, None));
+        if stats.complete && !cache_off(&st, target) {
+            st.folder_sizes.lock().put(target, stats.total_bytes, stats.files, now_secs().max(0) as u64);
+        }
+        Ok(stats)
     })
     .await
 }
@@ -551,6 +687,14 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
             if let Some(e) = remembered {
                 let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name: name.clone(), bytes: e.bytes, files: e.files, complete: true, cached: true });
                 if !refresh && (now_secs().max(0) as u64).saturating_sub(e.at) < policy.fresh_secs {
+                    continue;
+                }
+            } else if let Some(indexed) = st.index.read().folder_stats(&path) {
+                if remember {
+                    st.folder_sizes.lock().put(&path, indexed.total_bytes, indexed.files, now_secs().max(0) as u64);
+                }
+                let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name: name.clone(), bytes: indexed.total_bytes, files: indexed.files, complete: indexed.complete, cached: true });
+                if !refresh && indexed.complete {
                     continue;
                 }
             }
@@ -1123,8 +1267,15 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     }
     publish_index_status(app, st, "scanning");
     let budget = st.budget.read().clone();
-    let workers = budget.index_threads.max(1).min(roots.len().max(1)).min(4);
-    let per_root_threads = (budget.index_threads / workers).max(1);
+    let speed = advanced_str(st, "cache.indexSpeed", "balanced");
+    let scaled_threads = match speed.as_str() {
+        "gentle" => 1,
+        "fast" => budget.index_threads.max(2),
+        "max" => budget.index_threads.max(budget.io_threads).max(4),
+        _ => budget.index_threads.max(1),
+    };
+    let workers = scaled_threads.min(roots.len().max(1)).min(4);
+    let per_root_threads = (scaled_threads / workers).max(1);
     let cap = budget.index_max_entries;
     let per_root_cap = if cap == 0 { 0 } else { (cap / roots.len().max(1)).max(cap / 3) };
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -1464,16 +1615,37 @@ fn live_activity_wanted(st: &crate::state::AppState) -> bool {
 }
 
 /// The last saved result for a folder, if any: tiny to read, so the view
-/// can show it immediately while a fresh scan runs.
+/// can show it immediately while a fresh scan runs. Also synthesizes an instant
+/// analysis from the persistent drive index when a snapshot is absent or older.
 #[tauri::command]
 pub async fn analysis_snapshot(state: State<'_, Shared>, path: String) -> CmdResult<Option<AnalysisResult>> {
     let st = state.inner().clone();
     blocking(move || {
-        if !advanced_bool(&st, "cache.usageSnapshots", true) || fast_core::cachepolicy::touches(&cache_rules(&st), Path::new(&path)) {
+        let drives = st.drives.read().clone();
+        let (kind, allowed) = cache_source_allowed(&st, &path, &drives);
+        if !advanced_bool(&st, "cache.usageSnapshots", true)
+            || !allowed
+            || (kind == fast_core::foldercache::SourceKind::Local && fast_core::cachepolicy::touches(&cache_rules(&st), Path::new(&path)))
+        {
             return Ok(None);
         }
-        Ok(usage::load_snapshot(&st.paths.usage, Path::new(&path))
-            .map(|(analysis, taken_at)| AnalysisResult { path, analysis, taken_at }))
+        let target = Path::new(&path);
+        let saved = usage::load_snapshot(&st.paths.usage, target);
+        if kind == fast_core::foldercache::SourceKind::Local {
+            let set = st.index.read().clone();
+            for part in set.parts().iter().filter(|p| p.covers(target)) {
+                if let Some(root_id) = part.find_path(target) {
+                    if part.node(root_id).is_dir() {
+                        let prefer_index = saved.as_ref().is_none_or(|(_, taken_at)| part.built_at > *taken_at);
+                        if prefer_index {
+                            let analysis = usage::analysis_from_index(part, root_id, &fast_core::treemap::TreeOptions { max_depth: 6, ..Default::default() });
+                            return Ok(Some(AnalysisResult { path, analysis, taken_at: part.built_at.max(0) }));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(saved.map(|(analysis, taken_at)| AnalysisResult { path, analysis, taken_at }))
     })
     .await
 }
@@ -1497,10 +1669,12 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
             let progress = ScanProgress::default();
             let finished = AtomicBool::new(false);
             let started = Instant::now();
-            // A finished snapshot is kept while the scan runs; only without
-            // one are the partial results saved as checkpoints, so closing
-            // the app mid-scan still leaves something to show next time.
-            let keep = advanced_bool(&st, "cache.usageSnapshots", true) && !fast_core::cachepolicy::touches(&cache_rules(&st), &root);
+            let drives = st.drives.read().clone();
+            let (kind, allowed) = cache_source_allowed(&st, &path, &drives);
+            let is_remote = fast_core::remote::is_remote(&path);
+            let keep = advanced_bool(&st, "cache.usageSnapshots", true)
+                && allowed
+                && (is_remote || !fast_core::cachepolicy::touches(&cache_rules(&st), &root));
             let has_complete = !keep || usage::load_snapshot(&st.paths.usage, &root).is_some_and(|(a, _)| a.complete);
             let on_partial = |analysis: Analysis| {
                 let taken_at = now_secs();
@@ -1509,7 +1683,11 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
                 }
                 let _ = app.emit("analysis-partial", AnalysisResult { path: path.clone(), analysis, taken_at });
             };
-            let mut sampler = if live_activity_wanted(&st) { fast_core::driveio::Sampler::new(&root) } else { None };
+            let mut sampler = if !is_remote && kind == fast_core::foldercache::SourceKind::Local && live_activity_wanted(&st) {
+                fast_core::driveio::Sampler::new(&root)
+            } else {
+                None
+            };
             let result = std::thread::scope(|scope| {
                 scope.spawn(|| {
                     while !finished.load(Ordering::Relaxed) {
@@ -1529,10 +1707,19 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
                         std::thread::sleep(std::time::Duration::from_millis(250));
                     }
                 });
-                let r = usage::scan(
-                    &root,
-                    &UsageOptions { threads, cancel: Some(&cancel), progress: Some(&progress), partial: Some(&on_partial), skip: usage_skip(&st, &root), ..Default::default() },
-                );
+                let r = if is_remote {
+                    if kind == fast_core::foldercache::SourceKind::Mobile && !is_mobile_consented(&st, &path) {
+                        None
+                    } else {
+                        let opts = UsageOptions { threads: 1, cancel: Some(&cancel), progress: Some(&progress), partial: None, skip: Vec::new(), ..Default::default() };
+                        crate::remote::analyze_remote(&st, &path, &opts)
+                    }
+                } else {
+                    usage::scan(
+                        &root,
+                        &UsageOptions { threads, cancel: Some(&cancel), progress: Some(&progress), partial: Some(&on_partial), skip: usage_skip(&st, &root), ..Default::default() },
+                    )
+                };
                 finished.store(true, Ordering::Relaxed);
                 r
             });
@@ -2638,7 +2825,11 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
     let changed = old != budget;
     if changed {
         let entering = budget.background && !old.background;
-        st.listings.lock().set_capacity(budget.listing_cache_dirs);
+        let temp_max = advanced_u64(st, "cache.tempMaxFolders", budget.listing_cache_dirs as u64) as usize;
+        let temp_ttl = advanced_u64(st, "cache.tempTtlSecs", 600);
+        let disk_on = advanced_bool(st, "cache.persistentListings", true);
+        let disk_mb = advanced_u64(st, "cache.persistentListingsMaxMb", 256) as usize;
+        st.listings.lock().configure(temp_max.min(budget.listing_cache_dirs.max(temp_max)), temp_ttl, disk_on, disk_mb);
         st.pools.resize(&budget);
         if old.thumb_threads != budget.thumb_threads {
             *st.thumb_permits.write() = Arc::new(tokio::sync::Semaphore::new(budget.thumb_threads.max(1)));
@@ -2649,8 +2840,9 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
         *st.budget.write() = budget.clone();
         let _ = app.emit("budget-changed", budget);
         if entering && attention == resources::Attention::Away {
-            // Out of sight: give back what is only kept for speed.
-            st.listings.lock().clear();
+            // Out of sight: flush pending Tier 2 writes, trim RAM only (keep persistent disk cache).
+            schedule_folder_cache_flush(st);
+            st.listings.lock().trim_ram(32);
             fast_core::browse::clear_cache();
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             // SAFETY: malloc_trim only returns unused heap pages to the system.
@@ -3221,7 +3413,7 @@ pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage
         let (cpu, mem, virt) = (p.cpu_usage(), p.memory(), p.virtual_memory());
         let (total, avail, cpus) = (sys.total_memory(), sys.available_memory(), sys.cpus().len().max(1));
         drop(sys);
-        let disk_bytes: u64 = [&st.paths.thumbs, &st.paths.index, &st.paths.usage, &st.paths.sizes, &st.paths.hardware, &st.paths.scratch, &st.paths.history, &st.paths.predictor]
+        let disk_bytes: u64 = [&st.paths.thumbs, &st.paths.index, &st.paths.folder_cache, &st.paths.usage, &st.paths.sizes, &st.paths.hardware, &st.paths.scratch, &st.paths.history, &st.paths.predictor]
             .iter()
             .map(|p| disk_footprint(p).0)
             .sum();
@@ -3268,7 +3460,7 @@ pub async fn compact_memory(state: State<'_, Shared>) -> CmdResult<(u64, u64)> {
             sys.process(pid).map(|p| p.memory()).unwrap_or(0)
         };
         let before = read(&st);
-        st.listings.lock().clear();
+        st.listings.lock().clear_ram();
         fast_core::browse::clear_cache();
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         // SAFETY: malloc_trim only returns unused heap pages to the system.
@@ -3326,6 +3518,7 @@ pub async fn cache_usage(state: State<'_, Shared>) -> CmdResult<Vec<CacheEntry>>
     blocking(move || {
         let (thumb_bytes, thumb_items) = disk_footprint(&st.paths.thumbs);
         let (index_bytes, _) = disk_footprint(&st.paths.index);
+        let (listing_disk_bytes, _) = disk_footprint(&st.paths.folder_cache);
         let (usage_bytes, usage_items) = disk_footprint(&st.paths.usage);
         let (history_bytes, _) = disk_footprint(&st.paths.history);
         let (predict_bytes, _) = disk_footprint(&st.paths.predictor);
@@ -3364,8 +3557,8 @@ pub async fn cache_usage(state: State<'_, Shared>) -> CmdResult<Vec<CacheEntry>>
             CacheEntry {
                 id: "listings",
                 label: "Folder listings",
-                description: "Recently opened folders kept in memory so going back is instant.",
-                disk_bytes: 0,
+                description: "Recently opened folders kept in memory and long-term cache so going back or reopening stays instant.",
+                disk_bytes: listing_disk_bytes,
                 memory_bytes: listing_mem,
                 items: listing_items,
                 rebuildable: true,

@@ -68,6 +68,7 @@ struct BigFile {
     size: u64,
 }
 
+#[derive(Default)]
 struct DirData {
     name: String,
     /// Total size of the files directly in this folder.
@@ -302,7 +303,10 @@ fn build(d: &DirData, path: &Path, display_name: String, opts: &TreeOptions, min
             break;
         }
         kept += s;
-        let child_path = path.join(dir.map(|c| c.name.as_str()).or(file.map(|f| f.name.as_str())).unwrap_or_default());
+        let child_path = PathBuf::from(join_snap_path(
+            path,
+            dir.map(|c| c.name.as_str()).or(file.map(|f| f.name.as_str())).unwrap_or_default(),
+        ));
         node.children.push(match (dir, file) {
             (Some(c), _) => build(c, &child_path, c.name.clone(), opts, min_size, depth + 1),
             (_, Some(f)) => SizeNode {
@@ -412,9 +416,203 @@ pub fn scan(root: &Path, opts: &UsageOptions) -> Option<Analysis> {
     Some(analysis_from(&live.freeze(), root, &ctx, true))
 }
 
+/// Instant disk-usage `Analysis` synthesized directly from an indexed subtree
+/// (used to populate the Disk Usage treemap and breakdown immediately before/while a live walk runs).
+pub fn analysis_from_index(idx: &crate::index::Index, root: u32, tree_opts: &TreeOptions) -> Analysis {
+    let end = idx.subtree_end(root);
+    let span = (end - root) as usize;
+    let exts = ExtTable::new();
+    let opts = UsageOptions { tree: tree_opts.clone(), ..Default::default() };
+    let ctx = Ctx {
+        exts,
+        opts: &opts,
+        threshold: AtomicU64::new(0),
+        largest: Mutex::new(BinaryHeap::new()),
+        largest_cap: tree_opts.largest_files.max(1),
+    };
+
+    // Accumulate direct file stats and child folder indices per node in `root..end`.
+    let mut dirs: Vec<DirData> = (root..end)
+        .map(|id| DirData {
+            name: if id == root {
+                idx.path_of(root).to_string_lossy().into_owned()
+            } else {
+                idx.name(id).to_string()
+            },
+            files_bytes: 0,
+            file_count: 0,
+            big: Vec::new(),
+            types: Vec::new(),
+            dirs: Vec::new(),
+        })
+        .collect();
+    let mut dir_types: Vec<HashMap<u16, (u64, u64)>> = vec![HashMap::new(); span];
+    let mut dir_children: Vec<Vec<usize>> = vec![Vec::new(); span];
+
+    for id in (root + 1)..end {
+        let n = idx.node(id);
+        let rel = (id - root) as usize;
+        if n.parent == crate::index::NO_PARENT || n.parent < root {
+            continue;
+        }
+        let parent_rel = (n.parent - root) as usize;
+        if n.is_dir() {
+            dir_children[parent_rel].push(rel);
+            continue;
+        }
+        let size = n.size;
+        let name = idx.name(id).to_string();
+        let ext_id = ctx.exts.id(&ext_of(&name));
+        let p = &mut dirs[parent_rel];
+        p.files_bytes += size;
+        p.file_count += 1;
+        let t = dir_types[parent_rel].entry(ext_id).or_insert((0, 0));
+        t.0 += size;
+        t.1 += 1;
+        if size > 0 {
+            if p.big.len() < BIG_PER_DIR {
+                p.big.push(BigFile { name, size });
+            } else if let Some((min_i, _)) = p.big.iter().enumerate().min_by_key(|(_, b)| b.size) {
+                if size > p.big[min_i].size {
+                    p.big[min_i] = BigFile { name, size };
+                }
+            }
+        }
+        ctx.consider_largest(size, || idx.path_of(id), n.mtime);
+    }
+
+    for rel in (0..span).rev() {
+        if !idx.node(root + rel as u32).is_dir() {
+            continue;
+        }
+        dirs[rel].types = dir_types[rel].drain().map(|(id, (b, n))| (id, b, n)).collect();
+        let kids = std::mem::take(&mut dir_children[rel]);
+        for c in kids {
+            let child = std::mem::take(&mut dirs[c]);
+            dirs[rel].dirs.push(child);
+        }
+    }
+
+    let root_path = idx.path_of(root);
+    analysis_from(&dirs[0], &root_path, &ctx, !idx.truncated)
+}
+
+/// Walk a remote or mobile location using a caller-supplied listing callback (e.g. an open
+/// SFTP/FTP/WebDAV/MTP `Session`) and produce a full `Analysis` that caches cleanly as a snapshot.
+pub fn scan_remote_with(
+    root_url: &str,
+    root_remote_path: &str,
+    mut list_fn: impl FnMut(&str) -> Result<Vec<crate::remote::Entry>>,
+    opts: &UsageOptions,
+) -> Option<Analysis> {
+    let ctx = Ctx {
+        exts: ExtTable::new(),
+        opts,
+        threshold: AtomicU64::new(0),
+        largest: Mutex::new(BinaryHeap::new()),
+        largest_cap: opts.tree.largest_files.max(1),
+    };
+    fn walk(
+        dir_url: &str,
+        remote_path: &str,
+        display_name: String,
+        list_fn: &mut dyn FnMut(&str) -> Result<Vec<crate::remote::Entry>>,
+        ctx: &Ctx,
+    ) -> Option<DirData> {
+        if ctx.cancelled() {
+            return None;
+        }
+        let entries = list_fn(remote_path).ok()?;
+        let mut files_bytes = 0u64;
+        let mut file_count = 0u64;
+        let mut big: Vec<BigFile> = Vec::new();
+        let mut smallest_big = 0u64;
+        let mut local_types: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut subdirs: Vec<(String, String, String)> = Vec::new();
+        let mut seen = 0u64;
+
+        for e in entries {
+            if ctx.cancelled() {
+                return None;
+            }
+            seen += 1;
+            if e.is_dir {
+                let child_url = format!("{}/{}", dir_url.trim_end_matches('/'), e.name);
+                let base_rp = remote_path.trim_end_matches('/');
+                let child_rp = if base_rp.is_empty() { format!("/{}", e.name) } else { format!("{base_rp}/{}", e.name) };
+                subdirs.push((child_url, child_rp, e.name));
+                continue;
+            }
+            files_bytes += e.size;
+            file_count += 1;
+            let t = local_types.entry(ext_of(&e.name)).or_insert((0, 0));
+            t.0 += e.size;
+            t.1 += 1;
+            if e.size > 0 && (big.len() < BIG_PER_DIR || e.size > smallest_big) {
+                if big.len() >= BIG_PER_DIR {
+                    let i = big.iter().enumerate().min_by_key(|(_, b)| b.size).map(|(i, _)| i).unwrap_or(0);
+                    big.swap_remove(i);
+                }
+                big.push(BigFile { name: e.name.clone(), size: e.size });
+                smallest_big = if big.len() >= BIG_PER_DIR { big.iter().map(|b| b.size).min().unwrap_or(0) } else { 0 };
+            }
+            let child_url = format!("{}/{}", dir_url.trim_end_matches('/'), e.name);
+            ctx.consider_largest(e.size, || PathBuf::from(&child_url), e.modified.unwrap_or(0));
+        }
+
+        if let Some(p) = ctx.opts.progress {
+            p.entries.fetch_add(seen, Ordering::Relaxed);
+            p.bytes.fetch_add(files_bytes, Ordering::Relaxed);
+        }
+
+        let types: Vec<(u16, u64, u64)> = local_types
+            .into_iter()
+            .map(|(ext, (b, n))| (ctx.exts.id(&ext), b, n))
+            .collect();
+        let mut dirs = Vec::new();
+        for (cu, crp, name) in subdirs {
+            if let Some(sub) = walk(&cu, &crp, name, list_fn, ctx) {
+                dirs.push(sub);
+            } else if ctx.cancelled() {
+                return None;
+            }
+        }
+        Some(DirData { name: display_name, files_bytes, file_count, big, types, dirs })
+    }
+
+    let root_data = walk(root_url, root_remote_path, root_url.to_string(), &mut list_fn, &ctx)?;
+    if ctx.cancelled() {
+        return None;
+    }
+    Some(analysis_from(&root_data, Path::new(root_url), &ctx, true))
+}
+
 // ---------------------------------------------------------------------------
 // Snapshots
 // ---------------------------------------------------------------------------
+
+fn join_snap_path(root: &Path, rel: &str) -> String {
+    let r = root.to_string_lossy();
+    if crate::remote::is_remote(&r) {
+        let r = r.trim_end_matches('/');
+        let rel = rel.replace('\\', "/");
+        let rel = rel.trim_start_matches('/');
+        if rel.is_empty() { r.to_string() } else { format!("{r}/{rel}") }
+    } else {
+        root.join(rel).to_string_lossy().into_owned()
+    }
+}
+
+fn strip_snap_prefix(root: &Path, full: &str) -> String {
+    let r = root.to_string_lossy();
+    if crate::remote::is_remote(&r) {
+        let base = r.trim_end_matches('/');
+        let f = full.replace('\\', "/");
+        f.strip_prefix(base).map(|s| s.trim_start_matches('/').to_string()).unwrap_or(f)
+    } else {
+        Path::new(full).strip_prefix(root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| full.to_string())
+    }
+}
 
 const SNAPSHOT_VERSION: u32 = 3;
 
@@ -469,7 +667,14 @@ fn expand(n: &SnapNode, path: &Path, display: String) -> SizeNode {
         size: n.size,
         is_dir: n.is_dir,
         types: n.types.clone(),
-        children: n.children.iter().map(|c| expand(c, &path.join(&c.name), c.name.clone())).collect(),
+        children: n
+            .children
+            .iter()
+            .map(|c| {
+                let child = PathBuf::from(join_snap_path(path, &c.name));
+                expand(c, &child, c.name.clone())
+            })
+            .collect(),
     }
 }
 
@@ -504,7 +709,7 @@ pub fn save_snapshot(dir: &Path, root: &Path, a: &Analysis, taken_at: i64) -> Re
             .largest
             .iter()
             .map(|l| SnapLarge {
-                rel: Path::new(&l.path).strip_prefix(root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| l.path.clone()),
+                rel: strip_snap_prefix(root, &l.path),
                 size: l.size,
                 modified: l.modified,
             })
@@ -530,10 +735,11 @@ pub fn load_snapshot(dir: &Path, root: &Path) -> Option<(Analysis, i64)> {
         .largest
         .into_iter()
         .map(|l| {
-            let path = root.join(&l.rel);
+            let full = join_snap_path(root, &l.rel);
+            let name = Path::new(&full).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             LargeFile {
-                name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                path: path.to_string_lossy().into_owned(),
+                name,
+                path: full,
                 size: l.size,
                 modified: l.modified,
             }
@@ -844,5 +1050,18 @@ mod tests {
         assert!(store.path().join("4.bin").exists(), "newest are kept");
         prune_snapshots(store.path(), 10, 150);
         assert_eq!(fs::read_dir(store.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn analysis_from_index_matches_totals_types_and_largest() {
+        let d = sample();
+        let idx = crate::index::Index::scan(&[d.path().to_path_buf()], &crate::index::ScanOptions { threads: 1, ..Default::default() });
+        let a = analysis_from_index(&idx, 0, &TreeOptions { min_fraction: 0.0, ..Default::default() });
+        assert_eq!(a.total_bytes, 33110);
+        assert_eq!(a.file_count, 5);
+        assert!(!a.ext_names.is_empty());
+        assert!(!a.types.is_empty());
+        assert_eq!(a.largest[0].name, "c.raw");
+        assert!(a.complete);
     }
 }

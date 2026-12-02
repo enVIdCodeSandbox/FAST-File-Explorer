@@ -2,7 +2,6 @@
 //! thread; commands never hold a lock across slow work.
 
 use fast_core::drives::Drive;
-use fast_core::entry::FileEntry;
 use fast_core::indexset::IndexSet;
 use fast_core::predict::Predictor;
 use fast_core::resources::Budget;
@@ -43,6 +42,8 @@ pub struct Paths {
     pub scratch: PathBuf,
     pub index: PathBuf,
     pub thumbs: PathBuf,
+    /// Persistent Tier 2 folder listing cache.
+    pub folder_cache: PathBuf,
     /// Fingerprints of SFTP servers the person trusted.
     pub known_hosts: PathBuf,
     /// Saved server addresses (never passwords).
@@ -84,6 +85,7 @@ impl Paths {
             scratch: cache.join("elevated"),
             index: cache.join("index"),
             thumbs: cache.join("thumbnails"),
+            folder_cache: cache.join("listings"),
             known_hosts: config.join("known_hosts"),
             servers: config.join("servers.json"),
             ssh_logins: config.join("ssh-logins.json"),
@@ -116,89 +118,6 @@ pub struct IndexStatus {
     pub drives_total: usize,
 }
 
-/// Small LRU of directory listings, validated against the folder's
-/// modification time before use.
-pub struct ListingCache {
-    map: HashMap<PathBuf, CachedListing>,
-    clock: u64,
-    pub capacity: usize,
-}
-
-#[derive(Clone)]
-pub struct CachedListing {
-    pub entries: Arc<Vec<FileEntry>>,
-    pub show_hidden: bool,
-    stamp: u64,
-}
-
-impl ListingCache {
-    pub fn new(capacity: usize) -> Self {
-        ListingCache { map: HashMap::new(), clock: 0, capacity }
-    }
-
-    pub fn get(&mut self, path: &Path, show_hidden: bool) -> Option<Arc<Vec<FileEntry>>> {
-        self.clock += 1;
-        let clock = self.clock;
-        let c = self.map.get_mut(path)?;
-        if c.show_hidden != show_hidden {
-            return None;
-        }
-        c.stamp = clock;
-        Some(c.entries.clone())
-    }
-
-    pub fn contains(&self, path: &Path) -> bool {
-        self.map.contains_key(path)
-    }
-
-    pub fn put(&mut self, path: PathBuf, entries: Arc<Vec<FileEntry>>, show_hidden: bool) {
-        if self.capacity == 0 {
-            return;
-        }
-        self.clock += 1;
-        self.map.insert(path, CachedListing { entries, show_hidden, stamp: self.clock });
-        while self.map.len() > self.capacity {
-            let Some(oldest) = self.map.iter().min_by_key(|(_, c)| c.stamp).map(|(p, _)| p.clone()) else { break };
-            self.map.remove(&oldest);
-        }
-    }
-
-    pub fn invalidate(&mut self, path: &Path) {
-        self.map.remove(path);
-    }
-
-    /// Forget the folder `root` and everything below it; how many listings went.
-    pub fn remove_under(&mut self, root: &Path) -> usize {
-        let rule = root.to_string_lossy().into_owned();
-        let before = self.map.len();
-        self.map.retain(|p, _| !fast_core::cachepolicy::is_under(p, &rule));
-        before - self.map.len()
-    }
-
-    pub fn clear(&mut self) {
-        self.map.clear();
-    }
-
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
-
-    /// Rough memory held by the cached listings.
-    pub fn memory_bytes(&self) -> usize {
-        self.map
-            .values()
-            .map(|c| c.entries.iter().map(|e| std::mem::size_of_val(e) + e.name.len() + 32).sum::<usize>())
-            .sum()
-    }
-
-    pub fn set_capacity(&mut self, capacity: usize) {
-        self.capacity = capacity;
-        if capacity == 0 {
-            self.map.clear();
-        }
-    }
-}
-
 pub struct AppState {
     pub paths: Paths,
     pub settings: RwLock<Settings>,
@@ -224,7 +143,7 @@ pub struct AppState {
     pub monitor: Mutex<sysinfo::System>,
     pub transfers: Mutex<HashMap<u64, TransferHandle>>,
     pub next_id: AtomicU64,
-    pub listings: Mutex<ListingCache>,
+    pub listings: Mutex<fast_core::foldercache::FolderCache>,
     pub predictor: Mutex<Predictor>,
     pub visits_since_save: AtomicU64,
     /// How past transfers went, for predicting future ones.
