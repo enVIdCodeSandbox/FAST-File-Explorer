@@ -27,6 +27,7 @@ export interface Listing {
   parent: string | null;
   entries: FileEntry[];
   cached: boolean;
+  streamed?: boolean;
 }
 
 export interface DirChunk {

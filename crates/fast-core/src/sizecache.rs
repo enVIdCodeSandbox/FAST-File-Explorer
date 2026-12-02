@@ -116,19 +116,42 @@ impl SizeCache {
         self.dirty = true;
     }
 
-    /// Writes the file if anything changed since the last save.
-    pub fn save(&mut self, file: &Path) -> crate::Result<()> {
+    /// Snapshot encoded bytes under lock so callers can release the mutex before disk I/O.
+    /// Returns `None` when nothing changed or initial loading has not finished.
+    pub fn take_save_bytes(&mut self) -> crate::Result<Option<Vec<u8>>> {
         if !self.dirty || self.loading {
-            return Ok(());
+            return Ok(None);
         }
-        if self.map.is_empty() {
-            let _ = std::fs::remove_file(file);
+        let bytes = if self.map.is_empty() {
+            Vec::new()
         } else {
             let mut entries: Vec<_> = self.map.iter().map(|(k, v)| (k.clone(), *v)).collect();
             entries.sort_by(|a, b| a.0.cmp(&b.0));
-            crate::settings::write_json(file, &OnDisk { version: 1, entries })?;
-        }
+            serde_json::to_vec(&OnDisk { version: 1, entries }).map_err(|e| crate::CoreError::Invalid(e.to_string()))?
+        };
         self.dirty = false;
+        Ok(Some(bytes))
+    }
+
+    /// Writes pre-encoded snapshot bytes to disk without holding `SizeCache`'s lock.
+    pub fn write_save_bytes(file: &Path, bytes: &[u8]) -> crate::Result<()> {
+        if bytes.is_empty() {
+            let _ = std::fs::remove_file(file);
+            return Ok(());
+        }
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| crate::CoreError::io(dir, e))?;
+        }
+        let tmp = file.with_extension("tmp");
+        std::fs::write(&tmp, bytes).map_err(|e| crate::CoreError::io(&tmp, e))?;
+        std::fs::rename(&tmp, file).map_err(|e| crate::CoreError::io(file, e))
+    }
+
+    /// Writes the file if anything changed since the last save.
+    pub fn save(&mut self, file: &Path) -> crate::Result<()> {
+        if let Some(bytes) = self.take_save_bytes()? {
+            Self::write_save_bytes(file, &bytes)?;
+        }
         Ok(())
     }
 }

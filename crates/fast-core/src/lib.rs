@@ -40,6 +40,7 @@ pub mod lshandlers;
 pub mod permissions;
 pub mod phone;
 pub mod platform;
+pub mod pools;
 pub mod predict;
 pub mod remote;
 pub mod rendering;

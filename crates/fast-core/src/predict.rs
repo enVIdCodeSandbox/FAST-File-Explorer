@@ -100,6 +100,19 @@ impl Predictor {
             .unwrap_or_default()
     }
 
+    pub fn save_bytes(&self) -> crate::Result<Vec<u8>> {
+        serde_json::to_vec(self).map_err(|e| crate::CoreError::Invalid(e.to_string()))
+    }
+
+    pub fn write_save_bytes(file: &std::path::Path, bytes: &[u8]) -> crate::Result<()> {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| crate::CoreError::io(dir, e))?;
+        }
+        let tmp = file.with_extension("tmp");
+        std::fs::write(&tmp, bytes).map_err(|e| crate::CoreError::io(&tmp, e))?;
+        std::fs::rename(&tmp, file).map_err(|e| crate::CoreError::io(file, e))
+    }
+
     pub fn save(&self, file: &std::path::Path) -> crate::Result<()> {
         crate::settings::write_json(file, self)
     }

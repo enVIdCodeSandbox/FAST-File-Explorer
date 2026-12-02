@@ -597,41 +597,49 @@ fn rand_u16() -> u16 {
 
 /// Add or change a task. A task without an id is new.
 #[tauri::command]
-pub fn tasks_save(app: AppHandle, mut task: Task) -> Result<Task, String> {
+pub async fn tasks_save(app: AppHandle, mut task: Task) -> Result<Task, String> {
     let hub = hub(&app)?;
-    if task.name.trim().is_empty() {
-        return Err("Give the task a name.".into());
-    }
-    let now = now_ms();
-    task.name = task.name.trim().to_string();
-    {
-        let mut tasks = hub.tasks.lock();
-        if task.id.is_empty() {
-            task.id = new_id();
-            task.created = now;
+    tauri::async_runtime::spawn_blocking(move || {
+        if task.name.trim().is_empty() {
+            return Err("Give the task a name.".into());
         }
-        task.updated = now;
-        match tasks.iter_mut().find(|t| t.id == task.id) {
-            Some(slot) => {
-                task.created = slot.created;
-                *slot = task.clone();
+        let now = now_ms();
+        task.name = task.name.trim().to_string();
+        {
+            let mut tasks = hub.tasks.lock();
+            if task.id.is_empty() {
+                task.id = new_id();
+                task.created = now;
             }
-            None => tasks.push(task.clone()),
+            task.updated = now;
+            match tasks.iter_mut().find(|t| t.id == task.id) {
+                Some(slot) => {
+                    task.created = slot.created;
+                    *slot = task.clone();
+                }
+                None => tasks.push(task.clone()),
+            }
         }
-    }
-    hub.save_tasks();
-    hub.emit_changed();
-    Ok(task)
+        hub.save_tasks();
+        hub.emit_changed();
+        Ok(task)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn tasks_delete(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn tasks_delete(app: AppHandle, id: String) -> Result<(), String> {
     let hub = hub(&app)?;
-    hub.cancel(&id);
-    hub.tasks.lock().retain(|t| t.id != id);
-    hub.save_tasks();
-    hub.emit_changed();
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        hub.cancel(&id);
+        hub.tasks.lock().retain(|t| t.id != id);
+        hub.save_tasks();
+        hub.emit_changed();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -670,67 +678,89 @@ pub struct StatsReply {
 
 /// Figures for one task, or for all of them.
 #[tauri::command]
-pub fn tasks_stats(app: AppHandle, id: Option<String>) -> Result<StatsReply, String> {
+pub async fn tasks_stats(app: AppHandle, id: Option<String>) -> Result<StatsReply, String> {
     let hub = hub(&app)?;
-    let records = hub.records.lock();
-    let mine: Vec<RunRecord> = records.iter().filter(|r| id.as_ref().is_none_or(|i| &r.task_id == i)).cloned().collect();
-    let bytes = id.as_ref().and_then(|i| {
-        let t = hub.tasks.lock().iter().find(|t| &t.id == i).cloned()?;
-        let p = core::preview(&t, now_ms(), 0);
-        (p.bytes > 0).then_some(p.bytes)
-    });
-    Ok(StatsReply { stats: core::stats(&mine), estimate: core::estimate(&mine, bytes) })
+    tauri::async_runtime::spawn_blocking(move || {
+        let mine: Vec<RunRecord> = {
+            let records = hub.records.lock();
+            records.iter().filter(|r| id.as_ref().is_none_or(|i| &r.task_id == i)).cloned().collect()
+        };
+        let task = id.as_ref().and_then(|i| hub.tasks.lock().iter().find(|t| &t.id == i).cloned());
+        let bytes = task.and_then(|t| {
+            let p = core::preview(&t, now_ms(), 0);
+            (p.bytes > 0).then_some(p.bytes)
+        });
+        Ok(StatsReply { stats: core::stats(&mine), estimate: core::estimate(&mine, bytes) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn tasks_clear_history(app: AppHandle, id: Option<String>) -> Result<(), String> {
+pub async fn tasks_clear_history(app: AppHandle, id: Option<String>) -> Result<(), String> {
     let hub = hub(&app)?;
-    {
-        let mut records = hub.records.lock();
-        records.retain(|r| id.as_ref().is_some_and(|i| &r.task_id != i));
-        let mut text = String::new();
-        for r in records.iter() {
-            if let Ok(l) = serde_json::to_string(r) {
-                text.push_str(&l);
-                text.push('\n');
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = {
+            let mut records = hub.records.lock();
+            records.retain(|r| id.as_ref().is_some_and(|i| &r.task_id != i));
+            let mut text = String::new();
+            for r in records.iter() {
+                if let Ok(l) = serde_json::to_string(r) {
+                    text.push_str(&l);
+                    text.push('\n');
+                }
             }
-        }
+            text
+        };
         std::fs::write(&hub.st.paths.task_history, text).map_err(|e| e.to_string())?;
-    }
-    hub.emit_changed();
-    Ok(())
+        hub.emit_changed();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Save every task to a file the person chose.
 #[tauri::command]
-pub fn tasks_export(app: AppHandle, path: String) -> Result<usize, String> {
+pub async fn tasks_export(app: AppHandle, path: String) -> Result<usize, String> {
     let hub = hub(&app)?;
-    let tasks = hub.tasks.lock();
-    std::fs::write(&path, serde_json::to_string_pretty(&*tasks).map_err(|e| e.to_string())?).map_err(|e| format!("{path}: {e}"))?;
-    Ok(tasks.len())
+    tauri::async_runtime::spawn_blocking(move || {
+        let (len, json) = {
+            let tasks = hub.tasks.lock();
+            (tasks.len(), serde_json::to_string_pretty(&*tasks).map_err(|e| e.to_string())?)
+        };
+        std::fs::write(&path, json).map_err(|e| format!("{path}: {e}"))?;
+        Ok(len)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Add tasks from a file made by `tasks_export` (they get new ids, and start disabled).
 #[tauri::command]
-pub fn tasks_import(app: AppHandle, path: String) -> Result<usize, String> {
+pub async fn tasks_import(app: AppHandle, path: String) -> Result<usize, String> {
     let hub = hub(&app)?;
-    let json = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-    let list: Vec<Task> = serde_json::from_str(&json).map_err(|e| format!("That is not a task file: {e}"))?;
-    let n = list.len();
-    {
-        let mut tasks = hub.tasks.lock();
-        for mut t in list {
-            t.id = new_id();
-            t.enabled = false;
-            t.resume_pending = false;
-            t.created = now_ms();
-            t.updated = t.created;
-            tasks.push(t);
+    tauri::async_runtime::spawn_blocking(move || {
+        let json = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+        let list: Vec<Task> = serde_json::from_str(&json).map_err(|e| format!("That is not a task file: {e}"))?;
+        let n = list.len();
+        {
+            let mut tasks = hub.tasks.lock();
+            for mut t in list {
+                t.id = new_id();
+                t.enabled = false;
+                t.resume_pending = false;
+                t.created = now_ms();
+                t.updated = t.created;
+                tasks.push(t);
+            }
         }
-    }
-    hub.save_tasks();
-    hub.emit_changed();
-    Ok(n)
+        hub.save_tasks();
+        hub.emit_changed();
+        Ok(n)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---- start with the computer ------------------------------------------------
@@ -741,23 +771,27 @@ fn autostart_command() -> Result<(PathBuf, Vec<String>), String> {
 }
 
 #[tauri::command]
-pub fn autostart_get() -> bool {
-    #[cfg(windows)]
-    {
-        let mut c = std::process::Command::new("reg");
-        c.args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "FASTFileExplorer"]);
-        return fast_core::proc::quiet(&mut c).output().map(|o| o.status.success()).unwrap_or(false);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return dirs_autostart().map(|p| p.exists()).unwrap_or(false);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        return mac_plist().map(|p| p.exists()).unwrap_or(false);
-    }
-    #[allow(unreachable_code)]
-    false
+pub async fn autostart_get() -> bool {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(windows)]
+        {
+            let mut c = std::process::Command::new("reg");
+            c.args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "FASTFileExplorer"]);
+            return fast_core::proc::quiet(&mut c).output().map(|o| o.status.success()).unwrap_or(false);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            return dirs_autostart().map(|p| p.exists()).unwrap_or(false);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            return mac_plist().map(|p| p.exists()).unwrap_or(false);
+        }
+        #[allow(unreachable_code)]
+        false
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[cfg(target_os = "linux")]
@@ -773,55 +807,59 @@ fn mac_plist() -> Option<PathBuf> {
 
 /// Start the app when the person signs in to the computer, minimized, so scheduled tasks run.
 #[tauri::command]
-pub fn autostart_set(on: bool) -> Result<(), String> {
-    #[cfg(desktop)]
-    {
-        #[cfg_attr(target_os = "macos", allow(unused_variables))]
-        let (exe, args) = autostart_command()?;
-        #[cfg(windows)]
+pub async fn autostart_set(on: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(desktop)]
         {
-            let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-            let mut c = std::process::Command::new("reg");
-            if on {
-                let value = format!("\"{}\" {}", exe.display(), args.join(" "));
-                c.args(["add", key, "/v", "FASTFileExplorer", "/t", "REG_SZ", "/d", &value, "/f"]);
-            } else {
-                c.args(["delete", key, "/v", "FASTFileExplorer", "/f"]);
+            #[cfg_attr(target_os = "macos", allow(unused_variables))]
+            let (exe, args) = autostart_command()?;
+            #[cfg(windows)]
+            {
+                let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+                let mut c = std::process::Command::new("reg");
+                if on {
+                    let value = format!("\"{}\" {}", exe.display(), args.join(" "));
+                    c.args(["add", key, "/v", "FASTFileExplorer", "/t", "REG_SZ", "/d", &value, "/f"]);
+                } else {
+                    c.args(["delete", key, "/v", "FASTFileExplorer", "/f"]);
+                }
+                let out = fast_core::proc::quiet(&mut c).output().map_err(|e| e.to_string())?;
+                if !out.status.success() && on {
+                    return Err("Windows would not save the start-up entry.".into());
+                }
+                return Ok(());
             }
-            let out = fast_core::proc::quiet(&mut c).output().map_err(|e| e.to_string())?;
-            if !out.status.success() && on {
-                return Err("Windows would not save the start-up entry.".into());
+            #[cfg(target_os = "linux")]
+            {
+                let file = dirs_autostart().ok_or("No home folder.")?;
+                if on {
+                    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+                    let text = format!("[Desktop Entry]\nType=Application\nName=FAST File Explorer\nExec=\"{}\" {}\nX-GNOME-Autostart-enabled=true\nTerminal=false\n", exe.display(), args.join(" "));
+                    std::fs::write(&file, text).map_err(|e| e.to_string())?;
+                } else {
+                    let _ = std::fs::remove_file(&file);
+                }
+                return Ok(());
             }
-            return Ok(());
+            #[cfg(target_os = "macos")]
+            {
+                let file = mac_plist().ok_or("No home folder.")?;
+                if on {
+                    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+                    let text = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>dev.envid.fastfileexplorer</string><key>ProgramArguments</key><array><string>{}</string><string>--minimized</string></array><key>RunAtLoad</key><true/></dict></plist>\n", exe.display());
+                    std::fs::write(&file, text).map_err(|e| e.to_string())?;
+                } else {
+                    let _ = std::fs::remove_file(&file);
+                }
+                return Ok(());
+            }
         }
-        #[cfg(target_os = "linux")]
+        #[allow(unreachable_code)]
         {
-            let file = dirs_autostart().ok_or("No home folder.")?;
-            if on {
-                std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-                let text = format!("[Desktop Entry]\nType=Application\nName=FAST File Explorer\nExec=\"{}\" {}\nX-GNOME-Autostart-enabled=true\nTerminal=false\n", exe.display(), args.join(" "));
-                std::fs::write(&file, text).map_err(|e| e.to_string())?;
-            } else {
-                let _ = std::fs::remove_file(&file);
-            }
-            return Ok(());
+            let _ = on;
+            Err("Not available on this device.".into())
         }
-        #[cfg(target_os = "macos")]
-        {
-            let file = mac_plist().ok_or("No home folder.")?;
-            if on {
-                std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-                let text = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>dev.envid.fastfileexplorer</string><key>ProgramArguments</key><array><string>{}</string><string>--minimized</string></array><key>RunAtLoad</key><true/></dict></plist>\n", exe.display());
-                std::fs::write(&file, text).map_err(|e| e.to_string())?;
-            } else {
-                let _ = std::fs::remove_file(&file);
-            }
-            return Ok(());
-        }
-    }
-    #[allow(unreachable_code)]
-    {
-        let _ = on;
-        Err("Not available on this device.".into())
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

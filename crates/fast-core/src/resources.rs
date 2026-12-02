@@ -323,19 +323,31 @@ pub fn has_spare_power(budget: &Budget, sys: &SystemSnapshot) -> bool {
     matches!(budget.tier, Tier::Full | Tier::Manual) && sys.cpus >= 8 && sys.total_ram_mb >= 8 * 1024 && !sys.on_battery
 }
 
-/// Read the current machine state.
+/// Read the current machine state (cached briefly so bursts of UI events never stall on hardware probes).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn snapshot() -> SystemSnapshot {
+    static CACHE: std::sync::LazyLock<parking_lot::Mutex<Option<(std::time::Instant, SystemSnapshot)>>> =
+        std::sync::LazyLock::new(Default::default);
+    {
+        let guard = CACHE.lock();
+        if let Some((at, snap)) = &*guard {
+            if at.elapsed() < std::time::Duration::from_secs(2) {
+                return snap.clone();
+            }
+        }
+    }
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
     let (on_battery, battery_percent) = battery_state();
-    SystemSnapshot {
+    let snap = SystemSnapshot {
         cpus: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2),
         total_ram_mb: sys.total_memory() / (1024 * 1024),
         available_ram_mb: sys.available_memory() / (1024 * 1024),
         on_battery,
         battery_percent,
-    }
+    };
+    *CACHE.lock() = Some((std::time::Instant::now(), snap.clone()));
+    snap
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

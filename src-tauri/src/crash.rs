@@ -37,8 +37,16 @@ pub fn crash_report(kind: String, message: String) {
 }
 
 #[tauri::command]
-pub fn crash_logs(state: State<'_, Shared>) -> Vec<LogInfo> {
-    crashlog::list(&state.paths.crash).into_iter().map(|l| LogInfo { name: l.name, bytes: l.bytes, modified: l.modified, sent: l.sent }).collect()
+pub async fn crash_logs(state: State<'_, Shared>) -> CmdResult<Vec<LogInfo>> {
+    let dir = state.paths.crash.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crashlog::list(&dir)
+            .into_iter()
+            .map(|l| LogInfo { name: l.name, bytes: l.bytes, modified: l.modified, sent: l.sent })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 fn safe_name(name: &str) -> bool {
@@ -46,11 +54,14 @@ fn safe_name(name: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn crash_log_read(state: State<'_, Shared>, name: String) -> CmdResult<String> {
+pub async fn crash_log_read(state: State<'_, Shared>, name: String) -> CmdResult<String> {
     if !safe_name(&name) {
         return Err("Not a crash log".into());
     }
-    std::fs::read_to_string(state.paths.crash.join(name)).map_err(|e| e.to_string())
+    let path = state.paths.crash.join(name);
+    tauri::async_runtime::spawn_blocking(move || std::fs::read_to_string(path).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Sends one report to the developer: it is filled into the project's bug report form (a Google Form that needs no

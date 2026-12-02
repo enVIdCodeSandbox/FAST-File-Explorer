@@ -74,6 +74,19 @@ impl Locks {
         Locks { file: parsed, open: HashMap::new() }
     }
 
+    pub fn save_bytes(&self) -> Result<Vec<u8>> {
+        serde_json::to_vec(&self.file).map_err(|e| CoreError::Invalid(e.to_string()))
+    }
+
+    pub fn write_save_bytes(file: &Path, bytes: &[u8]) -> Result<()> {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| CoreError::io(dir, e))?;
+        }
+        let tmp = file.with_extension("tmp");
+        std::fs::write(&tmp, bytes).map_err(|e| CoreError::io(&tmp, e))?;
+        std::fs::rename(&tmp, file).map_err(|e| CoreError::io(file, e))
+    }
+
     pub fn save(&self, file: &Path) -> Result<()> {
         crate::settings::write_json(file, &self.file)
     }

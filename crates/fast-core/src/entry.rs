@@ -39,36 +39,10 @@ pub fn list_dir(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
     let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
     let raw: Vec<fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
 
-    let convert = |e: &fs::DirEntry| -> Option<FileEntry> {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let ft = e.file_type().ok()?;
-        let is_symlink = ft.is_symlink();
-        // For symlinks, follow to learn whether the target is a directory.
-        let meta = if is_symlink {
-            fs::metadata(e.path()).or_else(|_| e.metadata()).ok()
-        } else {
-            e.metadata().ok()
-        };
-        let is_hidden = is_hidden(&name, meta.as_ref());
-        if is_hidden && !show_hidden {
-            return None;
-        }
-        let (is_dir, size, modified, created) = match &meta {
-            Some(m) => (
-                m.is_dir(),
-                if m.is_dir() { 0 } else { m.len() },
-                to_millis(m.modified()),
-                to_millis(m.created()),
-            ),
-            None => (ft.is_dir(), 0, None, None),
-        };
-        Some(FileEntry { name, is_dir, is_symlink, is_hidden, size, modified, created })
-    };
-
     let entries = if raw.len() >= PARALLEL_THRESHOLD {
-        raw.par_iter().filter_map(convert).collect()
+        raw.par_iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
     } else {
-        raw.iter().filter_map(convert).collect()
+        raw.iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
     };
     Ok(entries)
 }
@@ -86,8 +60,9 @@ pub fn list_dir_streaming(
     list_dir_streaming_with(path, show_hidden, cancel, 2048, PARALLEL_THRESHOLD, sink)
 }
 
-/// Configurable streaming directory listing: `max_chunk` controls batch growth and
-/// `parallel_threshold` sets when batches fan metadata calls across worker threads.
+/// Configurable streaming directory listing: reads `read_dir` incrementally in
+/// growing batches so the first chunk reaches the UI immediately without waiting
+/// for the whole folder to enumerate, and checks `cancel` between entries.
 pub fn list_dir_streaming_with(
     path: &Path,
     show_hidden: bool,
@@ -97,27 +72,44 @@ pub fn list_dir_streaming_with(
     sink: &mut dyn FnMut(&[FileEntry], ListProgress),
 ) -> Result<Vec<FileEntry>> {
     use std::sync::atomic::Ordering;
-    let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
-    let raw: Vec<fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
-    let total = raw.len();
-    let mut all: Vec<FileEntry> = Vec::with_capacity(total);
+    let mut rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
+    let mut all: Vec<FileEntry> = Vec::new();
     let max_chunk = max_chunk.max(64);
     let parallel_threshold = parallel_threshold.max(32);
-    let (mut done, mut chunk) = (0usize, 64usize.min(max_chunk));
-    while done < total {
+    let (mut done, mut chunk_limit) = (0usize, 64usize.min(max_chunk));
+    let mut raw_batch: Vec<fs::DirEntry> = Vec::with_capacity(chunk_limit);
+
+    loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(CoreError::Invalid("Cancelled.".into()));
         }
-        let part = &raw[done..(done + chunk).min(total)];
-        let converted: Vec<FileEntry> = if part.len() >= parallel_threshold {
-            part.par_iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
+        raw_batch.clear();
+        for res in rd.by_ref() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CoreError::Invalid("Cancelled.".into()));
+            }
+            if let Ok(de) = res {
+                raw_batch.push(de);
+                if raw_batch.len() >= chunk_limit {
+                    break;
+                }
+            }
+        }
+        if raw_batch.is_empty() {
+            break;
+        }
+        let converted: Vec<FileEntry> = if raw_batch.len() >= parallel_threshold {
+            raw_batch.par_iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
         } else {
-            part.iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
+            raw_batch.iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
         };
-        done += part.len();
-        sink(&converted, ListProgress { done, total, restart: false });
+        done += raw_batch.len();
+        sink(&converted, ListProgress { done, total: 0, restart: false });
         all.extend(converted);
-        chunk = (chunk * 2).min(max_chunk);
+        if raw_batch.len() < chunk_limit {
+            break;
+        }
+        chunk_limit = (chunk_limit * 2).min(max_chunk);
     }
     Ok(all)
 }
@@ -126,7 +118,9 @@ fn convert_entry(e: &fs::DirEntry, show_hidden: bool) -> Option<FileEntry> {
     let name = e.file_name().to_string_lossy().into_owned();
     let ft = e.file_type().ok()?;
     let is_symlink = ft.is_symlink();
-    let meta = if is_symlink { fs::metadata(e.path()).or_else(|_| e.metadata()).ok() } else { e.metadata().ok() };
+    // Never follow symlinks across mounts/offline shares during directory listing:
+    // `DirEntry::metadata()` inspects the entry itself without blocking on remote targets.
+    let meta = e.metadata().ok();
     let is_hidden = is_hidden(&name, meta.as_ref());
     if is_hidden && !show_hidden {
         return None;
@@ -285,7 +279,8 @@ mod streaming_tests {
         let whole = list_dir_streaming(d.path(), false, &cancel, &mut |b, p| {
             batches.push(b.len());
             names.extend(b.iter().map(|e| e.name.clone()));
-            assert_eq!(p.total, 501);
+            assert_eq!(p.total, 0);
+            assert!(p.done >= b.len());
         })
         .unwrap();
         assert_eq!(whole.len(), shown);
@@ -379,5 +374,32 @@ mod tests {
         };
         assert_eq!(fingerprint(&[e("a"), e("b")]), fingerprint(&[e("b"), e("a")]));
         assert_ne!(fingerprint(&[e("a")]), fingerprint(&[e("b")]));
+    }
+
+    #[test]
+    fn streaming_cancels_after_first_batch() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..150 {
+            fs::write(d.path().join(format!("f{i:03}.txt")), b"x").unwrap();
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut seen_batches = 0usize;
+        let res = list_dir_streaming(d.path(), true, &cancel, &mut |batch, _| {
+            seen_batches += 1;
+            assert!(!batch.is_empty());
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert!(res.is_err());
+        assert_eq!(seen_batches, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_symlink_lists_without_error() {
+        let d = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(d.path().join("missing-target"), d.path().join("dangling")).unwrap();
+        let list = list_dir(d.path(), true).unwrap();
+        let sym = list.iter().find(|e| e.name == "dangling").unwrap();
+        assert!(sym.is_symlink);
     }
 }

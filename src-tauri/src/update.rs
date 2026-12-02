@@ -848,10 +848,14 @@ pub fn update_forget_failure(state: State<'_, Shared>) {
 
 /// Remove a downloaded build that was not installed.
 #[tauri::command]
-pub fn update_discard(state: State<'_, Shared>) {
-    let st = state.inner();
-    remember(st, |m| m.ready = None);
-    let _ = std::fs::remove_dir_all(&st.paths.update_dir);
+pub async fn update_discard(state: State<'_, Shared>) -> CmdResult<()> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        remember(&st, |m| m.ready = None);
+        let _ = std::fs::remove_dir_all(&st.paths.update_dir);
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[allow(dead_code)]

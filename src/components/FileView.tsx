@@ -176,14 +176,17 @@ export function FileView({ path }: { path: string }) {
         let seen: FileEntry[] = [];
         const un = await on("dir-chunk", (c) => {
           if (!alive || c.ticket !== ticket) return;
-          seen = c.restart ? [...c.entries] : seen.concat(c.entries);
-          const upTo = seen;
+          if (c.restart) {
+            seen = [...c.entries];
+          } else {
+            seen.push(...c.entries);
+          }
           // Batches are drawn at a steady pace, the latest one standing for those skipped, so a fast device cannot
           // keep a slow computer busy redrawing.
           pacer.push(() => {
             if (!alive || over) return;
             const t = performance.now();
-            setListing({ path, parent: parentPath(path), entries: upTo, cached: false });
+            setListing({ path, parent: parentPath(path), entries: [...seen], cached: false });
             setLoading(true);
             const fromSystem = c.total > 0;
             const total = fromSystem ? c.total : visit && visit.count > c.done ? visit.count : 0;
@@ -193,6 +196,22 @@ export function FileView({ path }: { path: string }) {
         });
         if (!alive) return un();
         off = un;
+        try {
+          const l = await api.listDir(path, ticket);
+          pacer.cancel();
+          if (alive) {
+            const finalEntries = l.streamed ? seen : l.entries;
+            setListing({ ...l, entries: finalEntries });
+            if (isSshLoc(l.path)) void useTerminal.getState().openForSsh(l.path);
+            if (Date.now() - startedAt > 800) rememberVisit(path, finalEntries.length, Date.now() - startedAt);
+          }
+        } catch (e) {
+          pacer.cancel();
+          if (alive) setError(String(e));
+        } finally {
+          if (alive) finish();
+        }
+        return;
       }
       try {
         const l = await api.listDir(path, ticket);

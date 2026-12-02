@@ -91,9 +91,11 @@ pub fn run() {
             fast_core::openwith::load_app_defaults(&paths.open_defaults);
             let budget = resources::compute(&settings.performance, &resources::snapshot());
             fast_core::proc::apply_process_priority(&settings.performance.process_priority, budget.intensity, false);
+            let pools = fast_core::pools::WorkerPools::new(&budget);
 
             let state = Arc::new(AppState {
                 listings: Mutex::new(ListingCache::new(budget.listing_cache_dirs)),
+                pools,
                 started: std::time::Instant::now(),
                 #[cfg(desktop)]
                 terminal: Default::default(),
@@ -194,14 +196,18 @@ pub fn run() {
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 // A closed window no longer needs its folders watched.
-                let st = window.state::<state::Shared>();
+                let st = window.state::<state::Shared>().inner().clone();
                 let all: Vec<std::path::PathBuf> = {
                     let mut sets = st.watch_sets.lock();
                     sets.remove(window.label());
                     sets.values().flatten().cloned().collect()
                 };
-                st.watcher.set_dirs(all);
-                commands::hand_over_jobs(window.app_handle(), &st, window.label());
+                let handle = window.app_handle().clone();
+                let label = window.label().to_string();
+                st.pools.background_io().spawn(move || {
+                    st.watcher.set_dirs(all);
+                    commands::hand_over_jobs(&handle, &st, &label);
+                });
             }
             #[cfg(desktop)]
             if matches!(event, tauri::WindowEvent::Moved(_)) {
@@ -209,12 +215,18 @@ pub fn run() {
             }
             #[cfg(desktop)]
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {
-                commands::attention_changed(window.app_handle());
+                commands::attention_changed_debounced(window.app_handle());
             }
             if let tauri::WindowEvent::CloseRequested { .. } = event {
-                let st = window.state::<state::Shared>();
-                let _ = st.predictor.lock().save(&st.paths.predictor);
-                let _ = st.session.lock().save(&st.paths.session);
+                let st = window.state::<state::Shared>().inner().clone();
+                let pred_bytes = st.predictor.lock().save_bytes().ok();
+                let sess = st.session.lock().clone();
+                st.pools.background_io().spawn(move || {
+                    if let Some(bytes) = pred_bytes {
+                        let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
+                    }
+                    let _ = sess.save(&st.paths.session);
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![

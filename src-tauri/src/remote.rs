@@ -21,10 +21,15 @@ use tauri::{AppHandle, Emitter, State};
 const NEEDS_LOGIN: &str = "needs-login:";
 const MAX_IDLE: usize = 4;
 
+struct IdleSession {
+    session: Box<dyn Session>,
+    returned_at: Instant,
+}
+
 /// A server logged in to during this run, and connections ready for reuse.
 pub struct Remote {
     server: Server,
-    idle: Vec<Box<dyn Session>>,
+    idle: Vec<IdleSession>,
 }
 
 impl Remote {
@@ -75,7 +80,14 @@ impl Lease {
         };
         let from_pool = idle.is_some();
         let session = match idle {
-            Some(s) => s,
+            Some(mut i) => {
+                if i.returned_at.elapsed() > Duration::from_secs(30) && i.session.home().is_err() {
+                    apply_proxy(st);
+                    remote::connect(&server, &st.paths.known_hosts).map_err(err)?
+                } else {
+                    i.session
+                }
+            }
             None => {
                 apply_proxy(st);
                 match remote::connect(&server, &st.paths.known_hosts) {
@@ -104,13 +116,13 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let Some(mut session) = self.session.take() else { return };
-        if self.broken || session.home().is_err() {
+        let Some(session) = self.session.take() else { return };
+        if self.broken {
             return;
         }
         if let Some(r) = self.st.remotes.lock().get_mut(&self.key) {
             if r.idle.len() < MAX_IDLE {
-                r.idle.push(session);
+                r.idle.push(IdleSession { session, returned_at: Instant::now() });
             }
         }
     }
@@ -195,7 +207,7 @@ pub async fn remote_connect(
                 let _ = remove_credential(&st.paths.ssh_logins, &key);
             }
         }
-        st.remotes.lock().insert(key, Remote { server: remembered, idle: vec![session] });
+        st.remotes.lock().insert(key, Remote { server: remembered, idle: vec![IdleSession { session, returned_at: Instant::now() }] });
         Ok(loc.url())
     })
     .await
@@ -230,7 +242,7 @@ pub fn list(st: &Shared, url: &str) -> CmdResult<Listing> {
         .map(|e| FileEntry { is_hidden: e.name.starts_with('.'), name: e.name, is_dir: e.is_dir, is_symlink: false, size: e.size, modified: e.modified.map(|s| s * 1000), created: None })
         .filter(|e| show_hidden || !e.is_hidden)
         .collect();
-    Ok(Listing { path: loc.url(), parent: loc.parent().map(|p| p.url()), entries: Arc::new(entries), cached: false })
+    Ok(Listing { path: loc.url(), parent: loc.parent().map(|p| p.url()), entries: Arc::new(entries), cached: false, streamed: false })
 }
 
 fn file_entry(e: remote::Entry) -> FileEntry {
@@ -253,7 +265,7 @@ pub fn list_streaming(
         })
     })?;
     let entries: Vec<FileEntry> = entries.into_iter().map(file_entry).filter(|e| show_hidden || !e.is_hidden).collect();
-    Ok(Listing { path: loc.url(), parent: loc.parent().map(|p| p.url()), entries: Arc::new(entries), cached: false })
+    Ok(Listing { path: loc.url(), parent: loc.parent().map(|p| p.url()), entries: Arc::new(entries), cached: false, streamed: false })
 }
 
 /// Copy a file from a server into a scratch file, for making a thumbnail. Stops (and removes
@@ -420,62 +432,78 @@ fn store_saved(path: &Path, list: &[SavedServer]) -> CmdResult<()> {
 
 #[tauri::command]
 pub async fn servers_list(state: State<'_, Shared>) -> CmdResult<Vec<SavedServer>> {
-    Ok(load_saved(&state.paths.servers))
+    let file = state.paths.servers.clone();
+    blocking(move || Ok(load_saved(&file))).await
 }
 
 #[tauri::command]
 pub async fn servers_save(state: State<'_, Shared>, mut entry: SavedServer, previous_name: Option<String>) -> CmdResult<Vec<SavedServer>> {
-    // Only keep SSH key file locations between sessions when explicitly enabled.
-    if !state.settings.read().remember_ssh_logins && matches!(entry.protocol, Protocol::Ssh | Protocol::Sftp) {
-        entry.key_file = None;
-    }
-    let mut list = load_saved(&state.paths.servers);
-    let prev = previous_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    list.retain(|s| s.name != entry.name && prev.is_none_or(|p| s.name != p));
-    list.push(entry);
-    list.sort_by_key(|s| s.name.to_lowercase());
-    store_saved(&state.paths.servers, &list)?;
-    Ok(list)
+    let st = state.inner().clone();
+    blocking(move || {
+        // Only keep SSH key file locations between sessions when explicitly enabled.
+        if !st.settings.read().remember_ssh_logins && matches!(entry.protocol, Protocol::Ssh | Protocol::Sftp) {
+            entry.key_file = None;
+        }
+        let mut list = load_saved(&st.paths.servers);
+        let prev = previous_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        list.retain(|s| s.name != entry.name && prev.is_none_or(|p| s.name != p));
+        list.push(entry);
+        list.sort_by_key(|s| s.name.to_lowercase());
+        store_saved(&st.paths.servers, &list)?;
+        Ok(list)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn servers_rename(state: State<'_, Shared>, old_name: String, new_name: String) -> CmdResult<Vec<SavedServer>> {
-    let trimmed = new_name.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("Enter a name for the server.".into());
-    }
-    let mut list = load_saved(&state.paths.servers);
-    if old_name == trimmed {
-        return Ok(list);
-    }
-    if list.iter().any(|s| s.name != old_name && s.name.eq_ignore_ascii_case(&trimmed)) {
-        return Err(format!("There is already a server called \"{trimmed}\"."));
-    }
-    let Some(entry) = list.iter_mut().find(|s| s.name == old_name) else {
-        return Err(format!("Server \"{old_name}\" was not found."));
-    };
-    entry.name = trimmed;
-    list.sort_by_key(|s| s.name.to_lowercase());
-    store_saved(&state.paths.servers, &list)?;
-    Ok(list)
+    let file = state.paths.servers.clone();
+    blocking(move || {
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("Enter a name for the server.".into());
+        }
+        let mut list = load_saved(&file);
+        if old_name == trimmed {
+            return Ok(list);
+        }
+        if list.iter().any(|s| s.name != old_name && s.name.eq_ignore_ascii_case(&trimmed)) {
+            return Err(format!("There is already a server called \"{trimmed}\"."));
+        }
+        let Some(entry) = list.iter_mut().find(|s| s.name == old_name) else {
+            return Err(format!("Server \"{old_name}\" was not found."));
+        };
+        entry.name = trimmed;
+        list.sort_by_key(|s| s.name.to_lowercase());
+        store_saved(&file, &list)?;
+        Ok(list)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn servers_remove(state: State<'_, Shared>, name: String) -> CmdResult<Vec<SavedServer>> {
-    let mut list = load_saved(&state.paths.servers);
-    list.retain(|s| s.name != name);
-    store_saved(&state.paths.servers, &list)?;
-    Ok(list)
+    let file = state.paths.servers.clone();
+    blocking(move || {
+        let mut list = load_saved(&file);
+        list.retain(|s| s.name != name);
+        store_saved(&file, &list)?;
+        Ok(list)
+    })
+    .await
 }
 
 /// Forget the fingerprint of a server (when its key legitimately changed).
 #[tauri::command]
 pub async fn servers_forget_host(state: State<'_, Shared>, host: String, port: u16) -> CmdResult<()> {
-    let wanted = format!("{host}:{port} ");
-    let file = &state.paths.known_hosts;
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with(&wanted)).collect();
-    std::fs::write(file, kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).map_err(err)
+    let file = state.paths.known_hosts.clone();
+    blocking(move || {
+        let wanted = format!("{host}:{port} ");
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with(&wanted)).collect();
+        std::fs::write(&file, kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).map_err(err)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1156,7 +1184,7 @@ pub fn archive_list(st: &Shared, url: &str) -> CmdResult<Listing> {
         return Err(format!("There is no folder \"{}\" in {}.", loc.inner, loc.name()));
     }
     let entries = fast_core::browse::entries_in(&items, &loc.inner, show_hidden);
-    Ok(Listing { path: loc.url(), parent: loc.parent(), entries: Arc::new(entries), cached: false })
+    Ok(Listing { path: loc.url(), parent: loc.parent(), entries: Arc::new(entries), cached: false, streamed: false })
 }
 
 /// What the details pane shows for something inside an archive.

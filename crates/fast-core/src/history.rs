@@ -222,7 +222,7 @@ impl History {
         }
     }
 
-    pub fn save(&self, file: &Path) -> Result<()> {
+    pub fn save_bytes(&self) -> Result<Vec<u8>> {
         // Only keep names some record still refers to.
         let mut used: Vec<u16> = self.records.iter().flat_map(|r| [r.src, r.dst]).collect();
         used.sort_unstable();
@@ -233,13 +233,21 @@ impl History {
             names: used.iter().map(|&i| self.names[i as usize].clone()).collect(),
             records: self.records.iter().map(|r| Record { src: remap(r.src), dst: remap(r.dst), ..*r }).collect(),
         };
+        bincode::serialize(&stored).map_err(|e| CoreError::Invalid(e.to_string()))
+    }
+
+    pub fn write_save_bytes(file: &Path, bytes: &[u8]) -> Result<()> {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| CoreError::io(dir, e))?;
         }
-        let bytes = bincode::serialize(&stored).map_err(|e| CoreError::Invalid(e.to_string()))?;
         let tmp = file.with_extension("tmp");
         std::fs::write(&tmp, bytes).map_err(|e| CoreError::io(&tmp, e))?;
         std::fs::rename(&tmp, file).map_err(|e| CoreError::io(file, e))
+    }
+
+    pub fn save(&self, file: &Path) -> Result<()> {
+        let bytes = self.save_bytes()?;
+        Self::write_save_bytes(file, &bytes)
     }
 
     pub fn len(&self) -> usize {

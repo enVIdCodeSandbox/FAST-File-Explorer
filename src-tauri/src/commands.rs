@@ -144,6 +144,9 @@ pub struct Listing {
     /// True when served from memory; a background refresh follows and a
     /// `dir-updated` event is emitted if the folder changed.
     pub cached: bool,
+    /// True when entries were already delivered incrementally via `dir-chunk` events.
+    #[serde(default)]
+    pub streamed: bool,
 }
 
 fn listing(path: &Path, entries: Arc<Vec<FileEntry>>, cached: bool) -> Listing {
@@ -152,6 +155,7 @@ fn listing(path: &Path, entries: Arc<Vec<FileEntry>>, cached: bool) -> Listing {
         parent: path.parent().map(|p| p.to_string_lossy().into_owned()),
         entries,
         cached,
+        streamed: false,
     }
 }
 
@@ -233,10 +237,10 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         let remember = !cache_off(&st, &p);
         let hit = if remember { st.listings.lock().get(&p, show_hidden) } else { None };
         if let Some(entries) = hit {
-            // Stale-while-revalidate: answer now, verify in the background.
+            // Stale-while-revalidate: answer now, verify on the background pool.
             let (st2, p2, shown) = (st.clone(), p.clone(), entries.clone());
-            std::thread::spawn(move || {
-                let Ok(fresh) = entry::list_dir(&p2, show_hidden) else {
+            st.pools.background_io().spawn(move || {
+                let Ok(fresh) = st2.pools.active_io().install(|| entry::list_dir(&p2, show_hidden)) else {
                     st2.listings.lock().invalidate(&p2);
                     return;
                 };
@@ -248,23 +252,33 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             });
             return Ok(listing(&p, entries, true));
         }
-        let entries = if ticket.is_some() {
+        let streamed = ticket.is_some();
+        let entries = if streamed {
             let at = p.to_string_lossy().into_owned();
             let (batch_max, io_threads) = {
                 let b = st.budget.read();
                 (b.dir_batch_max, b.io_threads)
             };
             let par_threshold = if io_threads >= 8 { 128 } else { 512 };
-            entry::list_dir_streaming_with(&p, show_hidden, &cancel, batch_max, par_threshold, &mut |e, pr| {
-                emit_chunk(&at, e.to_vec(), pr)
-            })
-            .map_err(err)?
+            st.pools
+                .active_io()
+                .install(|| {
+                    entry::list_dir_streaming_with(&p, show_hidden, &cancel, batch_max, par_threshold, &mut |e, pr| {
+                        emit_chunk(&at, e.to_vec(), pr)
+                    })
+                })
+                .map_err(err)?
         } else {
-            entry::list_dir(&p, show_hidden).map_err(err)?
+            st.pools.active_io().install(|| entry::list_dir(&p, show_hidden)).map_err(err)?
         };
         let entries = Arc::new(entries);
         if remember {
             st.listings.lock().put(p.clone(), entries.clone(), show_hidden);
+        }
+        if streamed {
+            let mut l = listing(&p, Arc::new(Vec::new()), false);
+            l.streamed = true;
+            return Ok(l);
         }
         Ok(listing(&p, entries, false))
     })
@@ -331,7 +345,10 @@ pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: St
             p.predict(&to, 4, now)
         };
         if st.visits_since_save.fetch_add(1, Ordering::Relaxed) % 20 == 19 {
-            let _ = st.predictor.lock().save(&st.paths.predictor);
+            let bytes = st.predictor.lock().save_bytes().ok();
+            if let Some(bytes) = bytes {
+                let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
+            }
         }
         if st.budget.read().prefetch {
             // The folder just opened is being listed right now; warm the next ones after it.
@@ -360,9 +377,14 @@ pub async fn frequent_folders(state: State<'_, Shared>, limit: usize, policy: Op
 pub async fn frequent_seed(state: State<'_, Shared>, paths: Vec<String>, count: f64) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
-        let mut p = st.predictor.lock();
-        p.seed(&paths, count);
-        let _ = p.save(&st.paths.predictor);
+        let bytes = {
+            let mut p = st.predictor.lock();
+            p.seed(&paths, count);
+            p.save_bytes().ok()
+        };
+        if let Some(bytes) = bytes {
+            let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
+        }
         Ok(())
     })
     .await
@@ -373,9 +395,14 @@ pub async fn frequent_seed(state: State<'_, Shared>, paths: Vec<String>, count: 
 pub async fn frequent_forget(state: State<'_, Shared>, path: String) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
-        let mut p = st.predictor.lock();
-        p.forget_frequent(&path);
-        let _ = p.save(&st.paths.predictor);
+        let bytes = {
+            let mut p = st.predictor.lock();
+            p.forget_frequent(&path);
+            p.save_bytes().ok()
+        };
+        if let Some(bytes) = bytes {
+            let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
+        }
         Ok(())
     })
     .await
@@ -414,7 +441,7 @@ pub async fn stat_many(state: State<'_, Shared>, paths: Vec<String>) -> CmdResul
         };
         let out = if slice.len() > 16 && budget.io_threads > 1 && !budget.background {
             use rayon::prelude::*;
-            slice.into_par_iter().map(stat_one).collect()
+            st.pools.active_io().install(|| slice.into_par_iter().map(stat_one).collect())
         } else {
             slice.into_iter().map(stat_one).collect()
         };
@@ -434,7 +461,8 @@ pub async fn get_details(state: State<'_, Shared>, path: String) -> CmdResult<De
         if fast_core::remote::is_remote(&path) {
             return crate::remote::details(&st, &path);
         }
-        details::details(Path::new(&path), &st.drives.read()).map_err(err)
+        let drives = st.drives.read().clone();
+        details::details(Path::new(&path), &drives).map_err(err)
     })
     .await
 }
@@ -505,7 +533,8 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
         slot.store(true, Ordering::Relaxed);
         *slot = cancel.clone();
     }
-    std::thread::spawn(move || {
+    let pool = st.pools.background_io();
+    pool.spawn(move || {
         // Remembered sizes are shown at once, with no waiting.
         let mut todo: Vec<String> = Vec::new();
         for name in names {
@@ -540,9 +569,14 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
         }
         let threads = st.budget.read().index_threads.clamp(1, 2);
         let save = |st: &crate::state::AppState| {
-            let mut c = st.folder_sizes.lock();
-            c.trim(policy.max_entries.max(100));
-            let _ = c.save(&st.paths.sizes);
+            let bytes = {
+                let mut c = st.folder_sizes.lock();
+                c.trim(policy.max_entries.max(100));
+                c.take_save_bytes().ok().flatten()
+            };
+            if let Some(bytes) = bytes {
+                let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
+            }
         };
         for name in todo {
             if cancel.load(Ordering::Relaxed) {
@@ -738,16 +772,18 @@ pub async fn folder_fill(state: State<'_, Shared>, paths: Vec<String>) -> CmdRes
             0 => paths.len(),
             n => n,
         };
-        Ok(paths
-            .par_iter()
-            .take(limit)
-            .map(|p| {
-                if fast_core::remote::is_remote(p) || fast_core::browse::is_loc(p) || guard(&st, p).is_err() || on_network(&st, Path::new(p)) || !bg_ok(&st, Path::new(p)) {
-                    return fast_core::fill::Fill::Files;
-                }
-                fast_core::fill::probe(Path::new(p), 8, 2000)
-            })
-            .collect())
+        Ok(st.pools.active_io().install(|| {
+            paths
+                .par_iter()
+                .take(limit)
+                .map(|p| {
+                    if fast_core::remote::is_remote(p) || fast_core::browse::is_loc(p) || guard(&st, p).is_err() || on_network(&st, Path::new(p)) || !bg_ok(&st, Path::new(p)) {
+                        return fast_core::fill::Fill::Files;
+                    }
+                    fast_core::fill::probe(Path::new(p), 8, 2000)
+                })
+                .collect()
+        }))
     })
     .await
 }
@@ -988,11 +1024,14 @@ pub struct Place {
 }
 
 #[tauri::command]
-pub fn known_folders() -> Vec<Place> {
-    platform::known_folders()
-        .into_iter()
-        .map(|(label, path)| Place { label: label.to_string(), path })
-        .collect()
+pub async fn known_folders() -> CmdResult<Vec<Place>> {
+    blocking(|| {
+        Ok(platform::known_folders()
+            .into_iter()
+            .map(|(label, path)| Place { label: label.to_string(), path })
+            .collect())
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1263,7 +1302,7 @@ pub fn index_status(state: State<'_, Shared>) -> IndexStatus {
 #[tauri::command]
 pub async fn reindex(app: AppHandle, state: State<'_, Shared>) -> CmdResult<()> {
     let st = state.inner().clone();
-    std::thread::spawn(move || rebuild_index(&app, &st));
+    st.pools.background_io().spawn(move || rebuild_index(&app, &st));
     Ok(())
 }
 
@@ -1315,14 +1354,14 @@ pub async fn search(app: AppHandle, state: State<'_, Shared>, query: String, sco
         let scope_path = scope.map(PathBuf::from);
         let set = st.index.read().clone();
 
-        let (hits, live_roots): (Vec<Hit>, Vec<PathBuf>) = match &scope_path {
+        let (hits, live_roots): (Vec<Hit>, Vec<PathBuf>) = st.pools.active_io().install(|| match &scope_path {
             Some(p) if set.covers(p) => (set.search(&q, Some(p), include_hidden, limit), vec![]),
             Some(p) => (vec![], vec![p.clone()]),
             None => {
                 let pending = index_roots(&st).into_iter().filter(|r| !set.has_root_for(r)).collect();
                 (set.search(&q, None, include_hidden, limit), pending)
             }
-        };
+        });
         // Folders with caching off are not in the index, so they are searched live.
         let mut live_roots = live_roots;
         for r in cache_rules(&st) {
@@ -1795,10 +1834,18 @@ pub(crate) fn remember_job(st: &Shared, kind: &str, path: &Path, is_move: bool, 
     if !remember || limit == 0 {
         return;
     }
-    let route = fast_core::meter::route_for(kind, path, &st.drives.read());
-    let mut history = st.history.lock();
-    if history.record_job(&route, is_move, files, bytes, secs, errors, now_secs(), limit) {
-        let _ = history.save(&st.paths.history);
+    let drives = st.drives.read().clone();
+    let route = fast_core::meter::route_for(kind, path, &drives);
+    let bytes = {
+        let mut history = st.history.lock();
+        if history.record_job(&route, is_move, files, bytes, secs, errors, now_secs(), limit) {
+            history.save_bytes().ok()
+        } else {
+            None
+        }
+    };
+    if let Some(bytes) = bytes {
+        let _ = fast_core::history::History::write_save_bytes(&st.paths.history, &bytes);
     }
 }
 
@@ -1811,9 +1858,16 @@ fn remember_transfer(st: &Shared, p: &Progress) {
     if !remember || limit == 0 {
         return;
     }
-    let mut history = st.history.lock();
-    if history.record(p, now_secs(), limit) {
-        let _ = history.save(&st.paths.history);
+    let bytes = {
+        let mut history = st.history.lock();
+        if history.record(p, now_secs(), limit) {
+            history.save_bytes().ok()
+        } else {
+            None
+        }
+    };
+    if let Some(bytes) = bytes {
+        let _ = fast_core::history::History::write_save_bytes(&st.paths.history, &bytes);
     }
 }
 
@@ -2169,8 +2223,9 @@ pub async fn show_properties(state: State<'_, Shared>, paths: Vec<String>) -> Cm
 }
 
 #[tauri::command]
-pub fn history_info(state: State<'_, Shared>) -> HistoryInfo {
-    state.history.lock().info(&state.paths.history)
+pub async fn history_info(state: State<'_, Shared>) -> CmdResult<HistoryInfo> {
+    let st = state.inner().clone();
+    blocking(move || Ok(st.history.lock().info(&st.paths.history))).await
 }
 
 /// What the Transfers group in Advanced settings shows about copy methods.
@@ -2215,7 +2270,9 @@ pub async fn column_values(state: State<'_, Shared>, dir: String, names: Vec<Str
     }
     blocking(move || {
         let base = PathBuf::from(dir);
-        Ok(names.par_iter().map(|n| ColumnRow { name: n.clone(), values: fast_core::columns::values(&base.join(n), &keys) }).collect())
+        Ok(st.pools.active_io().install(|| {
+            names.par_iter().map(|n| ColumnRow { name: n.clone(), values: fast_core::columns::values(&base.join(n), &keys) }).collect()
+        }))
     })
     .await
 }
@@ -2568,26 +2625,21 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
 }
 
 pub fn apply_budget(app: &AppHandle, st: &Shared) {
-    let (perf_mode, proc_priority, base) = {
-        let s = st.settings.read();
-        (
-            s.performance.background_mode.clone(),
-            s.performance.process_priority.clone(),
-            resources::compute(&s.performance, &resources::snapshot()),
-        )
-    };
+    let perf = st.settings.read().performance.clone();
+    let base = resources::compute(&perf, &resources::snapshot());
     let attention = match st.attention.load(Ordering::Relaxed) {
         0 => resources::Attention::Active,
         1 => resources::Attention::Behind,
         _ => resources::Attention::Away,
     };
-    let budget = resources::dimmed(&base, &perf_mode, attention);
-    fast_core::proc::apply_process_priority(&proc_priority, budget.intensity, budget.background);
+    let budget = resources::dimmed(&base, &perf.background_mode, attention);
+    fast_core::proc::apply_process_priority(&perf.process_priority, budget.intensity, budget.background);
     let old = st.budget.read().clone();
     let changed = old != budget;
     if changed {
         let entering = budget.background && !old.background;
         st.listings.lock().set_capacity(budget.listing_cache_dirs);
+        st.pools.resize(&budget);
         if old.thumb_threads != budget.thumb_threads {
             *st.thumb_permits.write() = Arc::new(tokio::sync::Semaphore::new(budget.thumb_threads.max(1)));
         }
@@ -2609,20 +2661,57 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
     }
 }
 
+/// Coalesces rapid `Moved` / `Resized` / `Focused` window events so the UI thread never
+/// runs hardware battery/memory probes during window dragging or focus changes.
+#[cfg(desktop)]
+pub fn attention_changed_debounced(app: &AppHandle) {
+    use tauri::Manager;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    SEQ.fetch_add(1, Ordering::Relaxed);
+    if ARMED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app2 = app.clone();
+    let st = app.state::<Shared>().inner().clone();
+    st.pools.background_io().spawn(move || {
+        loop {
+            let start_seq = SEQ.load(Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            if SEQ.load(Ordering::Relaxed) == start_seq {
+                ARMED.store(false, Ordering::Release);
+                if SEQ.load(Ordering::Relaxed) != start_seq {
+                    if ARMED.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        attention_changed(&app2);
+    });
+}
+
 /// Works out whether the main window is in use, behind others, or minimized, and applies the budget.
 /// Being behind other windows counts only after a few seconds, so switching to another app and back is free.
 #[cfg(desktop)]
 pub fn attention_changed(app: &AppHandle) {
     use tauri::Manager;
+    static BEHIND_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some(win) = app.get_webview_window("main") else { return };
     let away = win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true);
     let focused = win.is_focused().unwrap_or(true);
     let st = app.state::<Shared>().inner().clone();
     let level = if away { 2 } else if focused { 0 } else { 1 };
     if level == 1 {
+        if BEHIND_ARMED.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let app2 = app.clone();
-        std::thread::spawn(move || {
+        st.pools.background_io().spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(5));
+            BEHIND_ARMED.store(false, Ordering::Release);
             let st = app2.state::<Shared>().inner().clone();
             if let Some(w) = app2.get_webview_window("main") {
                 let away = w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true);
@@ -2653,13 +2742,18 @@ pub async fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Se
         if hidden_changed {
             st.listings.lock().clear();
         }
-        {
+        let hist_bytes = {
             let limit = st.settings.read().transfer.history_limit;
             let mut history = st.history.lock();
             if history.len() > limit {
                 history.trim(limit);
-                let _ = history.save(&st.paths.history);
+                history.save_bytes().ok()
+            } else {
+                None
             }
+        };
+        if let Some(bytes) = hist_bytes {
+            let _ = fast_core::history::History::write_save_bytes(&st.paths.history, &bytes);
         }
         apply_budget(&app, &st);
         apply_transfer_limits(&st);
@@ -2896,8 +2990,8 @@ pub async fn disk_smart_admin(state: State<'_, Shared>, device: String) -> CmdRe
 
 /// Whether the drive-health tool (smartctl) is installed.
 #[tauri::command]
-pub async fn smartctl_installed() -> bool {
-    which_program("smartctl").is_some()
+pub async fn smartctl_installed() -> CmdResult<bool> {
+    blocking(|| Ok(which_program("smartctl").is_some())).await
 }
 
 /// Install smartmontools with what the system has (winget, Homebrew or the distribution's
@@ -2998,7 +3092,8 @@ fn locks_state(st: &crate::state::AppState) -> LocksState {
 }
 
 fn save_locks(st: &crate::state::AppState) -> CmdResult<()> {
-    st.locks.read().save(&st.paths.locks).map_err(err)
+    let bytes = st.locks.read().save_bytes().map_err(err)?;
+    fast_core::locks::Locks::write_save_bytes(&st.paths.locks, &bytes).map_err(err)
 }
 
 #[tauri::command]
@@ -3378,15 +3473,21 @@ pub async fn clear_cache_for(app: AppHandle, state: State<'_, Shared>, path: Str
         }
         let mut r = ForgetReport::default();
         r.listings = st.listings.lock().remove_under(&root);
-        {
+        let size_bytes = {
             let mut c = st.folder_sizes.lock();
             r.sizes = c.remove_under(&root);
-            let _ = c.save(&st.paths.sizes);
+            c.take_save_bytes().ok().flatten()
+        };
+        if let Some(bytes) = size_bytes {
+            let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
         }
-        {
+        let pred_bytes = {
             let mut p = st.predictor.lock();
             r.predictions = p.remove_under(&root);
-            let _ = p.save(&st.paths.predictor);
+            p.save_bytes().ok()
+        };
+        if let Some(bytes) = pred_bytes {
+            let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
         }
         let (files, bytes) = thumbs::clear_under(&st.paths.thumbs, &root);
         r.thumbnails = files;
@@ -3427,9 +3528,14 @@ pub async fn clear_cache(app: AppHandle, state: State<'_, Shared>, id: String) -
             st.listings.lock().clear();
         }
         if wants("sizes") {
-            let mut c = st.folder_sizes.lock();
-            c.clear();
-            let _ = c.save(&st.paths.sizes);
+            let size_bytes = {
+                let mut c = st.folder_sizes.lock();
+                c.clear();
+                c.take_save_bytes().ok().flatten()
+            };
+            if let Some(bytes) = size_bytes {
+                let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
+            }
         }
         if wants("index") {
             *st.index.write() = Arc::new(fast_core::indexset::IndexSet::default());
@@ -3447,8 +3553,14 @@ pub async fn clear_cache(app: AppHandle, state: State<'_, Shared>, id: String) -
             let _ = std::fs::remove_file(&st.paths.history);
         }
         if wants("predictions") {
-            st.predictor.lock().clear();
-            let _ = st.predictor.lock().save(&st.paths.predictor);
+            let pred_bytes = {
+                let mut p = st.predictor.lock();
+                p.clear();
+                p.save_bytes().ok()
+            };
+            if let Some(bytes) = pred_bytes {
+                let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
+            }
         }
         if wants("hardware") {
             let _ = std::fs::remove_file(&st.paths.hardware);
