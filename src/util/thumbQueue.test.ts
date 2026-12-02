@@ -9,6 +9,7 @@ import {
   setThumbCacheSize,
   setThumbParallelism,
   setViewportRange,
+  trimThumbCache,
 } from "./thumbQueue";
 
 describe("thumbQueue", () => {
@@ -94,5 +95,19 @@ describe("thumbQueue", () => {
     await Promise.resolve();
     // "a" belonged to old generation and was cleared on navigation.
     expect(ran).toEqual([]);
+  });
+
+  it("evicts decoded blob URLs down to keep limit and supports 0-entry barebones cap", () => {
+    setThumbCacheSize(100);
+    rememberThumb("C:/a.jpg", 1, 64, 10, "blob:a");
+    rememberThumb("C:/b.jpg", 1, 64, 10, "blob:b");
+    rememberThumb("C:/c.jpg", 1, 64, 10, "blob:c");
+    trimThumbCache(1);
+    expect(getCachedThumb("C:/a.jpg", 1, 64, 10)).toBeUndefined();
+    expect(getCachedThumb("C:/b.jpg", 1, 64, 10)).toBeUndefined();
+    expect(getCachedThumb("C:/c.jpg", 1, 64, 10)).toBe("blob:c");
+
+    setThumbCacheSize(0);
+    expect(getCachedThumb("C:/c.jpg", 1, 64, 10)).toBeUndefined();
   });
 });

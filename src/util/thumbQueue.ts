@@ -48,9 +48,12 @@ export function thumbCacheKey(path: string, modified: number | null, px: number,
   return `${path}|${modified}|${px}|${videoPercent}`;
 }
 
-/** How many decoded blob URLs to keep across folder visits (up to 25,000 on High/Full/Manual tiers). */
+/** How many decoded blob URLs to keep across folder visits (0..=25,000 across tiers). */
 export function setThumbCacheSize(n: number): void {
-  maxCached = Math.max(300, Math.min(25_000, Math.round(n)));
+  maxCached = Math.max(0, Math.min(25_000, Math.round(n)));
+  if (cache.size > maxCached) {
+    trimThumbCache(maxCached);
+  }
 }
 
 function removeCacheKey(key: string): void {
@@ -139,12 +142,20 @@ export function markThumbShowing(key: string, visible: boolean): () => void {
   };
 }
 
-/** Drop off-screen blob URLs (only when shrinking memory in background, never on folder switch). */
-export function dropThumbCache(): void {
+/** Trim off-screen blob URLs down to at most `keep` entries. */
+export function trimThumbCache(keep: number): void {
+  const target = Math.max(0, Math.round(keep));
+  if (cache.size <= target) return;
   for (const k of [...cache.keys()]) {
     if (showing.has(k)) continue;
     removeCacheKey(k);
+    if (cache.size <= target) break;
   }
+}
+
+/** Drop off-screen blob URLs (only when shrinking memory in background, never on folder switch). */
+export function dropThumbCache(): void {
+  trimThumbCache(0);
   failed.clear();
 }
 

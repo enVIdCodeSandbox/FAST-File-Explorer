@@ -8,9 +8,22 @@ import type { Settings } from "../api";
 import { baseName, isArchiveLoc, isRemote } from "./path";
 
 const TTL = 120_000;
-const KEEP = 512;
+const MAX_MEMO = 400;
 const memo = new Map<string, { at: number; opener: Opener; icon: boolean }>();
 const inflight = new Map<string, Promise<Opener>>();
+
+export function clearOpenerCache(): void {
+  memo.clear();
+}
+
+export function trimOpenerCache(keep: number): void {
+  const cap = Math.max(0, Math.round(keep));
+  while (memo.size > cap) {
+    const oldest = memo.keys().next().value;
+    if (oldest === undefined) break;
+    memo.delete(oldest);
+  }
+}
 
 /** Extensions whose meaning depends on what is inside the file (see crates/fast-core/src/sniff.rs). */
 const AMBIGUOUS_EXTS = new Set([".ts", ".mts", ".mod", ".key", ".pub", ".db"]);
@@ -42,8 +55,9 @@ export function loadOpener(path: string, wantIcon = false): Promise<Opener> {
   const p = api
     .defaultApp(path, wantIcon)
     .then((opener) => {
-      if (memo.size >= KEEP) memo.clear();
+      memo.delete(openerKey(path));
       memo.set(openerKey(path), { at: Date.now(), opener, icon: wantIcon });
+      trimOpenerCache(MAX_MEMO);
       return opener;
     })
     .finally(() => inflight.delete(key));

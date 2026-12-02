@@ -1,6 +1,9 @@
 import { useT } from "./i18n";
 import { onSuspendChange, isSuspended, startUnloader, rememberScrolls, restoreScrolls, keepSelection } from "./util/unload";
-import { dropThumbCache } from "./components/Thumb";
+import { dropThumbCache, trimThumbCache } from "./components/Thumb";
+import { clearFolderFillCache, trimFolderFillCache } from "./util/folderFill";
+import { forgetSniffed, trimSniffed } from "./util/sniffCache";
+import { clearOpenerCache, trimOpenerCache } from "./util/opener";
 import { Suspense, lazy, useEffect, useState, useSyncExternalStore } from "react";
 import { adoptJobs, api, on } from "./api";
 import { adv } from "./settings/advanced";
@@ -8,7 +11,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CaptionStrip, CommandBar, FilterPanel, Sidebar, TabBar, Toolbar } from "./components/Chrome";
 import { isWindowsChrome, useChrome } from "./util/chrome";
 import { DetailsPane } from "./components/DetailsPane";
-import { FileView } from "./components/FileView";
+import { clearSessionSizes, FileView, trimSessionSizes } from "./components/FileView";
 import { Shell, useLayout } from "./components/Layout";
 import { Dialog, DragOverlay, OpenWithDialog, PropertiesDialog, Toast } from "./components/Overlays";
 import { PermissionsDialog } from "./components/PermissionsDialog";
@@ -215,10 +218,38 @@ function AppInner() {
           keepSelection(useStore.getState().selection);
         },
         after: restoreScrolls,
-        dropPictures: dropThumbCache,
+        onUnload: (plan) => {
+          if (plan.dropPictures) {
+            if (plan.keepPictures === 0) dropThumbCache();
+            else trimThumbCache(plan.keepPictures);
+          }
+          if (plan.clearJsCaches === "all") {
+            clearFolderFillCache();
+            forgetSniffed();
+            clearOpenerCache();
+            clearSessionSizes();
+            useStore.getState().trimMemory("all");
+          } else if (plan.clearJsCaches === "trim") {
+            trimFolderFillCache(250);
+            trimSniffed(250);
+            trimOpenerCache(100);
+            trimSessionSizes(60);
+            useStore.getState().trimMemory("trim");
+          }
+          void api.webviewMemoryHint(plan.lowMemoryTarget, plan.suspendWebview, plan.trimBackendRam).catch(() => {});
+        },
+        onRestore: () => {
+          const low = (useStore.getState().budget?.intensity ?? 50) <= 20;
+          void api.webviewMemoryHint(low, false, "none").catch(() => {});
+        },
       }),
     [],
   );
+
+  const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-low-fx", budgetIntensity <= 20);
+  }, [budgetIntensity]);
 
   // Entering or switching to an already-connected SSH folder opens the terminal routed there.
   useEffect(() => {
@@ -257,7 +288,13 @@ function AppInner() {
     s.init().catch((e) => setFatal(String(e)));
     const firstLink = whenIdle(() => useStore.getState().refreshLink(), 1500);
     // A cable plugged in or Wi-Fi taking over changes what thumbnails of network shares do in automatic mode.
-    const linkTimer = setInterval(() => !document.hidden && useStore.getState().refreshLink(), 10_000);
+    let linkTick = 0;
+    const linkTimer = setInterval(() => {
+      if (document.hidden || isSuspended()) return;
+      const intensity = useStore.getState().budget?.intensity ?? 50;
+      if (intensity <= 20 && linkTick++ % 3 !== 0) return;
+      useStore.getState().refreshLink();
+    }, 10_000);
     const subscriptions = [
       on("transfer-progress", (p) => useStore.getState().onProgress(p)),
       on("delete-progress", (p) => useStore.getState().onDeleteProgress(p)),
@@ -276,6 +313,7 @@ function AppInner() {
       on("update-failed", (i) => void tellUpdateFailed(i.failed?.note ?? "")),
       on("budget-changed", (budget) => {
         document.documentElement.toggleAttribute("data-background", !!budget.background);
+        document.documentElement.toggleAttribute("data-low-fx", budget.intensity <= 20);
         useStore.setState({ budget });
       }),
       on("rendering-changed", (rendering) => {

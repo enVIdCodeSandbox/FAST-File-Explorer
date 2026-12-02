@@ -29,9 +29,10 @@ import {
   setThumbPriority,
   thumbCacheKey,
   thumbSettleScale,
+  trimThumbCache,
 } from "../util/thumbQueue";
 
-export { dropThumbCache, priorityParallelism, setThumbCacheSize, setThumbParallelism, setThumbPriority, bumpThumbGeneration };
+export { dropThumbCache, priorityParallelism, setThumbCacheSize, setThumbParallelism, setThumbPriority, bumpThumbGeneration, trimThumbCache };
 
 /** Errors that say "not now" rather than "never". */
 const TRANSIENT = /disabled|not permitted|permission denied|timed out|temporar|busy|locked|os error (1|5|11|13|35)\b/i;
@@ -87,8 +88,22 @@ export function Thumb({
   useEffect(() => {
     setThumbPriority(priority);
     setThumbParallelism(parallelOverride || priorityParallelism(priority, threads));
-    setThumbCacheSize(intensity >= 95 ? 25_000 : cacheMb >= 2048 ? 10_000 : strong ? 3000 : 600);
-  }, [priority, parallelOverride, threads, intensity, cacheMb, strong]);
+    setThumbCacheSize(
+      !enabled
+        ? 0
+        : intensity <= 15
+          ? 64
+          : intensity <= 35
+            ? 250
+            : cacheMb >= 2048
+              ? intensity >= 95
+                ? 25_000
+                : 8_000
+              : strong
+                ? 2_000
+                : 500,
+    );
+  }, [enabled, priority, parallelOverride, threads, intensity, cacheMb, strong]);
 
   const ext = extensionOf(name);
   const device = isDevicePath(path);

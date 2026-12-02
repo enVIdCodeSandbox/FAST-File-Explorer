@@ -13,6 +13,7 @@ interface Found {
   look: string;
 }
 
+const MAX_FOUND = 1500;
 const found = new Map<string, Found>();
 const listeners = new Set<() => void>();
 
@@ -21,8 +22,23 @@ export const sniffSig = (modified: number | null, size: number) => `${modified ?
 export function setSniffed(path: string, sig: string, look: string) {
   const had = found.get(path);
   if (had && had.sig === sig && had.look === look) return;
+  found.delete(path);
   found.set(path, { sig, look });
+  while (found.size > MAX_FOUND) {
+    const oldest = found.keys().next().value;
+    if (oldest === undefined) break;
+    found.delete(oldest);
+  }
   for (const fn of [...listeners]) fn();
+}
+
+export function trimSniffed(keep: number) {
+  const cap = Math.max(0, Math.round(keep));
+  while (found.size > cap) {
+    const oldest = found.keys().next().value;
+    if (oldest === undefined) break;
+    found.delete(oldest);
+  }
 }
 
 export function subscribeSniffed(fn: () => void): () => void {

@@ -434,6 +434,8 @@ interface State {
   crashView: string | null;
   dismissNotice: (id: number, forget?: boolean) => void;
   clearNotices: () => void;
+  /** Release non-essential in-memory frontend state when minimizing/backgrounding. */
+  trimMemory: (mode: "trim" | "all") => void;
 }
 
 /** Set while a tab leaves for another window: that is a move, not a close. */
@@ -1747,6 +1749,36 @@ export const useStore = create<State>((set, get) => ({
     set({ notices: forget ? get().notices.filter((n) => n.id !== id) : get().notices.map((n) => (n.id === id ? { ...n, popup: false } : n)) }),
 
   clearNotices: () => set({ notices: [], unreadNotices: 0 }),
+
+  trimMemory: (mode) => {
+    const s = get();
+    const open = new Set(s.tabs.map((t) => t.location));
+    const nextDirVersion: Record<string, number> = {};
+    for (const [k, v] of Object.entries(s.dirVersion)) {
+      if (open.has(k)) nextDirVersion[k] = v;
+    }
+    const nextSeries: Record<number, Sample[]> = {};
+    for (const [idStr, samples] of Object.entries(s.series)) {
+      const id = Number(idStr);
+      if (id in s.transfers) nextSeries[id] = samples;
+    }
+    if (mode === "all") {
+      const keys = Object.keys(s.finished);
+      const keepKeys = keys.slice(-5);
+      const nextFinished: Record<string, FinishedJob> = {};
+      for (const k of keepKeys) nextFinished[k] = s.finished[k];
+      set({
+        dirVersion: nextDirVersion,
+        series: nextSeries,
+        finished: nextFinished,
+      });
+    } else {
+      set({
+        dirVersion: nextDirVersion,
+        series: nextSeries,
+      });
+    }
+  },
 
   showToast: (toast) => {
     set({ toast });

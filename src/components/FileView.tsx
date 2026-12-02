@@ -76,6 +76,17 @@ function layoutFor(level: string, thumbPx: number, scale = 1, baseIcon = 16) {
 /** Folder sizes seen this session, by folder; the oldest folders are dropped past a limit. */
 const sizesThisSession = new Map<string, Record<string, FolderSize>>();
 const SESSION_FOLDERS = 300;
+export function clearSessionSizes(): void {
+  sizesThisSession.clear();
+}
+export function trimSessionSizes(keep: number): void {
+  const cap = Math.max(0, Math.round(keep));
+  while (sizesThisSession.size > cap) {
+    const oldest = sizesThisSession.keys().next().value;
+    if (oldest === undefined) break;
+    sizesThisSession.delete(oldest);
+  }
+}
 function rememberSize(m: FolderSize & { dir: string }) {
   const have = sizesThisSession.get(m.dir) ?? {};
   have[m.name] = m;
@@ -557,6 +568,7 @@ export function FileView({ path }: { path: string }) {
   const colWidth = (id: string) => (id === "name" ? nameWidth : widthFor(id));
   const rowsWidth = mobile ? width : nameWidth + othersWidth;
   const overscanRows = adv<number>(settings, "perf.overscanRows");
+  const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
   const baseThumbDelayMs = adv<number>(settings, "perf.thumbDelayMs");
   const velocityTracker = useRef(new ScrollVelocityTracker());
   const scrollDecayTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -592,7 +604,12 @@ export function FileView({ path }: { path: string }) {
     scrollMargin: headerHeight,
     paddingStart: details ? 0 : 8,
     // Scale overscan dynamically with scroll speed for both list and icon grid views.
-    overscan: details ? scrollPlan.overscan : Math.max(2, Math.round(scrollPlan.overscan / 2)),
+    overscan:
+      budgetIntensity <= 15
+        ? Math.min(2, details ? scrollPlan.overscan : Math.max(1, Math.round(scrollPlan.overscan / 2)))
+        : details
+          ? scrollPlan.overscan
+          : Math.max(2, Math.round(scrollPlan.overscan / 2)),
   });
   useEffect(() => virtualizer.measure(), [rowHeight, virtualizer]);
   // Ask for the extra details of the rows on screen, a moment after scrolling settles.

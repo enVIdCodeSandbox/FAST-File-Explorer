@@ -9,11 +9,25 @@ const waiting = new Map<string, ((f: Fill) => void)[]>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let active = 0;
 const TTL_MS = 30_000;
+const MAX_KNOWN = 1500;
 
 export const cachedFill = (path: string): Fill | undefined => {
   const hit = known.get(path);
   return hit && Date.now() - hit.at < TTL_MS ? hit.fill : undefined;
 };
+
+export function clearFolderFillCache(): void {
+  known.clear();
+}
+
+export function trimFolderFillCache(keep: number): void {
+  const cap = Math.max(0, Math.round(keep));
+  while (known.size > cap) {
+    const oldest = known.keys().next().value;
+    if (oldest === undefined) break;
+    known.delete(oldest);
+  }
+}
 
 function flush() {
   timer = undefined;
@@ -30,7 +44,9 @@ function flush() {
     .folderFill(batch)
     .then((fills) => batch.forEach((p, i) => {
       const f = fills[i] ?? "files";
+      known.delete(p);
       known.set(p, { fill: f, at: Date.now() });
+      trimFolderFillCache(MAX_KNOWN);
       callbacks[i].forEach((cb) => cb(f));
     }))
     .catch(() => batch.forEach((_, i) => callbacks[i].forEach((cb) => cb("files"))))
