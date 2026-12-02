@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { IconsPanel } from "./IconPicker";
 import { isSettingLocked, PRESET_CONTROLLED_KEYS, RENDERING_LOCKED_KEYS, toggleSettingLock } from "../settings/presets";
 import { SECTIONS, SETTINGS, getSetting, setSetting, type SettingDef } from "../settings/schema";
+import { groupSettingsBySection, sectionHasSettings } from "../settings/search";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
 import { MENU_CATALOG } from "./ContextMenu";
@@ -311,17 +312,10 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
   const available = useMemo(() => SETTINGS.filter((d) => !d.os || (os && d.os.includes(os))), [os]);
   const battery = useBatteryStatus();
   const q = query.trim().toLowerCase();
-  const matches = useMemo(
-    () =>
-      q
-        ? available.filter((d) =>
-            `${d.label} ${d.description ?? ""} ${d.section} ${d.keywords ?? ""}`.toLowerCase().includes(q),
-          )
-        : available.filter((d) => d.section === section),
+  const bySection = useMemo(
+    () => groupSettingsBySection(available, SECTIONS, section, q),
     [available, q, section],
   );
-
-  const bySection = SECTIONS.map((s) => [s, matches.filter((d) => d.section === s)] as const).filter(([, l]) => l.length);
 
   const dialog = (
       <div
@@ -352,7 +346,7 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
             <Icon name="search" size={14} />
             <input autoFocus={!isMobileNow()} value={query} placeholder="Search settings" aria-label="Search settings" onChange={(e) => setQuery(e.target.value)} />
           </div>
-          {SECTIONS.filter((s) => available.some((d) => d.section === s)).map((s) => (
+          {SECTIONS.filter((s) => sectionHasSettings(available, s) || ["Folder views", "Advanced", "Documentation", "About"].includes(s)).map((s) => (
             <button
               key={s}
               className="side-item"

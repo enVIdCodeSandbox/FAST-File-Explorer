@@ -40,6 +40,8 @@ export interface SettingDef {
   /** Dotted path into the Settings object, e.g. "general.showHidden". */
   key: string;
   section: string;
+  /** Additional sections where this setting is surfaced when browsing; deduplicated in search. */
+  alsoIn?: string[];
   label: string;
   description?: string;
   /** A caution shown beside the setting in a warning color. */
@@ -88,9 +90,9 @@ export const SETTINGS: SettingDef[] = [
   { key: "general.startPage", section: "General", label: "Open new tabs to", control: { type: "select", options: [{ value: "home", label: "Home" }, { value: "thisPc", label: "This PC (drives)" }] } },
   { key: "general.restoreSession", section: "General", label: "Reopen tabs from last time", description: "Tabs and tab groups are saved as you work and restored at launch.", control: toggle, keywords: "session remember startup" },
   { key: "general.defaultFileManager", section: "General", label: "Default file manager", description: "Folders opened from other apps open here instead of in the system's file manager. Can be turned off again at any time.", control: { type: "defaultFm" }, keywords: "replace explorer finder nautilus dolphin show in folder reveal downloads open folder system default handler" },
-  { key: "general.showHidden", section: "General", label: "Show hidden files and folders", control: toggle, keywords: "dotfiles" },
+  { key: "general.showHidden", section: "General", alsoIn: ["Search", "Folder views"], label: "Show hidden files and folders", control: toggle, keywords: "dotfiles" },
   { key: "general.showExtensions", section: "General", label: "Show file name extensions", control: toggle },
-  { key: "general.liveRefresh", section: "General", label: "Refresh folders when they change", description: "A folder that is open updates by itself when another program adds, renames or deletes files in it.", control: toggle, keywords: "watch auto update live" },
+  { key: "general.liveRefresh", section: "General", alsoIn: ["Performance"], label: "Refresh folders when they change", description: "A folder that is open updates by itself when another program adds, renames or deletes files in it.", control: toggle, keywords: "watch auto update live" },
   { key: "general.foldersFirst", section: "Folder views", label: "List folders before files", control: toggle, keywords: "sort" },
   {
     key: "general.deleteToTrash",
@@ -106,9 +108,9 @@ export const SETTINGS: SettingDef[] = [
   { key: "general.shellExtras", section: "General", label: "Add entries from other programs to the right-click menu", description: "Edit with…, Open with, archivers and similar. They load a moment after the menu opens, so the menu itself is never slowed down. Turn off to skip them.", control: toggle, keywords: "context menu shell extensions 7-zip open with send to" },
 
   // ---- Presets and profiles ----
-  { key: "presets.ui", section: "Presets and profiles", label: "Interface style", description: "The whole look in one step, in the style of a system you know: layout, colors, icons and shortcuts.", control: { type: "uiPresets" }, keywords: "preset windows mac macos linux finder explorer layout look style" },
-  { key: "presets.performance", section: "Presets and profiles", label: "Performance preset", description: "Steps from the lightest to the heaviest, each with the kind of device it suits. Phones and tablets get their own, much lighter, set.", control: { type: "perfPresets" }, keywords: "preset barebones feather reduced acceptable average satisfactory decent performance power excelling exceptional godlike speed memory" },
-  { key: "presets.profiles", section: "Presets and profiles", label: "Your profiles", description: "Saved copies of all your settings, as many as you want.", control: { type: "profiles" }, keywords: "profile save switch settings backup work laptop" },
+  { key: "presets.ui", section: "Presets and profiles", alsoIn: ["Appearance", "Themes"], label: "Interface style", description: "The whole look in one step, in the style of a system you know: layout, colors, icons and shortcuts.", control: { type: "uiPresets" }, keywords: "preset windows mac macos linux finder explorer layout look style" },
+  { key: "presets.performance", section: "Presets and profiles", alsoIn: ["Performance"], label: "Performance preset", description: "Steps from the lightest to the heaviest, each with the kind of device it suits. Phones and tablets get their own, much lighter, set.", control: { type: "perfPresets" }, keywords: "preset barebones feather reduced acceptable average satisfactory decent performance power excelling exceptional godlike speed memory" },
+  { key: "presets.profiles", section: "Presets and profiles", alsoIn: ["Performance", "Appearance"], label: "Your profiles", description: "Saved copies of all your settings, as many as you want.", control: { type: "profiles" }, keywords: "profile save switch settings backup work laptop" },
 
   // ---- Appearance ----
   { key: "appearance.accent", section: "Appearance", label: "Accent color", control: { type: "color" } },
@@ -181,7 +183,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "performance.vsync", section: "Performance", label: "Synchronize frames with display (VSync)", description: "On: matches your monitor refresh rate cleanly. Off: unlocks frame rate and disables VSync stalls for minimal input/scroll latency on high tiers (takes effect on restart).", control: toggle, keywords: "vsync fps frame rate latency uncapped godlike" },
   { key: "performance.processPriority", section: "Performance", label: "System scheduling priority", description: "Native OS process priority class for directory reads, thumbnail decoding and search workers. Automatic raises priority while in use on high performance presets.", control: { type: "select", options: [{ value: "auto", label: "Automatic (follows the preset tier)" }, { value: "low", label: "Low (yields to everything else)" }, { value: "normal", label: "Normal" }, { value: "high", label: "High (Above Normal while active)" }] }, keywords: "priority cpu scheduling os native thread process" },
   { key: "performance.renderingLocked", section: "Performance", label: "Keep my rendering and priority settings when I apply a preset", description: "On: switching performance presets will not override your graphics backend, GPU pipeline options, VSync or process priority. Turns on automatically when you customize any of them.", control: toggle, keywords: "preset lock override render gpu" },
-  { key: "performance.reduceOnBattery", section: "Performance", label: "Do less on battery", description: "Pauses background indexing and uses fewer threads when unplugged.", control: toggle, keywords: "laptop power" },
+  { key: "performance.reduceOnBattery", section: "Performance", alsoIn: ["General"], label: "Do less on battery", description: "Pauses background indexing and uses fewer threads when unplugged.", control: toggle, keywords: "laptop power" },
   {
     key: "performance.keepRunningInBackground",
     section: "Performance",
@@ -195,15 +197,15 @@ export const SETTINGS: SettingDef[] = [
   },
   { key: "performance.backgroundIndexing", section: "Performance", label: "Index files in the background", description: "Keeps search instant. Without it, searches scan the folder each time.", batteryWarning: "Active background indexing uses extra CPU and storage power on battery.", control: toggle, keywords: "cache search" },
   { key: "performance.indexDrives", section: "Performance", label: "Index all local drives", description: "Every local drive is indexed in the background so search answers instantly. Turn off to index only your home folder. Network shares are never indexed automatically.", batteryWarning: "Scanning every drive can wake secondary disks and increase battery drain when unplugged.", control: toggle },
-  { key: "performance.metadataCaching", section: "Performance", label: "Cache folder listings", description: "Folders you revisit appear instantly and refresh in the background.", control: toggle, keywords: "metadata cache" },
+  { key: "performance.metadataCaching", section: "Performance", alsoIn: ["Storage"], label: "Cache folder listings", description: "Folders you revisit appear instantly and refresh in the background.", control: toggle, keywords: "metadata cache" },
   { key: "performance.predictivePrefetch", section: "Performance", label: "Preload folders you are likely to open", description: "Loads a folder when you point at it, and the ones you usually open next.", batteryWarning: "Speculative preloading increases disk activity while on battery.", control: toggle, keywords: "predict prefetch hover" },
   { key: "performance.lazyLoading", section: "Performance", label: "Lazy rendering", description: "Only draws rows near the screen. Turning this off renders further ahead and uses more memory.", control: toggle, keywords: "virtual scroll" },
 
   // ---- Metrics ----
   { key: "performance.metrics", section: "Metrics", label: "Live app & system telemetry", description: "On-demand monitor for rendering FPS, frame timings, expected operation latencies, network & remote throughput, caches, and optional administrator hardware/kernel telemetry. Consumes zero resources when closed.", control: { type: "metrics" }, keywords: "metrics telemetry fps cpu memory latency network kernel admin sudo root benchmark log csv json" },
 
-  { key: "performance.thumbnails", section: "Thumbnails", label: "Show thumbnails", description: "The master switch. Off: every file keeps its type icon. Each performance level sets it.", control: toggle, keywords: "preview pictures photos videos documents" },
-  { key: "performance.thumbnailSize", section: "Thumbnails", label: "Preview size in the details pane and elsewhere", description: "How large previews are made when no icon size applies.", control: { type: "number", min: 48, max: 256, step: 16, unit: "px" } },
+  { key: "performance.thumbnails", section: "Thumbnails", alsoIn: ["Performance"], label: "Show thumbnails", description: "The master switch. Off: every file keeps its type icon. Each performance level sets it.", control: toggle, keywords: "preview pictures photos videos documents" },
+  { key: "performance.thumbnailSize", section: "Thumbnails", alsoIn: ["Performance"], label: "Preview size in the details pane and elsewhere", description: "How large previews are made when no icon size applies.", control: { type: "number", min: 48, max: 256, step: 16, unit: "px" } },
 
   // ---- Storage ----
   { key: "logs.console", section: "Logs", label: "Activity log", description: "Every action the app takes, as it happens, with how long it took and whether it stopped making progress (HUNG). Save it as a text file to send along with a bug report.", control: { type: "activityLog" }, keywords: "log console hung stall freeze debug events activity trace diagnostics" },
@@ -272,12 +274,28 @@ export const SETTINGS: SettingDef[] = [
 /** Advanced options appear in Settings like any other entry (and in search). */
 const SHOWN_IN_GENERAL = ["files.singleClickFolders", "files.checkboxes", "files.rememberOpenWith"];
 const SHOWN_IN_FOLDER_VIEWS = ["files.scope.sort", "files.scope.filter", "files.scope.columns", "files.scope.view", "files.sortKey", "files.sortAsc", "files.rememberSort", "files.keepFilter"];
-const SHOWN_IN_PERFORMANCE = ["perf.uiUnload", "perf.shellMenuCache", "perf.shellMenuPrefetch", "perf.loadRefresh", "perf.compactWhenIdle"];
+const SHOWN_IN_PERFORMANCE = ["perf.uiUnload", "perf.shellMenuCache", "perf.shellMenuPrefetch", "perf.loadRefresh", "perf.compactWhenIdle", "perf.thumbDelayMs", "perf.overscanRows"];
 const sectionOf = (d: (typeof ADVANCED)[number]) =>
   SHOWN_IN_PERFORMANCE.includes(d.key) ? "Performance" : SHOWN_IN_GENERAL.includes(d.key) ? "General" : SHOWN_IN_FOLDER_VIEWS.includes(d.key) ? "Folder views" : d.group === "Terminal panel" ? "Terminal" : d.group === "Logs" ? "Logs" : d.key.startsWith("cache.") ? "Storage" : d.key.startsWith("locks.") ? "Privacy and locks" : d.group === "Notifications" || d.group === "Navigation pane" || d.group === "General" || d.group === "Thumbnails" ? d.group : ["tabs.width", "tabs.minWidth", "tabs.height", "ui.scale", "ui.iconSize", "ui.topBarScale"].includes(d.key) ? "Appearance" : "Advanced";
 
+const alsoInOf = (key: string): string[] | undefined => {
+  if (key.startsWith("cache.")) return ["Performance"];
+  if (["thumbs.parallel", "thumbs.priority", "thumbs.quality"].includes(key)) return ["Performance"];
+  if (["perf.thumbDelayMs", "perf.overscanRows"].includes(key)) return ["Thumbnails", "Folder views"];
+  return undefined;
+};
+
 for (const d of ADVANCED) {
-  SETTINGS.push({ key: `advanced.${d.key}`, section: sectionOf(d), label: d.label, description: d.description, control: d.control as Control, keywords: `${d.group} advanced` });
+  const alsoIn = alsoInOf(d.key);
+  SETTINGS.push({
+    key: `advanced.${d.key}`,
+    section: sectionOf(d),
+    ...(alsoIn ? { alsoIn } : {}),
+    label: d.label,
+    description: d.description,
+    control: d.control as Control,
+    keywords: `${d.group} advanced`,
+  });
 }
 
 export function getSetting(settings: Settings, key: string): unknown {
