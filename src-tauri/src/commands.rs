@@ -853,51 +853,132 @@ pub async fn sniff_types(state: State<'_, Shared>, paths: Vec<String>) -> CmdRes
     .await
 }
 
+async fn run_on_pool<F, T>(pool: Arc<rayon::ThreadPool>, f: F) -> CmdResult<T>
+where
+    F: FnOnce() -> CmdResult<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    pool.spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.await.map_err(|_| "thumbnail worker cancelled".to_string())?
+}
+
+fn thumb_stale(st: &Shared, label: &str, gen: Option<u64>) -> bool {
+    gen.is_some_and(|g| g < st.thumb_gens.lock().get(label).copied().unwrap_or(0))
+}
+
+fn thumb_variant(kind: thumbs::Kind, video_percent: u8) -> u32 {
+    match kind {
+        thumbs::Kind::Video => video_percent as u32 + 1,
+        thumbs::Kind::Image => 1000,
+        thumbs::Kind::Document => 0,
+    }
+}
+
 #[tauri::command]
-pub async fn thumbnail(state: State<'_, Shared>, path: String, size: u32) -> CmdResult<tauri::ipc::Response> {
+pub fn thumbs_cancel_generation(state: State<'_, Shared>, window: tauri::WebviewWindow) -> u64 {
+    state.prewarm_generation.fetch_add(1, Ordering::SeqCst);
+    let mut gens = state.thumb_gens.lock();
+    let entry = gens.entry(window.label().to_string()).or_insert(0);
+    *entry += 1;
+    *entry
+}
+
+#[tauri::command]
+pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, path: String, size: u32, gen: Option<u64>) -> CmdResult<tauri::ipc::Response> {
     let _op = fast_core::telemetry::begin("thumbnail", || path.clone());
     let st = state.inner().clone();
+    let label = window.label().to_string();
     if !st.budget.read().thumbnails {
         return Err("thumbnails are disabled".into());
     }
-    guard(&st, &path)?;
-    // A card or share that a copy is using is left alone: asking it for pictures at the same time can stall the copy.
-    // The interface tries again a little later (it does not treat this as "no thumbnail").
-    if fast_core::busy::is_busy(Path::new(&path)) {
-        return Err("drive-busy".into());
+    if thumb_stale(&st, &label, gen) {
+        return Err("stale-generation".into());
     }
-    // A phone or camera on a cable: ask the device for the preview picture it keeps.
+    guard(&st, &path)?;
+    // A phone or camera on a cable: check persistent URI cache first, then ask the device.
     if fast_core::remote::is_device(&path) {
+        let keep = advanced_bool(&st, "cache.thumbnails", true) && !cache_off(&st, Path::new(&path));
+        if keep {
+            let st_c = st.clone();
+            let path_c = path.clone();
+            if let Some(hit) = run_on_pool(st.pools.thumb_fast(), move || Ok(thumbs::read_cached_uri(&st_c.paths.thumbs, &path_c, size, 2000))).await? {
+                return Ok(tauri::ipc::Response::new(hit));
+            }
+        }
         // A phone answers one request at a time, so these go through one at a time.
         static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
         let _permit = ONE_AT_A_TIME.acquire().await.map_err(err)?;
-        let bytes = blocking(move || {
+        if thumb_stale(&st, &label, gen) {
+            return Err("stale-generation".into());
+        }
+        let pool = st.pools.thumb_fast();
+        let bytes = run_on_pool(pool, move || {
+            if thumb_stale(&st, &label, gen) {
+                return Err("stale-generation".into());
+            }
+            if fast_core::busy::is_busy(Path::new(&path)) {
+                return Err("drive-busy".into());
+            }
             let raw = crate::remote::device_thumbnail(&st, &path)?.ok_or_else(|| "this device has no preview".to_string())?;
-            fast_core::thumbs::from_device(&raw, size).map_err(err)
+            let render_px = if keep { thumbs::bucket_px(size) } else { size };
+            let made = fast_core::thumbs::from_device(&raw, render_px).map_err(err)?;
+            if keep {
+                thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, 2000, &made);
+            }
+            if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
         })
         .await?;
         return Ok(tauri::ipc::Response::new(bytes));
     }
-    // A file on a server: fetch it (within a size limit) and make the thumbnail from the copy.
+    // A file on a server: check persistent URI cache first, then fetch and make the thumbnail from the copy.
     if fast_core::remote::is_remote(&path) {
+        let kind = thumbs::kind_of(Path::new(&path)).ok_or("no thumbnail for this kind of file")?;
+        let key = if kind == thumbs::Kind::Image { "images" } else { "videos" };
+        let allowed = match kind {
+            thumbs::Kind::Image => advanced_bool(&st, "thumbs.images", true),
+            thumbs::Kind::Document => advanced_bool(&st, "thumbs.documents", true),
+            thumbs::Kind::Video => advanced_bool(&st, "thumbs.videos", true),
+        };
+        if !allowed {
+            return Err(format!("thumbnails for {key} are switched off"));
+        }
+        let video_percent = advanced_u64(&st, "thumbs.videoPercent", 10).min(95) as u8;
+        let variant = thumb_variant(kind, video_percent);
+        let keep = advanced_bool(&st, "cache.thumbnails", true) && !cache_off(&st, Path::new(&path));
+        if keep {
+            let st_c = st.clone();
+            let path_c = path.clone();
+            if let Some(hit) = run_on_pool(st.pools.thumb_fast(), move || Ok(thumbs::read_cached_uri(&st_c.paths.thumbs, &path_c, size, variant))).await? {
+                return Ok(tauri::ipc::Response::new(hit));
+            }
+        }
         let sem = st.thumb_permits.read().clone();
         let _permit = sem.acquire_owned().await.map_err(err)?;
-        let bytes = blocking(move || {
-            let kind = thumbs::kind_of(Path::new(&path)).ok_or("no thumbnail for this kind of file")?;
-            let (cap, key) = if kind == thumbs::Kind::Image { (advanced_u64(&st, "thumbs.maxImageMb", 64).min(25), "images") } else { (advanced_u64(&st, "thumbs.networkCopyMb", 200), "videos") };
-            let allowed = match kind {
-                thumbs::Kind::Image => advanced_bool(&st, "thumbs.images", true),
-                thumbs::Kind::Document => advanced_bool(&st, "thumbs.documents", true),
-                thumbs::Kind::Video => advanced_bool(&st, "thumbs.videos", true),
-            };
-            if !allowed {
-                return Err(format!("thumbnails for {key} are switched off"));
+        if thumb_stale(&st, &label, gen) {
+            return Err("stale-generation".into());
+        }
+        let pool = st.pools.thumb_fast();
+        let bytes = run_on_pool(pool, move || {
+            if thumb_stale(&st, &label, gen) {
+                return Err("stale-generation".into());
             }
-            let opts = thumbs::Options { max_image_bytes: cap * 1024 * 1024, video_percent: advanced_u64(&st, "thumbs.videoPercent", 10).min(95) as u8 };
+            if fast_core::busy::is_busy(Path::new(&path)) {
+                return Err("drive-busy".into());
+            }
+            let cap = if kind == thumbs::Kind::Image { advanced_u64(&st, "thumbs.maxImageMb", 64).min(25) } else { advanced_u64(&st, "thumbs.networkCopyMb", 200) };
+            let opts = thumbs::Options { max_image_bytes: cap * 1024 * 1024, video_percent };
+            let render_px = if keep { thumbs::bucket_px(size) } else { size };
             let copy = crate::remote::fetch_for_thumbnail(&st, &path, cap * 1024 * 1024)?;
-            let made = thumbs::thumbnail_with(&copy, size, None, &opts).map_err(err);
+            let made = thumbs::thumbnail_with(&copy, render_px, None, &opts).map_err(err);
             let _ = std::fs::remove_file(&copy);
-            made
+            let made = made?;
+            if keep {
+                thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, variant, &made);
+            }
+            if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
         })
         .await?;
         return Ok(tauri::ipc::Response::new(bytes));
@@ -907,10 +988,23 @@ pub async fn thumbnail(state: State<'_, Shared>, path: String, size: u32) -> Cmd
     let slow = thumbs::kind_of(Path::new(&path)).is_some_and(|k| k != thumbs::Kind::Image);
     let sem = if slow { st.slow_thumb_permits.read().clone() } else { st.thumb_permits.read().clone() };
     let _permit = sem.acquire_owned().await.map_err(err)?;
-    let bytes = blocking(move || {
+    if thumb_stale(&st, &label, gen) {
+        return Err("stale-generation".into());
+    }
+    let pool = st.pools.thumb_fast();
+    let bytes = run_on_pool(pool, move || {
+        if thumb_stale(&st, &label, gen) {
+            return Err("stale-generation".into());
+        }
+        // A card or share that a copy is using is left alone: asking it for pictures at the same time can stall the copy.
+        // The interface tries again a little later (it does not treat this as "no thumbnail").
+        if fast_core::busy::is_busy(Path::new(&path)) {
+            return Err("drive-busy".into());
+        }
         let keep = advanced_bool(&st, "cache.thumbnails", true) && !cache_off(&st, Path::new(&path));
         // Each kind of file can be switched off on its own (Settings > Thumbnails).
-        let allowed = match thumbs::kind_of(Path::new(&path)) {
+        let kind = thumbs::kind_of(Path::new(&path));
+        let allowed = match kind {
             Some(thumbs::Kind::Image) => advanced_bool(&st, "thumbs.images", true),
             Some(thumbs::Kind::Document) => advanced_bool(&st, "thumbs.documents", true),
             Some(thumbs::Kind::Video) => advanced_bool(&st, "thumbs.videos", true),
@@ -919,16 +1013,28 @@ pub async fn thumbnail(state: State<'_, Shared>, path: String, size: u32) -> Cmd
         if !allowed {
             return Err("thumbnails for this kind of file are switched off".to_string());
         }
+        let video_percent = advanced_u64(&st, "thumbs.videoPercent", 10).min(95) as u8;
         let opts = thumbs::Options {
             max_image_bytes: advanced_u64(&st, "thumbs.maxImageMb", 64) * 1024 * 1024,
-            video_percent: advanced_u64(&st, "thumbs.videoPercent", 10).min(95) as u8,
+            video_percent,
         };
         let direct = thumbs::thumbnail_with(Path::new(&path), size, keep.then_some(st.paths.thumbs.as_path()), &opts);
         match direct {
-            // A video or document on a network drive that the system will not preview in place: try a local copy.
-            Err(first) if thumbs::kind_of(Path::new(&path)) != Some(thumbs::Kind::Image) && on_network(&st, Path::new(&path)) => {
+            // A video or document on a network drive that the system will not preview in place: try URI cache then a local copy.
+            Err(first) if kind != Some(thumbs::Kind::Image) && on_network(&st, Path::new(&path)) => {
+                let variant = thumb_variant(kind.unwrap_or(thumbs::Kind::Video), video_percent);
+                if keep {
+                    if let Some(hit) = thumbs::read_cached_uri(&st.paths.thumbs, &path, size, variant) {
+                        return Ok(hit);
+                    }
+                }
                 let max = advanced_u64(&st, "thumbs.networkCopyMb", 200) * 1024 * 1024;
-                thumbs::via_local_copy(Path::new(&path), size, &opts, 24 * 1024 * 1024, max).map_err(|_| err(first))
+                let render_px = if keep { thumbs::bucket_px(size) } else { size };
+                let made = thumbs::via_local_copy(Path::new(&path), render_px, &opts, 24 * 1024 * 1024, max).map_err(|_| err(first))?;
+                if keep {
+                    thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, variant, &made);
+                }
+                if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
             }
             other => other.map_err(err),
         }
@@ -1000,15 +1106,14 @@ pub async fn thumbs_prewarm(state: State<'_, Shared>, paths: Vec<String>, size: 
             if !allowed {
                 continue;
             }
-            let sem = if kind == Some(thumbs::Kind::Image) {
-                st.thumb_permits.read().clone()
-            } else {
-                st.slow_thumb_permits.read().clone()
-            };
+            let sem = st.prewarm_permits.read().clone();
             let Ok(permit) = sem.acquire_owned().await else { return };
             let st2 = st.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            st.pools.thumb_bg().spawn(move || {
                 let _permit = permit;
+                if st2.prewarm_generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                    return;
+                }
                 let max_bytes = advanced_u64(&st2, "thumbs.maxImageMb", 64) * 1024 * 1024;
                 let opts = thumbs::Options {
                     max_image_bytes: if kind == Some(thumbs::Kind::Image) { max_bytes } else { 0 },
@@ -2864,6 +2969,7 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
         st.pools.resize(&budget);
         if old.thumb_threads != budget.thumb_threads {
             *st.thumb_permits.write() = Arc::new(tokio::sync::Semaphore::new(budget.thumb_threads.max(1)));
+            *st.prewarm_permits.write() = Arc::new(tokio::sync::Semaphore::new((budget.thumb_threads / 2).max(1)));
         }
         if old.slow_thumb_threads != budget.slow_thumb_threads {
             *st.slow_thumb_permits.write() = Arc::new(tokio::sync::Semaphore::new(budget.slow_thumb_threads.max(1)));

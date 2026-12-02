@@ -1092,7 +1092,8 @@ export const api = {
   hashFile: (path: string) => invoke<string>("hash_file", { path }),
   /** What files that share a name with other kinds (".ts", ".mod"…) really are: a look's name, "default" or "unknown". */
   sniffTypes: (paths: string[]) => invoke<string[]>("sniff_types", { paths }),
-  thumbnail: (path: string, size: number) => invoke<ArrayBuffer>("thumbnail", { path, size }),
+  thumbnail: (path: string, size: number, gen?: number) => invoke<ArrayBuffer>("thumbnail", { path, size, gen }),
+  thumbsCancelGeneration: () => invoke<number>("thumbs_cancel_generation"),
   /** A whole file, for the app's own viewer (phones that cannot hand a file to another app). */
   readForView: (path: string) => invoke<ArrayBuffer>("read_for_view", { path }),
   getDrives: () => invoke<Drive[]>("get_drives"),

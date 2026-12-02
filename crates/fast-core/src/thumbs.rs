@@ -119,6 +119,43 @@ fn cache_file(cache_dir: &Path, path: &Path, len: u64, mtime: i64, px: u32, vari
     cache_dir.join(format!("{:016x}.png", h.finish()))
 }
 
+pub fn bucket_px(px: u32) -> u32 {
+    bucket(px.clamp(16, 512))
+}
+
+fn uri_cache_file(cache_dir: &Path, uri: &str, px: u32, variant: u32) -> PathBuf {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "uri".hash(&mut h);
+    uri.hash(&mut h);
+    bucket_px(px).hash(&mut h);
+    variant.hash(&mut h);
+    cache_dir.join(format!("uri-{:016x}.png", h.finish()))
+}
+
+/// Read a persistently cached thumbnail for a remote/network/device URI (or its larger bucket).
+pub fn read_cached_uri(cache_dir: &Path, uri: &str, px: u32, variant: u32) -> Option<Vec<u8>> {
+    let target = bucket_px(px);
+    for cand in [target, 256, 512].into_iter().filter(|&c| c >= target) {
+        if let Ok(bytes) = fs::read(uri_cache_file(cache_dir, uri, cand, variant)) {
+            if cand == px || target == px {
+                return Some(bytes);
+            }
+            if let Ok(fitted) = fit(&bytes, px) {
+                return Some(fitted);
+            }
+        }
+    }
+    None
+}
+
+/// Persist a thumbnail generated for a remote/network/device URI into the shared thumbnail disk cache.
+pub fn write_cached_uri(cache_dir: &Path, uri: &str, px: u32, variant: u32, png: &[u8]) {
+    let file = uri_cache_file(cache_dir, uri, px, variant);
+    if fs::create_dir_all(cache_dir).is_ok() && fs::write(&file, png).is_ok() {
+        note(cache_dir, &file, Path::new(uri));
+    }
+}
+
 /// PNG bytes of a thumbnail at most `px` pixels on its longest side.
 pub fn thumbnail(path: &Path, px: u32, cache_dir: &Path) -> Result<Vec<u8>> {
     thumbnail_cached(path, px, Some(cache_dir))
@@ -130,9 +167,6 @@ pub fn thumbnail_cached(path: &Path, px: u32, cache_dir: Option<&Path>) -> Resul
 }
 
 pub fn thumbnail_with(path: &Path, px: u32, cache_dir: Option<&Path>, opts: &Options) -> Result<Vec<u8>> {
-    if !is_supported(path) {
-        return Err(CoreError::Unsupported("thumbnail for this file type"));
-    }
     let kind = kind_of(path).ok_or(CoreError::Unsupported("thumbnail for this file type"))?;
     let meta = fs::metadata(path).map_err(|e| CoreError::io(path, e))?;
     if kind == Kind::Image && opts.max_image_bytes > 0 && meta.len() > opts.max_image_bytes {
@@ -146,24 +180,27 @@ pub fn thumbnail_with(path: &Path, px: u32, cache_dir: Option<&Path>, opts: &Opt
         Kind::Image => 1000,
         Kind::Document => 0,
     };
-    // Videos and documents are slow to render and cheap to shrink: one picture is made at a standard size and kept,
-    // and every view (small, medium, large) gets it scaled down, instead of rendering again for each size.
-    let render_px = if kind == Kind::Image { px } else { bucket(px) };
+    // Bucket ALL thumbnail kinds (including images) when caching on disk so prewarming and
+    // multiple zoom/view sizes hit the exact same cached PNG without re-decoding the original.
+    let render_px = if cache_dir.is_some() { bucket(px) } else { px };
     let cached = cache_dir.map(|d| cache_file(d, path, meta.len(), mtime, render_px, variant));
     let fit_to = |bytes: Vec<u8>| if render_px == px { Ok(bytes) } else { fit(&bytes, px) };
     if let Some(Ok(bytes)) = cached.as_ref().map(fs::read) {
         return fit_to(bytes);
     }
-    // Two requests for the same slow file (a tile on screen and the background warm-up) make it once.
-    let _once = (kind != Kind::Image).then(|| cached.as_ref().map(|f| LockGuard::take(f))).flatten();
+    // Two requests for the same file make it once.
+    let _once = cached.as_ref().map(|f| LockGuard::take(f));
     if let Some(Ok(bytes)) = cached.as_ref().map(fs::read) {
         return fit_to(bytes);
     }
 
     let bytes = match kind {
         Kind::Image => {
-            let mut reader = image::ImageReader::open(path)
-                .map_err(|e| CoreError::io(path, e))?
+            use std::io::Seek;
+            let mut file = fs::File::open(path).map_err(|e| CoreError::io(path, e))?;
+            let orient = orientation_from_reader(&mut file);
+            let _ = file.seek(std::io::SeekFrom::Start(0));
+            let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
                 .with_guessed_format()
                 .map_err(|e| CoreError::io(path, e))?;
             // Refuse images that would need an absurd buffer, scaling ceiling up when file-size limit is off.
@@ -174,7 +211,7 @@ pub fn thumbnail_with(path: &Path, px: u32, cache_dir: Option<&Path>, opts: &Opt
                 .decode()
                 .map_err(|e| CoreError::Invalid(format!("cannot decode image: {e}")))?;
             // Shrink first (cheap), then turn the small picture the way up the camera meant it.
-            encode(upright(img.thumbnail(px, px), orientation(path)))?
+            encode(upright(img.thumbnail(render_px, render_px), orient))?
         }
         Kind::Document | Kind::Video => fit(&render::render(path, render_px, kind, opts)?, render_px)?,
     };
@@ -188,54 +225,55 @@ pub fn thumbnail_with(path: &Path, px: u32, cache_dir: Option<&Path>, opts: &Opt
     fit_to(bytes)
 }
 
-/// The standard sizes videos and documents are rendered at.
+/// Standard resolution buckets shared by disk cache entries (`64 | 128 | 256 | 512`).
 fn bucket(px: u32) -> u32 {
     match px {
-        0..=128 => 128,
+        0..=64 => 64,
+        65..=128 => 128,
         129..=256 => 256,
         _ => 512,
     }
 }
 
-/// Held while one thing renders a file, so a second request for it waits and then finds the picture in the cache.
+/// Leak-free coordination guard so two concurrent requests for the same uncached file render it once.
 struct LockGuard {
     key: PathBuf,
-    _held: std::sync::MutexGuard<'static, ()>,
 }
-static RENDERING: std::sync::Mutex<Vec<(PathBuf, &'static std::sync::Mutex<()>)>> = std::sync::Mutex::new(Vec::new());
+static IN_FLIGHT: std::sync::LazyLock<(parking_lot::Mutex<std::collections::HashSet<PathBuf>>, parking_lot::Condvar)> =
+    std::sync::LazyLock::new(Default::default);
 impl LockGuard {
     fn take(key: &Path) -> LockGuard {
-        // One leaked mutex per distinct file being rendered at the same time: tiny, and it is reused for the same file.
-        let m: &'static std::sync::Mutex<()> = {
-            let mut all = RENDERING.lock().unwrap_or_else(|e| e.into_inner());
-            match all.iter().find(|(k, _)| k == key) {
-                Some((_, m)) => m,
-                None => {
-                    let m: &'static std::sync::Mutex<()> = Box::leak(Box::new(std::sync::Mutex::new(())));
-                    all.push((key.to_path_buf(), m));
-                    m
-                }
-            }
-        };
-        LockGuard { key: key.to_path_buf(), _held: m.lock().unwrap_or_else(|e| e.into_inner()) }
+        let (lock, cv) = &*IN_FLIGHT;
+        let mut set = lock.lock();
+        while set.contains(key) {
+            cv.wait(&mut set);
+        }
+        set.insert(key.to_path_buf());
+        LockGuard { key: key.to_path_buf() }
     }
 }
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        // Forget the entry once nobody else is waiting for the same file (its mutex stays leaked; the list does not grow).
-        if let Ok(mut all) = RENDERING.lock() {
-            all.retain(|(k, _)| *k != self.key);
-        }
+        let (lock, cv) = &*IN_FLIGHT;
+        lock.lock().remove(&self.key);
+        cv.notify_all();
     }
 }
 
-fn orientation(path: &Path) -> u32 {
-    let Ok(file) = fs::File::open(path) else { return 1 };
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)) else { return 1 };
+fn orientation_from_reader<R: std::io::Read + std::io::Seek>(reader: &mut R) -> u32 {
+    let Ok(exif) = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(reader)) else {
+        return 1;
+    };
     exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
         .and_then(|f| f.value.get_uint(0))
         .filter(|o| (1..=8).contains(o))
         .unwrap_or(1)
+}
+
+#[cfg(test)]
+fn orientation(path: &Path) -> u32 {
+    let Ok(mut file) = fs::File::open(path) else { return 1 };
+    orientation_from_reader(&mut file)
 }
 
 /// Turn a picture the way up its EXIF orientation says (what Explorer and Finder do).
@@ -265,10 +303,10 @@ pub(crate) fn encode(img: image::DynamicImage) -> Result<Vec<u8>> {
 }
 
 /// Scale an image another program made down to at most `px` on its longest side, as PNG.
-fn fit(png: &[u8], px: u32) -> Result<Vec<u8>> {
+pub fn fit(png: &[u8], px: u32) -> Result<Vec<u8>> {
     let img = image::load_from_memory(png).map_err(|e| CoreError::Invalid(format!("cannot read the rendered preview: {e}")))?;
     if img.width().max(img.height()) <= px {
-        return encode(img);
+        return Ok(png.to_vec());
     }
     encode(img.thumbnail(px, px))
 }
@@ -511,26 +549,53 @@ mod render {
 }
 
 const MANIFEST: &str = "sources.tsv";
-static MANIFEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static MANIFEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+static PENDING_NOTES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<PathBuf, Vec<String>>>> =
+    std::sync::LazyLock::new(Default::default);
 
-/// Remember which source file a cached thumbnail came from, so the thumbnails
-/// of one folder or drive can be found and removed later without scanning it.
-fn note(dir: &Path, file: &Path, source: &Path) {
+/// Flush any buffered manifest entries into `sources.tsv` on disk.
+pub fn flush_manifest_notes() {
     use std::io::Write;
+    let drained: Vec<(PathBuf, Vec<String>)> = {
+        let mut q = PENDING_NOTES.lock();
+        q.drain().collect()
+    };
+    if drained.is_empty() {
+        return;
+    }
     let _g = MANIFEST_LOCK.lock();
+    for (dir, lines) in drained {
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(dir.join(MANIFEST)) {
+            for l in lines {
+                let _ = writeln!(f, "{l}");
+            }
+        }
+    }
+}
+
+/// Remember which source file a cached thumbnail came from, batched off the hot thumbnail decode path.
+fn note(dir: &Path, file: &Path, source: &Path) {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let src = source.to_string_lossy();
     if src.contains(['\t', '\n']) {
         return; // cannot be recorded on one line; trim_cache will age it out
     }
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(dir.join(MANIFEST)) {
-        let _ = writeln!(f, "{name}\t{src}");
+    let line = format!("{name}\t{src}");
+    let should_flush = {
+        let mut q = PENDING_NOTES.lock();
+        let vec = q.entry(dir.to_path_buf()).or_default();
+        vec.push(line);
+        vec.len() >= 64
+    };
+    if should_flush {
+        flush_manifest_notes();
     }
 }
 
 /// Delete the cached thumbnails of every picture inside `root` (the folder
 /// itself, everything below it). Returns how many files and bytes went.
 pub fn clear_under(cache_dir: &Path, root: &Path) -> (usize, u64) {
+    flush_manifest_notes();
     let _g = MANIFEST_LOCK.lock();
     let rule = root.to_string_lossy().into_owned();
     let manifest = cache_dir.join(MANIFEST);
@@ -738,5 +803,26 @@ mod tests {
         assert!(thumbnail(&d.path().join("notes.txt"), 64, &cache).is_err());
         assert!(trim_cache(&cache, 0) > 0);
         assert_eq!(pngs(), 0);
+    }
+
+    #[test]
+    fn image_buckets_reuse_cached_entry_and_uris_persist() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("wide.png");
+        let cache = d.path().join("cache");
+        image::RgbImage::from_pixel(400, 200, image::Rgb([30, 120, 220])).save(&src).unwrap();
+
+        // Warm 128px bucket and verify 96px reuses the single bucket file on disk without extra file creation.
+        let b128 = thumbnail(&src, 128, &cache).unwrap();
+        assert_eq!(image::load_from_memory(&b128).unwrap().width(), 128);
+        let b96 = thumbnail(&src, 96, &cache).unwrap();
+        assert_eq!(image::load_from_memory(&b96).unwrap().width(), 96);
+        let pngs = fs::read_dir(&cache).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "png")).count();
+        assert_eq!(pngs, 1);
+
+        // URI cache persists MTP/remote thumbnails.
+        let uri = "sftp://host/pic.png";
+        write_cached_uri(&cache, uri, 256, 1000, &b128);
+        assert!(read_cached_uri(&cache, uri, 96, 1000).is_some());
     }
 }

@@ -54,6 +54,8 @@ import { usePulse } from "../util/pulse";
 import { COLUMN_MAX_WIDTH } from "../util/limits";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
 import { Thumb } from "./Thumb";
+import { ScrollVelocityTracker, adaptiveScrollPlan } from "../util/scrollVelocity";
+import { bumpThumbGeneration, setScrollingFast, setViewportRange, syncThumbGeneration } from "../util/thumbQueue";
 import { prefetchShell, sameShell, useShellItems } from "./shellMenu";
 import { shellPrefetch } from "../util/shellCache";
 import { loadOpener, openerApplies, openerHint, peekOpener, showOpener } from "../util/opener";
@@ -238,7 +240,13 @@ export function FileView({ path }: { path: string }) {
     };
   }, [path, version, settings.general.showHidden, progressive]);
 
+  const prevNavPath = useRef<string | null>(null);
   useEffect(() => {
+    if (prevNavPath.current !== null && prevNavPath.current !== path) {
+      bumpThumbGeneration();
+      void api.thumbsCancelGeneration().then(syncThumbGeneration).catch(() => {});
+    }
+    prevNavPath.current = path;
     // Coming back after the window was out of sight: the selection and place in the list are kept.
     const resumed = takeSelection(path, parentPath, baseName);
     setSelected(new Set(resumed ?? []));
@@ -549,6 +557,33 @@ export function FileView({ path }: { path: string }) {
   const colWidth = (id: string) => (id === "name" ? nameWidth : widthFor(id));
   const rowsWidth = mobile ? width : nameWidth + othersWidth;
   const overscanRows = adv<number>(settings, "perf.overscanRows");
+  const baseThumbDelayMs = adv<number>(settings, "perf.thumbDelayMs");
+  const velocityTracker = useRef(new ScrollVelocityTracker());
+  const scrollDecayTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [scrollVelocity, setScrollVelocity] = useState(0);
+  const scrollPlan = useMemo(
+    () => adaptiveScrollPlan(scrollVelocity, overscanRows, baseThumbDelayMs, settings.performance.lazyLoading),
+    [scrollVelocity, overscanRows, baseThumbDelayMs, settings.performance.lazyLoading],
+  );
+  useEffect(() => {
+    setScrollingFast(scrollPlan.pauseThumbs);
+  }, [scrollPlan.pauseThumbs]);
+  useEffect(() => () => {
+    clearTimeout(scrollDecayTimer.current);
+    setScrollingFast(false);
+  }, []);
+  const onListScroll = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const v = velocityTracker.current.push(el.scrollTop);
+    setScrollVelocity(v);
+    clearTimeout(scrollDecayTimer.current);
+    scrollDecayTimer.current = setTimeout(() => {
+      setScrollVelocity(velocityTracker.current.velocity());
+      setScrollingFast(false);
+    }, 130);
+  }, []);
+
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scroller.current,
@@ -556,8 +591,8 @@ export function FileView({ path }: { path: string }) {
     // The sticky column header sits inside the scroller, above the rows.
     scrollMargin: headerHeight,
     paddingStart: details ? 0 : 8,
-    // Scale overscan for both list and icon grid views; with lazy loading off, buffer 80 rows ahead.
-    overscan: settings.performance.lazyLoading ? (details ? overscanRows : Math.max(2, Math.round(overscanRows / 2))) : 80,
+    // Scale overscan dynamically with scroll speed for both list and icon grid views.
+    overscan: details ? scrollPlan.overscan : Math.max(2, Math.round(scrollPlan.overscan / 2)),
   });
   useEffect(() => virtualizer.measure(), [rowHeight, virtualizer]);
   // Ask for the extra details of the rows on screen, a moment after scrolling settles.
@@ -565,11 +600,17 @@ export function FileView({ path }: { path: string }) {
   const firstRow = visibleRows[0]?.index ?? 0;
   const lastRow = visibleRows.at(-1)?.index ?? 0;
   useEffect(() => {
+    setViewportRange(firstRow, lastRow);
+  }, [firstRow, lastRow]);
+  useEffect(() => {
     if (!wanted.length || !current) return;
-    const t = setTimeout(() => fetchDetails(entries.slice(firstRow * columnsPerRow, (lastRow + 1) * columnsPerRow).map((e) => e.name)), 80);
+    const t = setTimeout(
+      () => fetchDetails(entries.slice(firstRow * columnsPerRow, (lastRow + 1) * columnsPerRow).map((e) => e.name)),
+      scrollPlan.detailDelayMs,
+    );
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstRow, lastRow, wanted.join(), entries, path]);
+  }, [firstRow, lastRow, wanted.join(), entries, path, scrollPlan.detailDelayMs]);
   // Ordering by one of them needs it for every item, not just those on screen.
   // Filtering by one needs it for every item too, and so does the list of values to choose from.
   const openFilterDisk = !!colFilterOpen && columnDef(colFilterOpen.id)?.source === "disk";
@@ -1487,6 +1528,7 @@ export function FileView({ path }: { path: string }) {
         data-drop="folder"
         data-drop-path={path}
         tabIndex={0}
+        onScroll={onListScroll}
         onKeyDown={onKeyDown}
         // Typing goes to the folder only while it has the focus, so a click on it must give it.
         onMouseDownCapture={() => !mobile && scroller.current?.focus({ preventScroll: true })}
@@ -1555,7 +1597,7 @@ export function FileView({ path }: { path: string }) {
                     return (
                       <div key={e.name} className="file-row m-row" style={{ transform: `translateY(${row.start}px)`, height: rowHeight }} {...itemProps(e, row.index)}>
                         <span className="m-check" aria-hidden="true"><Icon name="check" size={14} /></span>
-                        <span className="m-thumb"><Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={40} iconSize={30} view="small" /></span>
+                        <span className="m-thumb"><Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={40} iconSize={30} view="small" rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} /></span>
                         <span className="m-text">
                           {nameCell(e)}
                           <span className="m-meta">
@@ -1594,7 +1636,7 @@ export function FileView({ path }: { path: string }) {
                         d.id === "name" ? (
                           <div className="cell cell-name" key="name" style={{ width: nameWidth }}>
                             {checks && rowCheck(e, row.index)}
-                            <Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={Math.round((baseUiIcon + 2) * zoom)} iconSize={detailsIcon} view="details" />
+                            <Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={Math.round((baseUiIcon + 2) * zoom)} iconSize={detailsIcon} view="details" rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} />
                             {nameCell(e)}
                           </div>
                         ) : (
@@ -1619,7 +1661,7 @@ export function FileView({ path }: { path: string }) {
                     >
                       {mobile && <span className="m-check" aria-hidden="true"><Icon name="check" size={14} /></span>}
                       {checks && rowCheck(e, row.index * columnsPerRow + k, true)}
-                      <Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={tileLayout.icon} view={level} />
+                      <Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={tileLayout.icon} view={level} rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} />
                       {nameCell(e)}
                     </div>
                   ))}

@@ -173,6 +173,10 @@ pub struct AppState {
     pub thumb_permits: RwLock<Arc<tokio::sync::Semaphore>>,
     /// Videos and documents render slowly, so they have their own lane and never hold up the pictures.
     pub slow_thumb_permits: RwLock<Arc<tokio::sync::Semaphore>>,
+    /// Dedicated permits for background thumbnail prewarming so viewport tiles are never starved.
+    pub prewarm_permits: RwLock<Arc<tokio::sync::Semaphore>>,
+    /// Per-window thumbnail generation bumped on folder navigation so stale queued requests skip decoding.
+    pub thumb_gens: Mutex<HashMap<String, u64>>,
     /// Bumped each time a folder asks for its videos to be prepared; older runs stop.
     pub prewarm_generation: std::sync::atomic::AtomicU64,
     pub started: std::time::Instant,
