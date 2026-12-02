@@ -1,110 +1,105 @@
 # FAST File Explorer
 
-A fast, cross-platform file explorer: the Windows 11 look with Windows 10's
-density, built on a Rust engine with a TypeScript interface (Tauri 2).
+A high-performance, multi-threaded cross-platform file manager built on a pure Rust storage engine (`crates/fast-core`), a thin Tauri 2 native host (`src-tauri`), and a virtualized React + TypeScript interface (`src/`).
 
-This branch is a ground-up rewrite of the Electron version. It is an early
-build: the engine and the main interface work, and the list under
-[Status](#status) says exactly what is and is not done.
+FAST File Explorer pairs familiar Windows, macOS, and Linux workflows with isolated I/O thread pools, persistent multi-tier caching, adaptive transfers, live telemetry, and OS-native styling across desktop and mobile targets.
 
-## Run it
+---
 
-Prerequisites: [Rust](https://rustup.rs), Node.js 20+, and the
-[Tauri system dependencies](https://tauri.app/start/prerequisites/) for your OS
-(WebView2 on Windows, Xcode command line tools on macOS, WebKitGTK on Linux).
+## Key Capabilities
+
+### Architecture, Threading & Resource Management
+- **Isolated Worker Pools (`WorkerPools`)**: Separate thread pools for active interactive browsing (`active_io`), background indexing/prefetching (`background_io`), visible viewport thumbnail decoding (`thumb_fast`), and background prewarming (`thumb_bg`) so heavy background work never freezes the UI thread.
+- **12-Step Performance Presets**: From **Barebones** through **God-like** (plus mobile presets on Android/iOS), dynamically scaling worker threads, RAM limits, index depth, thumbnail concurrency, and GPU compositor options (`renderBackend`, hardware acceleration, GPU rasterization, zero-copy textures, VSync, and OS process priority), with per-setting preset locks.
+- **Adaptive Power & Clean Lifecycle**: Automatic battery throttling (`reduceOnBattery`), background resource dimming when minimized/unfocused, and **clean default shutdown** that stops all background workers and flushes caches immediately on close. An optional opt-in tray mode (`keepRunningInBackground`, off across all presets) lets desktop users keep warm caches running in the tray with explicit battery-drain warnings.
+
+### Two-Tier Caching & Instant Search
+- **Persistent Multi-Tier Folder Cache**: Fast RAM LRU paired with Tier 2 bincode disk storage (`cache/listings/`) supporting local drives, network shares, remote servers, and explicitly consented mobile devices (`mtp://`).
+- **Parallel File Index (`IndexSet`)**: Multi-root parallel scanner (`ext:`, `type:`, `size:`, wildcards, incremental folder watch updates) powering instant search, pre-cached folder statistics/sizes (`sizecache`), and instant index-backed Disk Usage treemaps.
+- **Live Per-Cell Storage Telemetry**: **Settings -> Storage** monitors active cache buckets on demand (`cache_usage_active`) and updates only the changing cells (`On disk`, `In memory`, `Items`) alongside expandable sparklines and write-rate readouts (`B/s`–`MB/s`, `items/s`).
+
+### Browsing, Details & Media Thumbnails
+- **Virtualized High-Density Views**: Details, List, and Small/Medium/Large/XL icon grid views (`@tanstack/react-virtual`) with scroll-velocity-adaptive overscan and column detail fetching.
+- **Viewport-First Parallel Thumbnails**: Non-sequential center-of-viewport-first scheduler, immediate multi-core burst parallelism, bucketed disk cache (`64 | 128 | 256 | 512`), remote/device URI caching, EXIF auto-orientation, and cross-navigation blob persistence (up to 25,000 entries on high tiers).
+- **Rich Multi-Selection & Live File Tracking**: Collective multi-selection metrics (cached/indexed folder totals with live refresh, size/type distribution, attribute breakdown, timeline, and largest items) alongside lightweight filesystem change listeners displaying active write throughput for growing files.
+- **Tabs, Panes & Archives**: Drag-and-drop tab groups, detachable/mergeable windows, split/panes, batch rename (`F2` with template/regex & live preview), built-in viewer, full undo/redo stack, and transparent browsing inside `.zip`, `.tar`, `.tar.gz`, `.7z`, `.bz2`, `.xz`, and `.rar` archives.
+
+### Transfers, Remote Protocols & Utilities
+- **Adaptive Transfer Engine**: Pause, resume, cancel, force-stop, global/per-transfer bandwidth limits, time limits, priority queues, same-disk turn serialization, and history-learned copy method selection (built-in engine, Robocopy, rsync, rclone, SMB/NFS tuned). See [docs/TRANSFERS.md](docs/TRANSFERS.md).
+- **Remote Servers & Devices**: First-class browsing and file operations over **SFTP/SSH** (with integrated `@xterm/xterm` terminal), **FTP**, and **WebDAV**, LAN HTTP file sharing links, and USB/MTP phones and cameras (with per-device explicit read consent).
+- **Built-in Utilities**: Disk Usage analyzer (treemap, largest files, snapshots, and live drive I/O activity), Smart Clear cleanup tool, Automated Tasks scheduler, Passcode Folder/Drive Locks & Delete Guard, Live App & System Metrics window (with optional elevated kernel/SMART telemetry), Activity & Crash Logs, and in-app GitHub Releases updater.
+
+### OS-Grouped Styles, Themes & Searchable Settings
+- **OS-Grouped Interface Presets**: Choose complete layouts, chrome frames, density, icon styles, and platform shortcuts grouped by operating system:
+  - **Windows**: Windows 11, Windows 10 (Classic Ribbon + Quick Access), Windows XP (Luna), Windows 95 Classic (3D bevels)
+  - **macOS**: macOS Liquid Glass, macOS (Finder), Classic Mac OS (Platinum)
+  - **Linux**: GNOME Files (Adwaita), KDE Plasma (Dolphin / Breeze), XFCE (Thunar)
+  - **Mobile**: Google (Files), Samsung (My Files), Apple (Files)
+- **Customizability**: 40+ audited themes with contrast verification, per-area font selection, custom CSS (`docs/THEMING.md`), downloadable/importable icon packs, configurable keybindings, and cross-referenced, deduplicated Settings search.
+
+---
+
+## Project Layout
+
+```text
+crates/fast-core   Pure-Rust filesystem, indexing, transfer, cache, archive, usage, and preview engine (no Tauri/UI dependency)
+src-tauri          Tauri 2 desktop/mobile backend exposing commands, events, worker pools, tray, and OS integrations
+src                React 19 + TypeScript + Vite frontend
+docs               Architecture, user guide, developer guide, IPC, transfers, theming, mobile, and release documentation
+scripts            Build, version management (bump-version.mjs), mobile setup, and iOS packaging scripts
+```
+
+All docs are also viewable in-app under **Settings -> Documentation**. For deep dives, see:
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Engine/shell split, worker pools, and state design
+- [docs/USER-GUIDE.md](docs/USER-GUIDE.md) — End-user manual and shortcuts
+- [docs/DEVELOPER-GUIDE.md](docs/DEVELOPER-GUIDE.md) — Local development, testing, and debugging
+- [docs/INTERFACE.md](docs/INTERFACE.md) — Chromes, presets, layout docking, and UI conventions
+- [docs/TRANSFERS.md](docs/TRANSFERS.md) — Transfer engine, throttling, and strategy learning
+- [docs/THEMING.md](docs/THEMING.md) — CSS tokens, theme audit rules, and custom CSS
+- [docs/IPC.md](docs/IPC.md) — Tauri command and event contracts
+- [docs/MOBILE.md](docs/MOBILE.md) — Android `.apk` and unsigned iOS `.ipa` builds and desktop phone-layout preview
+- [docs/RELEASING.md](docs/RELEASING.md) & [docs/ROADMAP.md](docs/ROADMAP.md)
+
+---
+
+## Development & Verification
+
+Prerequisites: [Rust](https://rustup.rs), Node.js 20+, and the [Tauri system prerequisites](https://tauri.app/start/prerequisites/) for your OS (WebView2 on Windows, Xcode Command Line Tools on macOS, WebKitGTK on Linux).
 
 ```sh
 npm install
-npm run app:dev      # run with hot reload
-npm run app:build    # build installers for the current OS into target/release/bundle
+npm run app:dev          # Run desktop app with Vite hot reload
+npm run app:build        # Build native installers for the current OS
 ```
 
-Checks:
+### Tests, Typechecks & Benchmarks
 
 ```sh
-cargo test -p fast-core   # engine tests
-npm test                  # frontend unit tests
-npm run typecheck
-cargo run --release -p fast-core --example bench -- ~   # index speed on your machine
-cargo run --release -p fast-core --example transfer_bench -- SRC_DIR DEST_DIR   # copy speed vs cp and rsync
+npm run build            # TypeScript check (tsc --noEmit) + Vite production bundle
+npm test                 # Frontend unit test suite (Vitest)
+cargo test --workspace   # Rust engine (fast-core) + host (fast-file-explorer) unit tests
+cargo check --workspace --all-targets
 ```
 
-## How it is put together
+Engine microbenchmarks under `crates/fast-core/examples/`:
 
+```sh
+cargo run --release -p fast-core --example bench -- ~
+cargo run --release -p fast-core --example transfer_bench -- SRC_DIR DEST_DIR
+cargo run --release -p fast-core --example usage_bench -- ~
+cargo run --release -p fast-core --example searchbench -- ~
+cargo run --release -p fast-core --example startup_probe
 ```
-crates/fast-core   Rust engine. No UI or Tauri dependency.
-src-tauri          Thin Tauri shell: exposes the engine as commands and events.
-src                React + TypeScript interface.
-docs               User guide, developer guide, architecture, transfers, theming, roadmap.
-                   All of it is also shown inside the app: Settings → Documentation.
+
+### Mobile Builds
+
+```sh
+npm run android:init && npm run android:build
+npm run ios:init && npm run ios:build:unsigned
 ```
 
-All disk work happens on Rust threads; the interface only draws what is on
-screen. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+---
 
-## Phones and tablets
+## License
 
-The same code builds for Android (an `.apk`) and for iPhone and iPad (an unsigned `.ipa`), with a touch layout in three looks: Google, Samsung and Apple. The GitHub release includes both packages (the Build workflow runs the Mobile one). See [docs/MOBILE.md](docs/MOBILE.md) for installing, what works on each system, and how to preview the phone layout on a computer.
-
-## Status
-
-Run-tested on Linux. The engine also type-checks for Windows and macOS, but
-nothing has been run on those systems yet, so expect platform bugs there first.
-
-| Area | State | Notes |
-|---|---|---|
-| Smart Clear | Working on Linux | Finds temporary files, caches, Trash, unfinished downloads, old installers, exact copies, old downloads and large unused files on a drive or the whole device; says how much clearing gives back; clear by tick box, filter or percentage. Rules are unit-tested; the Windows and macOS lists of places were never run |
-| Tasks | Working on Linux (engine tested); scheduler and Windows/macOS untested | Automatic jobs on files and folders: copy, move, delete, ZIP, extract, sync/mirror, run a program; by clock, at start, when a folder changes or a drive is connected; filters, retries, catch-up after sleep, per-task statistics that feed the transfer time estimates; administrator runs through the OS prompt. Engine and schedule maths are unit-tested; the background scheduler, sleep/wake handling, start-with-computer and administrator runs were never run on a real desktop |
-| Updates | Written, unit-tested for the parts that need no network; the GitHub download, silent install and restart were never run on a real Windows/macOS/Linux desktop | In-app update from the repository's Actions builds: checks on open and in the background, tells you once per build, downloads as a transfer, installs without installer screens, asks restart now or later. Needs a GitHub token or nightly.link to download |
-| Transfer limits | Engine tested on Linux | Total and per-transfer speed limits, time limit, priorities, queue with *Start now* |
-| Background saver | Budget logic tested; window minimize/focus detection never run on a real desktop | Minimized or hidden: aggressive or gentle cut in work, timers and animations stop; presets respect manual choice |
-| Default file manager | Working on Linux | One switch in Settings, reversible. Linux run end to end (folders and "Show in folder"). Windows and macOS written and type-checked, never run. Single window: starting the app again, or with a folder, goes to the running copy |
-| Folder browsing | Working | Virtualized details and thumbnail views, sorting, multi-select, keyboard, type-ahead, inline rename |
-| Tabs | Working | Duplicate, groups with names and colors, collapse, restored at launch; drag a tab to reorder, drag a group chip to move the whole group |
-| Right-click menu | Working | Flat Windows 10-style list; every entry can be hidden in settings. No "Open with" or shell extensions yet |
-| File index and search | Working | Parallel scan, saved to disk, loaded at launch; searches the index first, then scans the folder. Filters: `ext:` `type:` `size:` and wildcards |
-| Listing cache and preloading | Working | Cached folders show instantly and refresh in the background; folders are preloaded on hover and from learned habits |
-| Transfers | Working | Strategy chosen per job; pause, resume, cancel, force stop; conflict handling; time estimate that starts from history or a short speed test. Copy method learned from results: built-in, Robocopy, rsync, rclone, SMB-tuned and NFS-tuned. See [docs/TRANSFERS.md](docs/TRANSFERS.md) |
-| Remote protocols | Working on Linux | SFTP (trust on first use, password or key), FTP and WebDAV (HTTP/HTTPS): browse, copy, move, delete, rename, open; tested against real servers. No FTPS yet; not yet run on Windows or macOS. Mounted shares (SMB, NFS) work as ordinary folders and get tuned copy methods. Temporary download links work on the local network |
-| This PC | Working | Cached list paints first; bars or rings; used or free. Drive health (SMART) not started |
-| Details pane | Working | Timestamps, size on disk, permissions, MIME type, image dimensions, SHA-256, folder statistics. No EXIF or media metadata yet |
-| Disk usage | Working | Treemap with zoom, largest-files list with delete |
-| Pins, Home | Working | Default and user pins; nothing is added automatically. Recents live on Home |
-| Settings | Working | Searchable, sectioned, applied immediately |
-| Themes | Working | Custom CSS over documented variables. See [docs/THEMING.md](docs/THEMING.md) |
-| Resource limits | Working | Threads, caches and background work adapt to CPU, RAM and battery, or follow manual limits |
-| Terminal | Written, untested | Here, home, drive root, as administrator |
-| Elevation | Written, untested | A failed transfer can be retried through the OS prompt; the app itself never runs elevated |
-| Installers | Configured | Linux `.deb`, `.rpm` and `.AppImage` built and verified locally. The GitHub Action (`.github/workflows/build.yml`) builds Windows (x64, ARM64), macOS (universal) and Linux (x64, ARM64) and drafts a release when you push a `v*` tag. Windows and macOS installers have not been run |
-| Drag and drop, system clipboard | Written, not run-tested on every OS | Windows-Explorer-style drag rules inside the app, pinning by dragging, copy/paste with other programs, dragging files out to other programs |
-| Undo and redo | Working | Rename, create, copy, move and delete to the Trash (restore works on Windows and Linux; macOS has no API for it). Ctrl+Z / Ctrl+Y |
-| Batch rename | Working | Select several, F2: template with counter and date, find/replace, case, live preview, one undo |
-| Archives | Partly | Create zip; extract zip, tar, tar.gz. No browsing inside archives, no cancel, no 7z/rar |
-| Live folder watching | Working on Linux (inotify) | Open folders refresh when another program changes them. Uses the OS's own watcher on Windows and macOS; not run there |
-| Android, iOS | Not started | The engine has mobile fallbacks; no mobile shell yet |
-
-The full list of what is planned, and the known limits, is in
-[docs/ROADMAP.md](docs/ROADMAP.md).
-
-## Keyboard
-
-| Keys | Action |
-|---|---|
-| Ctrl+T / Ctrl+W / Ctrl+Tab | New tab / close tab / next tab |
-| Alt+Left / Alt+Right / Alt+Up | Back / forward / up |
-| Ctrl+L | Edit the address |
-| Ctrl+F | Search |
-| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste |
-| F2 / Delete / Shift+Delete | Rename / delete / delete permanently |
-| Ctrl+Shift+N | New folder |
-| F5 | Refresh |
-| Ctrl+, | Settings |
-
-## Licence
-
-GPL-3.0, as in the original repository.
-
-
-### Known limits
-- Verified here: Rust tests, TypeScript build, Linux runtime (screenshots). Compiles for Windows and macOS targets but has **not been run** on them: UAC prompt, native Properties, Windows shell right-click entries, frameless resize.
-- Share is copy path/name only; no media-server entry; macOS gets no extra shell-menu entries.
+GPL-3.0-or-later (see [Cargo.toml](Cargo.toml)).
