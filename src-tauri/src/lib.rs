@@ -371,6 +371,8 @@ pub fn run() {
             remote::ssh_credentials_clear,
             commands::prefetch,
             commands::record_visit,
+            commands::predict_for_folder,
+            commands::access_profile,
             commands::frequent_folders,
             commands::list_fonts,
             commands::frequent_seed,

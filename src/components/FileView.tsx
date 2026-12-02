@@ -11,7 +11,7 @@ import { SelectGroup } from "./SelectGroup";
 import { fileToolsItems } from "./toolsOpen";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { changedSince, followFiles, useLive } from "../util/liveFiles";
-import { api, on, type FileEntry, type FolderSize, type Listing } from "../api";
+import { api, on, type FileEntry, type FolderPrediction, type FolderSize, type Listing } from "../api";
 import {
   ICON_PX,
   VIEW_LEVELS,
@@ -46,7 +46,7 @@ import { MacAccessHelp } from "./MacAccess";
 import { grantMobileConsent, isMobileConsented, isMobilePath, mobileDeviceRoot } from "../util/mobileConsent";
 import { commandsFor, keyFor } from "../settings/keys";
 import { beginDrag, type DragPayload } from "../dnd";
-import { analyzeLocation, archiveUrl, insideArchive, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, baseName, joinPath, parentPath, remoteLabel, splitArchive } from "../util/path";
+import { analyzeLocation, archiveUrl, insideArchive, isAppLocation, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, baseName, joinPath, parentPath, remoteLabel, splitArchive } from "../util/path";
 import { classifyRemoteFile } from "../util/remoteFileKind";
 import { useTerminal } from "../terminal/state";
 import { takeSelection } from "../util/unload";
@@ -99,6 +99,7 @@ let listTickets = 0;
 
 export function FileView({ path }: { path: string }) {
   const settings = useStore((s) => s.settings)!;
+  const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
   const version = useStore((s) => s.dirVersion[path] ?? 0);
   const clipboard = useStore((s) => s.clipboard);
   const pins = useStore((s) => s.pins);
@@ -252,8 +253,10 @@ export function FileView({ path }: { path: string }) {
   }, [path, version, settings.general.showHidden, progressive]);
 
   const prevNavPath = useRef<string | null>(null);
+  const previousFolderRef = useRef<string | null>(null);
   useEffect(() => {
     if (prevNavPath.current !== null && prevNavPath.current !== path) {
+      previousFolderRef.current = prevNavPath.current;
       bumpThumbGeneration();
       void api.thumbsCancelGeneration().then(syncThumbGeneration).catch(() => {});
     }
@@ -271,6 +274,30 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => () => useStore.setState({ selecting: false }), []);
 
   const current = listing?.path === path ? listing : null;
+
+  const predictionsOn = adv<boolean>(settings, "cache.predictions") && budgetIntensity > 10 && !isAppLocation(path);
+  const [prediction, setPrediction] = useState<FolderPrediction | null>(null);
+  const [dismissedPredict, setDismissedPredict] = useState(false);
+  useEffect(() => {
+    setDismissedPredict(false);
+    setPrediction(null);
+  }, [path]);
+  useEffect(() => {
+    if (!current || loading || !predictionsOn) {
+      setPrediction(null);
+      return;
+    }
+    let alive = true;
+    void api
+      .predictForFolder(current.path, previousFolderRef.current, 4)
+      .then((res) => {
+        if (alive) setPrediction(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [current, loading, predictionsOn]);
 
   // ---- Folder sizes: measured in the background, shown as they arrive -----
   const wantSizes = adv<boolean>(settings, "files.folderSizes");
@@ -568,7 +595,6 @@ export function FileView({ path }: { path: string }) {
   const colWidth = (id: string) => (id === "name" ? nameWidth : widthFor(id));
   const rowsWidth = mobile ? width : nameWidth + othersWidth;
   const overscanRows = adv<number>(settings, "perf.overscanRows");
-  const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
   const baseThumbDelayMs = adv<number>(settings, "perf.thumbDelayMs");
   const velocityTracker = useRef(new ScrollVelocityTracker());
   const scrollDecayTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1534,6 +1560,48 @@ export function FileView({ path }: { path: string }) {
           onClose={() => setGroup(null)}
           onApply={(names) => setSelected(group === "select" ? new Set([...selected, ...names]) : new Set([...selected].filter((n) => !names.includes(n))))}
         />
+      )}
+      {!dismissedPredict && prediction && (prediction.files.length > 0 || (prediction.deviated && prediction.folders.length > 0)) && (
+        <div className="predict-bar" role="region" aria-label="Suggested items">
+          <span className="predict-label">
+            {prediction.deviated ? "Off usual path · likely files" : "Likely next"}
+          </span>
+          <div className="predict-chips">
+            {prediction.files.slice(0, 4).map((f) => (
+              <button
+                key={f.path}
+                type="button"
+                className="predict-chip"
+                title={`${f.reason} (${Math.round(f.confidence * 100)}%)`}
+                onClick={() => void openFile(f.path)}
+              >
+                <Icon name="file" size={12} />
+                <span>{f.name}</span>
+              </button>
+            ))}
+            {prediction.folders.slice(0, 2).map((d) => (
+              <button
+                key={d.path}
+                type="button"
+                className="predict-chip"
+                title={`${d.reason} (${Math.round(d.confidence * 100)}%)`}
+                onClick={() => navigate(d.path)}
+              >
+                <Icon name="folderOpen" size={12} />
+                <span>{d.name}</span>
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="predict-dismiss"
+            aria-label="Hide suggestions"
+            title="Hide suggestions for this folder"
+            onClick={() => setDismissedPredict(true)}
+          >
+            ×
+          </button>
+        </div>
       )}
       <div
         ref={scroller}

@@ -1086,6 +1086,9 @@ export const api = {
   sshCredentialsClear: (clearKeys: boolean) => invoke<SavedServer[]>("ssh_credentials_clear", { clearKeys }),
   prefetch: (paths: string[]) => invoke<void>("prefetch", { paths }),
   recordVisit: (from: string | null, to: string) => invoke<string[]>("record_visit", { from, to }),
+  predictForFolder: (path: string, from: string | null, limit?: number) =>
+    invoke<FolderPrediction>("predict_for_folder", { path, from, limit }),
+  accessProfile: () => invoke<AccessProfileSummary>("access_profile"),
   statMany: (paths: string[]) => invoke<LiveStat[]>("stat_many", { paths }),
   getDetails: (path: string) => invoke<Details>("get_details", { path }),
   getPermissions: (path: string) => invoke<FilePermissions>("get_permissions", { path }),
@@ -1750,4 +1753,58 @@ export interface PrivilegedMetrics {
   thermalZones: AdminThermalZone[];
   gpuAdapters: AdminGpuMetric[];
   notes: string[];
+}
+
+export interface PredictedFile {
+  path: string;
+  name: string;
+  confidence: number;
+  reason: string;
+}
+
+export interface PredictedFolder {
+  path: string;
+  name: string;
+  confidence: number;
+  reason: string;
+}
+
+export interface FolderPrediction {
+  deviated: boolean;
+  folders: PredictedFolder[];
+  files: PredictedFile[];
+}
+
+export interface ProfileItem {
+  path: string;
+  name: string;
+  parent: string;
+  score: number;
+  hits: number;
+  sharePct: number;
+}
+
+export interface ProfileTransition {
+  from: string;
+  to: string;
+  probability: number;
+  score: number;
+}
+
+export interface ProfileExtension {
+  ext: string;
+  score: number;
+  sharePct: number;
+}
+
+export interface AccessProfileSummary {
+  totalFolderVisits: number;
+  totalFileOpens: number;
+  trackedFolders: number;
+  trackedFiles: number;
+  trackedTransitions: number;
+  topFolders: ProfileItem[];
+  topFiles: ProfileItem[];
+  topTransitions: ProfileTransition[];
+  topExtensions: ProfileExtension[];
 }

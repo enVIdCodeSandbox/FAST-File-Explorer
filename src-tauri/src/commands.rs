@@ -303,12 +303,14 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         let now_u64 = now_secs().max(0) as u64;
 
         if remember {
+            let intensity = st.budget.read().intensity;
             let mut hit = st.listings.lock().get_ram(Path::new(&path), show_hidden, now_u64);
             if hit.is_none() && disk_enabled {
                 if let Some((disk_entries, src, saved_at, fresh)) =
                     fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &path, show_hidden, ttl_secs, now_u64)
                 {
-                    st.listings.lock().put_with(&path, disk_entries.clone(), show_hidden, src, saved_at, false);
+                    let prio = listing_priority(&st, &path, intensity, now_u64 as i64);
+                    st.listings.lock().put_with_priority(&path, disk_entries.clone(), show_hidden, src, saved_at, false, prio);
                     st.mark_cache_write("listings");
                     hit = Some((disk_entries, fresh));
                 }
@@ -316,7 +318,8 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             if hit.is_none() && source_kind == fast_core::foldercache::SourceKind::Local {
                 if let Some(idx_entries) = st.index.read().direct_children(Path::new(&path), show_hidden) {
                     let entries = Arc::new(idx_entries);
-                    st.listings.lock().put_with(&path, entries.clone(), show_hidden, source_kind, now_u64, false);
+                    let prio = listing_priority(&st, &path, intensity, now_u64 as i64);
+                    st.listings.lock().put_with_priority(&path, entries.clone(), show_hidden, source_kind, now_u64, false, prio);
                     st.mark_cache_write("listings");
                     hit = Some((entries, false));
                 }
@@ -342,7 +345,8 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                         if entry::fingerprint(&fresh_vec) != entry::fingerprint(&shown) {
                             let fresh_arc = Arc::new(fresh_vec);
                             let now2 = now_secs().max(0) as u64;
-                            st2.listings.lock().put_with(&path2, fresh_arc.clone(), show_hidden, source_kind, now2, true);
+                            let prio = listing_priority(&st2, &path2, st2.budget.read().intensity, now2 as i64);
+                            st2.listings.lock().put_with_priority(&path2, fresh_arc.clone(), show_hidden, source_kind, now2, true, prio);
                             schedule_folder_cache_flush(&st2);
                             if !is_remote_src {
                                 note_index_change(&st2, &[PathBuf::from(&path2)]);
@@ -362,7 +366,8 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                 crate::remote::list(&st, &path)?
             };
             if remember {
-                st.listings.lock().put_with(&path, res.entries.clone(), show_hidden, source_kind, now_u64, true);
+                let prio = listing_priority(&st, &path, st.budget.read().intensity, now_u64 as i64);
+                st.listings.lock().put_with_priority(&path, res.entries.clone(), show_hidden, source_kind, now_u64, true, prio);
                 schedule_folder_cache_flush(&st);
             }
             return Ok(res);
@@ -390,7 +395,8 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         };
         let entries = Arc::new(entries);
         if remember {
-            st.listings.lock().put_with(&path, entries.clone(), show_hidden, source_kind, now_u64, true);
+            let prio = listing_priority(&st, &path, st.budget.read().intensity, now_u64 as i64);
+            st.listings.lock().put_with_priority(&path, entries.clone(), show_hidden, source_kind, now_u64, true, prio);
             schedule_folder_cache_flush(&st);
         }
         if streamed {
@@ -406,6 +412,40 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
     }
     fast_core::telemetry::finish_guard(op, &result);
     result
+}
+
+fn listing_priority(st: &Shared, path: &str, intensity: u8, now: i64) -> f64 {
+    if intensity >= 95 || !advanced_bool(st, "cache.predictions", true) {
+        return 0.0;
+    }
+    st.predictor.lock().folder_priority(path, None, now)
+}
+
+fn trim_listings_smart(st: &Shared, keep: usize) {
+    if keep == 0 {
+        st.listings.lock().trim_ram(0);
+        return;
+    }
+    let now = now_secs();
+    let smart_on = st.budget.read().intensity < 95 && advanced_bool(st, "cache.predictions", true);
+    if !smart_on {
+        st.listings.lock().trim_ram(keep);
+        return;
+    }
+    let boosted: std::collections::HashMap<String, f64> = {
+        let p = st.predictor.lock();
+        p.top_cache_targets(None, 128, now)
+            .into_iter()
+            .map(|dir| {
+                let sc = p.folder_priority(&dir, None, now);
+                (fast_core::foldercache::norm_key(&dir), sc)
+            })
+            .collect()
+    };
+    st.listings.lock().trim_ram_with_scores(keep, |path| {
+        let k = fast_core::foldercache::norm_key(path);
+        boosted.get(&k).copied().unwrap_or(0.0)
+    });
 }
 
 /// Warm the listing cache for folders the user is likely to open next.
@@ -429,8 +469,9 @@ fn prefetch_now(st: &Shared, paths: Vec<String>) {
         (b.prefetch_limit.max(1), b.intensity)
     };
     let max_entries = if intensity >= 80 { 100_000 } else { 20_000 };
+    let now = now_secs();
     for path in paths.into_iter().take(limit) {
-        let p = PathBuf::from(path);
+        let p = PathBuf::from(&path);
         if st.listings.lock().contains(&p) || cache_off(st, &p) || on_network(st, &p) || !bg_ok(st, &p) {
             continue;
         }
@@ -438,13 +479,15 @@ fn prefetch_now(st: &Shared, paths: Vec<String>) {
             // Huge folders are not worth holding speculatively unless memory budget allows it.
             if entries.len() <= max_entries {
                 let path_str = p.to_string_lossy().into_owned();
-                st.listings.lock().put_with(
+                let prio = listing_priority(st, &path_str, intensity, now);
+                st.listings.lock().put_with_priority(
                     &path_str,
                     Arc::new(entries),
                     show_hidden,
                     fast_core::foldercache::SourceKind::Local,
-                    now_secs().max(0) as u64,
+                    now.max(0) as u64,
                     true,
+                    prio,
                 );
                 schedule_folder_cache_flush(st);
             }
@@ -453,7 +496,7 @@ fn prefetch_now(st: &Shared, paths: Vec<String>) {
 }
 
 /// Record a navigation and return the folders most likely to be opened next.
-/// Their listings are warmed in the background.
+/// Their listings are warmed in the background, blended with top profile folders.
 #[tauri::command]
 pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: String) -> CmdResult<Vec<String>> {
     let st = state.inner().clone();
@@ -466,10 +509,26 @@ pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: St
         }
         let from = from.filter(|f| !cache_off(&st, Path::new(f)));
         let now = now_secs();
-        let predictions = {
+        let (prefetch_on, prefetch_limit, intensity) = {
+            let b = st.budget.read();
+            (b.prefetch, b.prefetch_limit.max(1), b.intensity)
+        };
+        let (predictions, warm_targets) = {
             let mut p = st.predictor.lock();
             p.record(from.as_deref(), &to, now);
-            p.predict(&to, 4, now)
+            let direct = p.predict(&to, 4, now);
+            let targets = if intensity >= 95 {
+                direct.clone()
+            } else {
+                let mut merged = direct.clone();
+                for t in p.top_cache_targets(Some(&to), prefetch_limit.saturating_mul(2), now) {
+                    if t != to && !merged.contains(&t) {
+                        merged.push(t);
+                    }
+                }
+                merged
+            };
+            (direct, targets)
         };
         if st.visits_since_save.fetch_add(1, Ordering::Relaxed) % 20 == 19 {
             let bytes = st.predictor.lock().save_bytes().ok();
@@ -478,14 +537,88 @@ pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: St
                 st.mark_cache_write("predictions");
             }
         }
-        if st.budget.read().prefetch {
-            // The folder just opened is being listed right now; warm the next ones after it.
+        if prefetch_on {
+            // The folder just opened is being listed right now; warm the next/profile targets after it.
             std::thread::sleep(std::time::Duration::from_millis(300));
-            prefetch_now(&st, predictions.clone());
+            prefetch_now(&st, warm_targets);
         }
         Ok(predictions)
     })
     .await
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderPrediction {
+    deviated: bool,
+    folders: Vec<fast_core::predict::PredictedFolder>,
+    files: Vec<fast_core::predict::PredictedFile>,
+}
+
+/// Predict likely next folders and likely files inside `path`, using cold-folder
+/// extension/recency heuristics when the user deviates from their usual pattern.
+#[tauri::command]
+pub async fn predict_for_folder(
+    state: State<'_, Shared>,
+    path: String,
+    from: Option<String>,
+    limit: Option<usize>,
+) -> CmdResult<FolderPrediction> {
+    let st = state.inner().clone();
+    blocking(move || {
+        if !advanced_bool(&st, "cache.predictions", true) || st.budget.read().intensity <= 10 {
+            return Ok(FolderPrediction::default());
+        }
+        if cache_off(&st, Path::new(&path)) {
+            return Ok(FolderPrediction::default());
+        }
+        let show_hidden = st.settings.read().general.show_hidden;
+        let ttl_secs = advanced_u64(&st, "cache.tempTtlSecs", 600);
+        let now = now_secs();
+        let now_u64 = now.max(0) as u64;
+        let entries = {
+            let mut ram = st.listings.lock();
+            ram.get_ram(Path::new(&path), show_hidden, now_u64).map(|(e, _)| e)
+        }
+        .or_else(|| {
+            if advanced_bool(&st, "cache.persistentListings", true) {
+                fast_core::foldercache::read_disk_entry(
+                    &st.paths.folder_cache,
+                    &path,
+                    show_hidden,
+                    ttl_secs,
+                    now_u64,
+                )
+                .map(|(e, _, _, _)| e)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+
+        let lim = limit.unwrap_or(4).clamp(1, 12);
+        let (deviated, raw_folders, files) = {
+            let p = st.predictor.lock();
+            let deviated = p.is_deviation(from.as_deref(), &path, now);
+            let raw_folders = p.predict_folders_scored(&path, lim * 2, now);
+            let files = p.predict_files(&path, &entries, deviated, lim, now);
+            (deviated, raw_folders, files)
+        };
+        let folders: Vec<_> = raw_folders
+            .into_iter()
+            .filter(|f| Path::new(&f.path).is_dir())
+            .take(lim)
+            .collect();
+        Ok(FolderPrediction { deviated, folders, files })
+    })
+    .await
+}
+
+/// Inspectable summary of the learned folder/file/extension access profile.
+#[tauri::command]
+pub async fn access_profile(state: State<'_, Shared>) -> CmdResult<fast_core::predict::AccessProfileSummary> {
+    let st = state.inner().clone();
+    blocking(move || Ok(st.predictor.lock().profile_summary(now_secs()))).await
 }
 
 /// The folders opened most often under the person's own rules (how far back, time open against times opened, how many
@@ -2811,46 +2944,74 @@ pub async fn create_item(
     .await
 }
 
+fn note_file_opened(st: &Shared, path: &str) {
+    if !advanced_bool(st, "cache.predictions", true) || cache_off(st, Path::new(path)) {
+        return;
+    }
+    let st2 = st.clone();
+    let path2 = path.to_string();
+    st.pools.background_io().spawn(move || {
+        let now = now_secs();
+        let parent = Path::new(&path2).parent().and_then(|p| p.to_str()).map(str::to_string);
+        {
+            let mut p = st2.predictor.lock();
+            p.record_file_open(&path2, parent.as_deref(), now);
+        }
+        st2.mark_cache_write("predictions");
+        if st2.visits_since_save.fetch_add(1, Ordering::Relaxed) % 10 == 9 {
+            let bytes = st2.predictor.lock().save_bytes().ok();
+            if let Some(bytes) = bytes {
+                let _ = fast_core::predict::Predictor::write_save_bytes(&st2.paths.predictor, &bytes);
+            }
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn open_item(state: State<'_, Shared>, path: String) -> CmdResult<Option<String>> {
     let _op = fast_core::telemetry::begin("open_item", || path.clone());
     let st = state.inner().clone();
     blocking(move || {
         guard(&st, &path)?;
-        // The order: the app set for this kind of file, then what the system itself does with it,
-        // then the program that suits it best, and only when there is none the chooser.
         if !path.contains("://") && !Path::new(&path).exists() {
             return Err(format!("Cannot find '{}'.", path));
         }
         let local = !path.contains("://") && Path::new(&path).exists();
-        // A program chosen with "Always" here, or a `.ts` that is video: the app knows these better than the extension does.
-        if local {
-            if let Some(res) = fast_core::openwith::open_special(Path::new(&path)) {
-                return res.map(|()| None).map_err(err);
-            }
-        }
-        let why = if !local {
-            None
-        } else if let fast_core::openwith::Check::Missing(why) = fast_core::openwith::check(Path::new(&path)) {
-            Some(why)
-        } else {
-            // Something is set (or the system will decide): let the system open it.
-            match platform::open_path(Path::new(&path)) {
-                Ok(()) => return Ok(None),
-                Err(e) => Some(format!("The system could not open this file ({}).", err(e))),
-            }
-        };
-        if let Some(why) = why {
-            let choices = fast_core::openwith::choices_without_icons(Path::new(&path));
-            if let Some(app) = fast_core::openwith::likely_app(&choices) {
-                if fast_core::openwith::open_with(Path::new(&path), &app.id, false).is_ok() {
-                    return Ok(Some(app.name));
+        let res: CmdResult<Option<String>> = (|| {
+            // The order: the app set for this kind of file, then what the system itself does with it,
+            // then the program that suits it best, and only when there is none the chooser.
+            if local {
+                if let Some(res) = fast_core::openwith::open_special(Path::new(&path)) {
+                    return res.map(|()| None).map_err(err);
                 }
             }
-            return Err(format!("no-handler:{why}"));
+            let why = if !local {
+                None
+            } else if let fast_core::openwith::Check::Missing(why) = fast_core::openwith::check(Path::new(&path)) {
+                Some(why)
+            } else {
+                // Something is set (or the system will decide): let the system open it.
+                match platform::open_path(Path::new(&path)) {
+                    Ok(()) => return Ok(None),
+                    Err(e) => Some(format!("The system could not open this file ({}).", err(e))),
+                }
+            };
+            if let Some(why) = why {
+                let choices = fast_core::openwith::choices_without_icons(Path::new(&path));
+                if let Some(app) = fast_core::openwith::likely_app(&choices) {
+                    if fast_core::openwith::open_with(Path::new(&path), &app.id, false).is_ok() {
+                        return Ok(Some(app.name));
+                    }
+                }
+                return Err(format!("no-handler:{why}"));
+            }
+            platform::open_path(Path::new(&path)).map_err(err)?;
+            Ok(None)
+        })();
+        if res.is_ok() && local {
+            note_file_opened(&st, &path);
         }
-        platform::open_path(Path::new(&path)).map_err(err)?;
-        Ok(None)
+        res
     })
     .await
 }
@@ -3136,7 +3297,7 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
                 } else {
                     8
                 };
-                st.listings.lock().trim_ram(keep);
+                trim_listings_smart(st, keep);
             }
             trimmed_ram = true;
         }
@@ -3819,7 +3980,7 @@ pub async fn webview_memory_hint(
             blocking(move || {
                 schedule_folder_cache_flush(&st);
                 let keep = if st.budget.read().intensity >= 75 { 64 } else { 16 };
-                st.listings.lock().trim_ram(keep);
+                trim_listings_smart(&st, keep);
                 fast_core::browse::clear_cache();
                 fast_core::proc::trim_memory();
                 Ok(())
@@ -4033,12 +4194,16 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
         }
         "predictions" => {
             let (disk, _) = disk_footprint(&st.paths.predictor);
+            let (mem, items) = {
+                let p = st.predictor.lock();
+                (p.memory_bytes() as u64, p.item_count() as u64)
+            };
             make(
-                "Folder predictions",
-                "Which folders you tend to open next, used to prepare them early.",
+                "Access profile & predictions",
+                "Your learned folder & file access map, used to smart-cache likely folders and suggest likely files.",
                 disk,
-                0,
-                0,
+                mem,
+                items,
                 false,
             )
         }

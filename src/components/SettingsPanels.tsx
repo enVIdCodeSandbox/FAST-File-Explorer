@@ -3,7 +3,7 @@
 
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Fragment, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, type CopyMethod, type MethodsReport, type DefaultFmStatus, type ForgetReport, type Asset, type AssetKind, type CacheEntry, type CustomAction, type UserCommand, type HistoryInfo, type CrashLog } from "../api";
+import { api, type AccessProfileSummary, type CopyMethod, type MethodsReport, type DefaultFmStatus, type ForgetReport, type Asset, type AssetKind, type CacheEntry, type CustomAction, type UserCommand, type HistoryInfo, type CrashLog } from "../api";
 import { KEYS_OFF, KEY_COMMANDS, KEY_GROUPS, MOUSE_BINDABLE, PICKER_KEYS, clashesOf, comboFrom, comboOf, commandById, keyFor, mouseComboOf, offList, piecesOf, type KeyCommand, type Pieces } from "../settings/keys";
 import { adv } from "../settings/advanced";
 import { ask, useStore } from "../store";
@@ -682,11 +682,151 @@ function ClearConfirmBox({
   );
 }
 
+function AccessProfileDrawer({
+  entry,
+  onAskClear,
+  refreshSignal,
+}: {
+  entry: CacheEntry;
+  onAskClear: (entry: CacheEntry) => void;
+  refreshSignal: number;
+}) {
+  const [profile, setProfile] = useState<AccessProfileSummary | null>(null);
+  const [busy, setBusy] = useState(true);
+
+  const loadProfile = useCallback(() => {
+    setBusy(true);
+    void api
+      .accessProfile()
+      .then((res) => setProfile(res))
+      .catch(() => {})
+      .finally(() => setBusy(false));
+  }, []);
+
+  useEffect(() => {
+    loadProfile();
+  }, [loadProfile, refreshSignal]);
+
+  const empty =
+    !profile ||
+    (profile.topFolders.length === 0 &&
+      profile.topFiles.length === 0 &&
+      profile.topTransitions.length === 0 &&
+      profile.topExtensions.length === 0);
+
+  return (
+    <tr className="storage-profile-row" data-cache-profile>
+      <td colSpan={5}>
+        <div className="storage-profile-drawer">
+          <div className="storage-profile-head">
+            <div>
+              <strong>Learned access profile</strong>
+              {profile && (
+                <span className="muted">
+                  {" "}
+                  · {formatCount(profile.totalFolderVisits)} folder opens · {formatCount(profile.totalFileOpens)} file opens ·{" "}
+                  {formatCount(profile.trackedFolders)} folders · {formatCount(profile.trackedFiles)} files ·{" "}
+                  {formatCount(profile.trackedTransitions)} pathways
+                </span>
+              )}
+            </div>
+            <div className="storage-profile-actions">
+              <button type="button" className="secondary" disabled={busy} onClick={loadProfile}>
+                {busy ? "Refreshing…" : "Refresh"}
+              </button>
+              <button type="button" className="secondary" onClick={() => onAskClear(entry)}>
+                Clear access profile
+              </button>
+            </div>
+          </div>
+
+          {empty ? (
+            <p className="muted">
+              No access profile recorded yet. Browse folders and open files to build your predictive cache map.
+            </p>
+          ) : (
+            <div className="storage-profile-grid">
+              <div className="storage-profile-card">
+                <h5>Most likely folders</h5>
+                {profile.topFolders.length === 0 ? (
+                  <p className="muted">None recorded yet.</p>
+                ) : (
+                  <ul>
+                    {profile.topFolders.slice(0, 6).map((f) => (
+                      <li key={f.path} title={f.path}>
+                        <span className="profile-item-name">{f.name || f.path}</span>
+                        <span className="muted">{f.sharePct.toFixed(0)}%</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="storage-profile-card">
+                <h5>Most likely files</h5>
+                {profile.topFiles.length === 0 ? (
+                  <p className="muted">None recorded yet.</p>
+                ) : (
+                  <ul>
+                    {profile.topFiles.slice(0, 6).map((f) => (
+                      <li key={f.path} title={f.path}>
+                        <span className="profile-item-name">{f.name}</span>
+                        <span className="muted">{formatCount(f.hits)}×</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="storage-profile-card">
+                <h5>Navigation pathways</h5>
+                {profile.topTransitions.length === 0 ? (
+                  <p className="muted">None recorded yet.</p>
+                ) : (
+                  <ul>
+                    {profile.topTransitions.slice(0, 6).map((t, i) => (
+                      <li key={`${t.from}->${t.to}-${i}`} title={`${t.from} → ${t.to}`}>
+                        <span className="profile-item-name">
+                          {(t.from.split(/[\\/]/).filter(Boolean).pop() ?? t.from)} → {(t.to.split(/[\\/]/).filter(Boolean).pop() ?? t.to)}
+                        </span>
+                        <span className="muted">{t.probability.toFixed(0)}%</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="storage-profile-card">
+                <h5>Preferred file types</h5>
+                {profile.topExtensions.length === 0 ? (
+                  <p className="muted">None recorded yet.</p>
+                ) : (
+                  <ul>
+                    {profile.topExtensions.slice(0, 6).map((x) => (
+                      <li key={x.ext}>
+                        <span className="profile-item-name">.{x.ext}</span>
+                        <span className="muted">{x.sharePct.toFixed(0)}%</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
 const StorageRow = memo(function StorageRow({
   id,
   store,
   confirming,
   clearingBusy,
+  profileOpen,
+  profileRefresh,
+  onToggleProfile,
   onAskClear,
   onConfirmClear,
   onCancelClear,
@@ -695,6 +835,9 @@ const StorageRow = memo(function StorageRow({
   store: StorageActivityStore;
   confirming: boolean;
   clearingBusy: boolean;
+  profileOpen: boolean;
+  profileRefresh: number;
+  onToggleProfile?: () => void;
   onAskClear: (entry: CacheEntry) => void;
   onConfirmClear: () => void;
   onCancelClear: () => void;
@@ -707,7 +850,20 @@ const StorageRow = memo(function StorageRow({
         <th scope="row">
           {entry.label}
           <span className="muted">{entry.description}</span>
-          <StorageRowActivityToggle id={id} store={store} />
+          <div className="storage-row-tools">
+            <StorageRowActivityToggle id={id} store={store} />
+            {id === "predictions" && onToggleProfile && (
+              <button
+                type="button"
+                className="storage-activity-toggle"
+                aria-expanded={profileOpen}
+                onClick={onToggleProfile}
+              >
+                <span>{profileOpen ? "Hide profile" : "View profile"}</span>
+                <span className="storage-activity-chev" aria-hidden="true">{profileOpen ? "▾" : "▸"}</span>
+              </button>
+            )}
+          </div>
         </th>
         <StorageMetricCell id={id} col="disk" store={store} />
         <StorageMetricCell id={id} col="memory" store={store} />
@@ -719,6 +875,9 @@ const StorageRow = memo(function StorageRow({
         </td>
       </tr>
       <StorageRowExpandedDrawer id={id} store={store} />
+      {id === "predictions" && profileOpen && (
+        <AccessProfileDrawer entry={entry} onAskClear={onAskClear} refreshSignal={profileRefresh} />
+      )}
       {confirming && (
         <tr className="storage-confirm-row" data-cache-confirm={id}>
           <td colSpan={5}>
@@ -757,6 +916,8 @@ export function StoragePanel() {
   const [history, setHistory] = useState<HistoryInfo | null>(null);
   const [pendingClear, setPendingClear] = useState<CacheEntry | "all" | null>(null);
   const [clearingBusy, setClearingBusy] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileRefresh, setProfileRefresh] = useState(0);
   const { showToast } = useStore.getState();
 
   const reload = useCallback(() => {
@@ -768,6 +929,7 @@ export function StoragePanel() {
       })
       .catch((e) => showToast(String(e)));
     void api.historyInfo().then(setHistory).catch(() => {});
+    setProfileRefresh((n) => n + 1);
   }, [activityStore, showToast]);
 
   useEffect(() => {
@@ -897,6 +1059,9 @@ export function StoragePanel() {
               store={activityStore}
               confirming={!!pendingClear && pendingClear !== "all" && pendingClear.id === id}
               clearingBusy={clearingBusy}
+              profileOpen={id === "predictions" && profileOpen}
+              profileRefresh={profileRefresh}
+              onToggleProfile={id === "predictions" ? () => setProfileOpen((v) => !v) : undefined}
               onAskClear={(entry) => askClear(entry)}
               onConfirmClear={() => void executeClear()}
               onCancelClear={() => setPendingClear(null)}

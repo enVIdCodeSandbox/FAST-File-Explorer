@@ -70,7 +70,7 @@ const CLEAR_EFFECTS: Record<string, string> = {
   sizes: "Erases remembered subfolder sizes. Sizes will be recalculated in the background the next time you open those folders.",
   usage: "Removes saved Disk Usage treemap snapshots. Future Disk Usage opens will re-scan folders from scratch.",
   history: "Clears past transfer speed history used to predict copy ETAs and choose copy methods. Starts learning again from future transfers.",
-  predictions: "Erases learned navigation habits used to preload folders ahead of opening them.",
+  predictions: "Erases your learned folder & file access profile, file-type habits, and navigation pathways used for smart caching and quick suggestions.",
   hardware: "Deletes the cached hardware summary shown on the About page; it is recreated automatically next time it is opened.",
   scratch: "Removes temporary staging files left behind by administrator operations.",
 };

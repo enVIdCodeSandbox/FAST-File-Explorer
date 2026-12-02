@@ -97,6 +97,7 @@ struct RamEntry {
     show_hidden: bool,
     cached_at_secs: u64,
     stamp: u64,
+    priority: f64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -176,6 +177,36 @@ impl FolderCache {
         }
     }
 
+    /// Evict lowest-retention RAM entries using both recency and a predictive access score.
+    pub fn trim_ram_with_scores<F: Fn(&str) -> f64>(&mut self, max_dirs: usize, score_fn: F) {
+        if max_dirs == 0 {
+            self.ram.clear();
+            return;
+        }
+        let clock = self.clock.max(1) as f64;
+        while self.ram.len() > max_dirs {
+            let Some(drop_key) = self
+                .ram
+                .iter()
+                .map(|(k, e)| {
+                    let recency = (e.stamp as f64) / clock;
+                    let pred = score_fn(&e.display_path).max(e.priority).max(0.0);
+                    let retention = recency * 0.35 + (pred / (1.0 + pred)) * 0.65;
+                    (k, retention, e.stamp)
+                })
+                .min_by(|a, b| {
+                    a.1.partial_cmp(&b.1)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.2.cmp(&b.2))
+                })
+                .map(|(k, _, _)| k.clone())
+            else {
+                break;
+            };
+            self.ram.remove(&drop_key);
+        }
+    }
+
     /// Look up in Tier 1 RAM. Returns `(entries, is_fresh_within_ttl)`.
     /// Even expired entries are returned so UI renders immediately while revalidating in background.
     pub fn get_ram(&mut self, path: &Path, show_hidden: bool, now_secs: u64) -> Option<(Arc<Vec<FileEntry>>, bool)> {
@@ -214,6 +245,19 @@ impl FolderCache {
         now_secs: u64,
         mark_dirty: bool,
     ) {
+        self.put_with_priority(path, entries, show_hidden, source, now_secs, mark_dirty, 0.0);
+    }
+
+    pub fn put_with_priority(
+        &mut self,
+        path: &str,
+        entries: Arc<Vec<FileEntry>>,
+        show_hidden: bool,
+        source: SourceKind,
+        now_secs: u64,
+        mark_dirty: bool,
+        priority: f64,
+    ) {
         let k = norm_key(path);
         if self.max_dirs > 0 {
             self.clock += 1;
@@ -225,9 +269,14 @@ impl FolderCache {
                     show_hidden,
                     cached_at_secs: now_secs,
                     stamp: self.clock,
+                    priority,
                 },
             );
-            self.trim_ram(self.max_dirs);
+            if priority > 0.0 || self.ram.values().any(|e| e.priority > 0.0) {
+                self.trim_ram_with_scores(self.max_dirs, |_| 0.0);
+            } else {
+                self.trim_ram(self.max_dirs);
+            }
         }
         if mark_dirty && self.disk_enabled && self.disk_dir.is_some() {
             self.dirty.insert(
@@ -489,5 +538,21 @@ mod tests {
         assert_eq!(gone, 1);
         assert!(read_disk_entry(&disk_dir, "/drop/sub", false, 300, 10).is_none());
         assert!(read_disk_entry(&disk_dir, "/keep/a", false, 300, 10).is_some());
+    }
+
+    #[test]
+    fn smart_trim_keeps_high_priority_predicted_folders_over_one_off_visits() {
+        let mut fc = FolderCache::new(10, 300, None, false, 0);
+        let e = Arc::new(vec![mk_entry("a.txt", 1)]);
+        // Old, frequently accessed folder vs two newer one-off folders.
+        fc.put_with_priority("/frequent/work", e.clone(), false, SourceKind::Local, 10, false, 20.0);
+        fc.put_with_priority("/oneoff/recent1", e.clone(), false, SourceKind::Local, 20, false, 0.0);
+        fc.put_with_priority("/oneoff/recent2", e, false, SourceKind::Local, 30, false, 0.0);
+
+        fc.trim_ram_with_scores(2, |p| if p == "/frequent/work" { 20.0 } else { 0.0 });
+        assert_eq!(fc.len(), 2);
+        assert!(fc.contains(Path::new("/frequent/work")));
+        assert!(fc.contains(Path::new("/oneoff/recent2")));
+        assert!(!fc.contains(Path::new("/oneoff/recent1")));
     }
 }
