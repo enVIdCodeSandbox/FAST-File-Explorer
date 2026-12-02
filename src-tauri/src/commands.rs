@@ -245,6 +245,7 @@ fn cache_source_allowed(
 }
 
 fn schedule_folder_cache_flush(st: &Shared) {
+    st.mark_cache_write("listings");
     static ARMED: AtomicBool = AtomicBool::new(false);
     if ARMED.swap(true, Ordering::AcqRel) {
         return;
@@ -265,6 +266,7 @@ fn schedule_folder_cache_flush(st: &Shared) {
                 break;
             }
             let _ = fast_core::foldercache::flush_items_to_disk(&st2.paths.folder_cache, &batch, max_bytes);
+            st2.mark_cache_write("listings");
         }
     });
 }
@@ -307,6 +309,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                     fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &path, show_hidden, ttl_secs, now_u64)
                 {
                     st.listings.lock().put_with(&path, disk_entries.clone(), show_hidden, src, saved_at, false);
+                    st.mark_cache_write("listings");
                     hit = Some((disk_entries, fresh));
                 }
             }
@@ -314,6 +317,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                 if let Some(idx_entries) = st.index.read().direct_children(Path::new(&path), show_hidden) {
                     let entries = Arc::new(idx_entries);
                     st.listings.lock().put_with(&path, entries.clone(), show_hidden, source_kind, now_u64, false);
+                    st.mark_cache_write("listings");
                     hit = Some((entries, false));
                 }
             }
@@ -471,6 +475,7 @@ pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: St
             let bytes = st.predictor.lock().save_bytes().ok();
             if let Some(bytes) = bytes {
                 let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
+                st.mark_cache_write("predictions");
             }
         }
         if st.budget.read().prefetch {
@@ -700,8 +705,16 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
         slot.store(true, Ordering::Relaxed);
         *slot = cancel.clone();
     }
+    st.cache_activity.sizes_busy.fetch_add(1, Ordering::Relaxed);
     let pool = st.pools.background_io();
     pool.spawn(move || {
+        struct SizesBusyGuard(Shared);
+        impl Drop for SizesBusyGuard {
+            fn drop(&mut self) {
+                self.0.cache_activity.sizes_busy.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        let _busy_guard = SizesBusyGuard(st.clone());
         // Remembered sizes are shown at once, with no waiting.
         let mut todo: Vec<String> = Vec::new();
         for name in names {
@@ -751,6 +764,7 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
             };
             if let Some(bytes) = bytes {
                 let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
+                st.mark_cache_write("sizes");
             }
         };
         for name in todo {
@@ -767,6 +781,7 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
             }
             if stats.complete && remember {
                 st.folder_sizes.lock().put(&path, stats.total_bytes, stats.files, now_secs().max(0) as u64);
+                st.mark_cache_write("sizes");
             }
             let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name, bytes: stats.total_bytes, files: stats.files, complete: stats.complete, cached: false });
         }
@@ -927,6 +942,7 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
             let made = fast_core::thumbs::from_device(&raw, render_px).map_err(err)?;
             if keep {
                 thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, 2000, &made);
+                st.mark_cache_write("thumbnails");
             }
             if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
         })
@@ -977,6 +993,7 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
             let made = made?;
             if keep {
                 thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, variant, &made);
+                st.mark_cache_write("thumbnails");
             }
             if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
         })
@@ -1040,6 +1057,7 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
         }
     })
     .await?;
+    state.mark_cache_write("thumbnails");
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -1119,7 +1137,9 @@ pub async fn thumbs_prewarm(state: State<'_, Shared>, paths: Vec<String>, size: 
                     max_image_bytes: if kind == Some(thumbs::Kind::Image) { max_bytes } else { 0 },
                     video_percent: advanced_u64(&st2, "thumbs.videoPercent", 10).min(95) as u8,
                 };
-                let _ = thumbs::thumbnail_with(Path::new(&path), size, Some(st2.paths.thumbs.as_path()), &opts);
+                if thumbs::thumbnail_with(Path::new(&path), size, Some(st2.paths.thumbs.as_path()), &opts).is_ok() {
+                    st2.mark_cache_write("thumbnails");
+                }
             });
         }
     });
@@ -1414,6 +1434,8 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     let per_root_threads = (scaled_threads / workers).max(1);
     let cap = budget.index_max_entries;
     let per_root_cap = if cap == 0 { 0 } else { (cap / roots.len().max(1)).max(cap / 3) };
+    st.cache_activity.index_scan_progress.store(0, Ordering::Relaxed);
+    st.mark_cache_write("index");
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -1422,18 +1444,26 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
                 let Some(root) = roots.get(i) else { break };
                 let idx = Index::scan(
                     std::slice::from_ref(root),
-                    &ScanOptions { threads: per_root_threads, max_entries: per_root_cap, skip: index_skip(st), ..Default::default() },
+                    &ScanOptions {
+                        threads: per_root_threads,
+                        max_entries: per_root_cap,
+                        skip: index_skip(st),
+                        progress: Some(&st.cache_activity.index_scan_progress),
+                        ..Default::default()
+                    },
                 );
                 let _ = idx.save(&part_file(st, root));
                 {
                     let mut w = st.index.write();
                     *w = Arc::new(w.with_part(Arc::new(idx)));
                 }
+                st.mark_cache_write("index");
                 publish_index_status(app, st, "scanning");
             });
         }
     });
     st.index_busy.store(false, Ordering::SeqCst);
+    st.mark_cache_write("index");
     publish_index_status(app, st, "ready");
 }
 
@@ -1522,6 +1552,7 @@ fn run_index_updates(app: AppHandle, st: Shared) {
                 changed = true;
             }
             if changed {
+                st.mark_cache_write("index");
                 publish_index_status(&app, &st, "ready");
             }
         }
@@ -1830,6 +1861,7 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
                 let taken_at = now_secs();
                 if !has_complete {
                     let _ = usage::save_snapshot(&st.paths.usage, &root, &analysis, taken_at);
+                    st.mark_cache_write("usage");
                 }
                 let _ = app.emit("analysis-partial", AnalysisResult { path: path.clone(), analysis, taken_at });
             };
@@ -1879,6 +1911,7 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
                     if keep {
                         let _ = usage::save_snapshot(&st.paths.usage, &root, &analysis, taken_at);
                         usage::prune_snapshots(&st.paths.usage, 40, 8 * 1024 * 1024);
+                        st.mark_cache_write("usage");
                     }
                     let _ = app.emit("analysis-done", AnalysisResult { path: path.clone(), analysis, taken_at });
                 }
@@ -2183,6 +2216,7 @@ pub(crate) fn remember_job(st: &Shared, kind: &str, path: &Path, is_move: bool, 
     };
     if let Some(bytes) = bytes {
         let _ = fast_core::history::History::write_save_bytes(&st.paths.history, &bytes);
+        st.mark_cache_write("history");
     }
 }
 
@@ -2205,6 +2239,7 @@ fn remember_transfer(st: &Shared, p: &Progress) {
     };
     if let Some(bytes) = bytes {
         let _ = fast_core::history::History::write_save_bytes(&st.paths.history, &bytes);
+        st.mark_cache_write("history");
     }
 }
 
@@ -3668,6 +3703,185 @@ pub struct CacheEntry {
     /// Clearing it only costs time to rebuild (true) or forgets something
     /// the app learned from you (false).
     rebuildable: bool,
+    /// True while this cache is actively being written or indexed.
+    active: bool,
+}
+
+const CACHE_IDS: [&str; 11] = [
+    "thumbnails",
+    "index",
+    "listings",
+    "iconpacks",
+    "crashlogs",
+    "sizes",
+    "usage",
+    "history",
+    "predictions",
+    "hardware",
+    "scratch",
+];
+
+const CACHE_ACTIVE_WINDOW_MS: u64 = 2500;
+
+fn entry_is_active(st: &crate::state::AppState, id: &str, now_ms: u64) -> bool {
+    if st.cache_activity.is_recent(id, now_ms, CACHE_ACTIVE_WINDOW_MS) {
+        return true;
+    }
+    match id {
+        "index" => st.index_busy.load(Ordering::Relaxed) || !st.index_pending.lock().0.is_empty(),
+        "sizes" => st.cache_activity.sizes_busy.load(Ordering::Relaxed) > 0,
+        "usage" => !st.analyses.lock().is_empty(),
+        _ => false,
+    }
+}
+
+fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Option<CacheEntry> {
+    let active = entry_is_active(st, id, now_ms);
+    let make = |label, description, disk_bytes, memory_bytes, items, rebuildable| CacheEntry {
+        id: CACHE_IDS.iter().copied().find(|&c| c == id).unwrap_or("scratch"),
+        label,
+        description,
+        disk_bytes,
+        memory_bytes,
+        items,
+        rebuildable,
+        active,
+    };
+    Some(match id {
+        "thumbnails" => {
+            let (disk, items) = disk_footprint(&st.paths.thumbs);
+            make(
+                "Thumbnails",
+                "Small previews of pictures, documents and videos, so folders open with previews already there.",
+                disk,
+                0,
+                items,
+                true,
+            )
+        }
+        "index" => {
+            let (disk, _) = disk_footprint(&st.paths.index);
+            let idx = st.index.read().clone();
+            let scan_count = if st.index_busy.load(Ordering::Relaxed) {
+                st.cache_activity.index_scan_progress.load(Ordering::Relaxed)
+            } else {
+                0
+            };
+            make(
+                "Search index",
+                "Names of files on your drives, for instant search. Rebuilt in the background.",
+                disk,
+                idx.memory_bytes() as u64,
+                idx.len().max(scan_count) as u64,
+                true,
+            )
+        }
+        "listings" => {
+            let (disk, _) = disk_footprint(&st.paths.folder_cache);
+            let (items, mem) = {
+                let l = st.listings.lock();
+                (l.len() as u64, l.memory_bytes() as u64)
+            };
+            make(
+                "Folder listings",
+                "Recently opened folders kept in memory and long-term cache so going back or reopening stays instant.",
+                disk,
+                mem,
+                items,
+                true,
+            )
+        }
+        "iconpacks" => {
+            let (disk, items) = fast_core::iconpacks::footprint(&st.paths.icon_packs);
+            make(
+                "Icon collections",
+                "Extra icon sets you installed for the icon picker. Icons already chosen keep working; a collection can be downloaded again. Not removed by \"Clear every cache\".",
+                disk,
+                0,
+                items,
+                true,
+            )
+        }
+        "crashlogs" => {
+            let logs = fast_core::crashlog::list(&st.paths.crash);
+            make(
+                "Crash logs",
+                "Reports written when the app stopped unexpectedly: what it was doing, and basic computer information. Not removed by \"Clear every cache\".",
+                logs.iter().map(|l| l.bytes).sum(),
+                0,
+                logs.len() as u64,
+                true,
+            )
+        }
+        "sizes" => {
+            let (items, mem) = {
+                let c = st.folder_sizes.lock();
+                (c.len() as u64, c.memory_bytes() as u64)
+            };
+            make(
+                "Folder sizes",
+                "How big each folder was the last time it was measured, shown at once and refreshed in the background.",
+                disk_footprint(&st.paths.sizes).0,
+                mem,
+                items,
+                true,
+            )
+        }
+        "usage" => {
+            let (disk, items) = disk_footprint(&st.paths.usage);
+            make(
+                "Disk usage snapshots",
+                "The last result for each folder analysed, shown immediately next time.",
+                disk,
+                0,
+                items,
+                true,
+            )
+        }
+        "history" => {
+            let (disk, _) = disk_footprint(&st.paths.history);
+            let history = st.history.lock().info(&st.paths.history);
+            make(
+                "Transfer history",
+                "How past transfers went, used to predict the time of similar ones.",
+                disk,
+                0,
+                history.records as u64,
+                false,
+            )
+        }
+        "predictions" => {
+            let (disk, _) = disk_footprint(&st.paths.predictor);
+            make(
+                "Folder predictions",
+                "Which folders you tend to open next, used to prepare them early.",
+                disk,
+                0,
+                0,
+                false,
+            )
+        }
+        "hardware" => make(
+            "Hardware details",
+            "What About shows about this computer and its drives, saved so the page opens at once.",
+            disk_footprint(&st.paths.hardware).0,
+            0,
+            u64::from(st.paths.hardware.is_file()),
+            true,
+        ),
+        "scratch" => {
+            let (disk, items) = disk_footprint(&st.paths.scratch);
+            make(
+                "Administrator work files",
+                "Temporary files used while running an action as administrator.",
+                disk,
+                0,
+                items,
+                true,
+            )
+        }
+        _ => return None,
+    })
 }
 
 /// How much storage every kind of cache uses, so each can be cleared alone.
@@ -3675,128 +3889,30 @@ pub struct CacheEntry {
 pub async fn cache_usage(state: State<'_, Shared>) -> CmdResult<Vec<CacheEntry>> {
     let st = state.inner().clone();
     blocking(move || {
-        let (thumb_bytes, thumb_items) = disk_footprint(&st.paths.thumbs);
-        let (index_bytes, _) = disk_footprint(&st.paths.index);
-        let (listing_disk_bytes, _) = disk_footprint(&st.paths.folder_cache);
-        let (usage_bytes, usage_items) = disk_footprint(&st.paths.usage);
-        let (history_bytes, _) = disk_footprint(&st.paths.history);
-        let (predict_bytes, _) = disk_footprint(&st.paths.predictor);
-        let (scratch_bytes, scratch_items) = disk_footprint(&st.paths.scratch);
-        let (icon_bytes, icon_files) = fast_core::iconpacks::footprint(&st.paths.icon_packs);
-        let crash_logs = fast_core::crashlog::list(&st.paths.crash);
-        let idx = st.index.read().clone();
-        let history = st.history.lock().info(&st.paths.history);
-        let (size_items, size_mem) = {
-            let c = st.folder_sizes.lock();
-            (c.len() as u64, c.memory_bytes() as u64)
-        };
-        let (listing_items, listing_mem) = {
-            let l = st.listings.lock();
-            (l.len() as u64, l.memory_bytes() as u64)
-        };
-        Ok(vec![
-            CacheEntry {
-                id: "thumbnails",
-                label: "Thumbnails",
-                description: "Small previews of pictures, documents and videos, so folders open with previews already there.",
-                disk_bytes: thumb_bytes,
-                memory_bytes: 0,
-                items: thumb_items,
-                rebuildable: true,
-            },
-            CacheEntry {
-                id: "index",
-                label: "Search index",
-                description: "Names of files on your drives, for instant search. Rebuilt in the background.",
-                disk_bytes: index_bytes,
-                memory_bytes: idx.memory_bytes() as u64,
-                items: idx.len() as u64,
-                rebuildable: true,
-            },
-            CacheEntry {
-                id: "listings",
-                label: "Folder listings",
-                description: "Recently opened folders kept in memory and long-term cache so going back or reopening stays instant.",
-                disk_bytes: listing_disk_bytes,
-                memory_bytes: listing_mem,
-                items: listing_items,
-                rebuildable: true,
-            },
-            CacheEntry {
-                id: "iconpacks",
-                label: "Icon collections",
-                description: "Extra icon sets you installed for the icon picker. Icons already chosen keep working; a collection can be downloaded again. Not removed by \"Clear every cache\".",
-                disk_bytes: icon_bytes,
-                memory_bytes: 0,
-                items: icon_files,
-                rebuildable: true,
-            },
-            CacheEntry {
-                id: "crashlogs",
-                label: "Crash logs",
-                description: "Reports written when the app stopped unexpectedly: what it was doing, and basic computer information. Not removed by \"Clear every cache\".",
-                disk_bytes: crash_logs.iter().map(|l| l.bytes).sum(),
-                memory_bytes: 0,
-                items: crash_logs.len() as u64,
-                rebuildable: true,
-            },
-            CacheEntry {
-                id: "sizes",
-                label: "Folder sizes",
-                description: "How big each folder was the last time it was measured, shown at once and refreshed in the background.",
-                disk_bytes: disk_footprint(&st.paths.sizes).0,
-                memory_bytes: size_mem,
-                items: size_items,
-                rebuildable: true,
-            },
-            CacheEntry {
-                id: "usage",
-                label: "Disk usage snapshots",
-                description: "The last result for each folder analysed, shown immediately next time.",
-                disk_bytes: usage_bytes,
-                memory_bytes: 0,
-                items: usage_items,
-                rebuildable: true,
-            },
-            CacheEntry {
-                id: "history",
-                label: "Transfer history",
-                description: "How past transfers went, used to predict the time of similar ones.",
-                disk_bytes: history_bytes,
-                memory_bytes: 0,
-                items: history.records as u64,
-                rebuildable: false,
-            },
-            CacheEntry {
-                id: "predictions",
-                label: "Folder predictions",
-                description: "Which folders you tend to open next, used to prepare them early.",
-                disk_bytes: predict_bytes,
-                memory_bytes: 0,
-                items: 0,
-                rebuildable: false,
-            },
-            CacheEntry {
-                id: "hardware",
-                label: "Hardware details",
-                description: "What About shows about this computer and its drives, saved so the page opens at once.",
-                disk_bytes: disk_footprint(&st.paths.hardware).0,
-                memory_bytes: 0,
-                items: u64::from(st.paths.hardware.is_file()),
-                rebuildable: true,
-            },
-            CacheEntry {
-                id: "scratch",
-                label: "Administrator work files",
-                description: "Temporary files used while running an action as administrator.",
-                disk_bytes: scratch_bytes,
-                memory_bytes: 0,
-                items: scratch_items,
-                rebuildable: true,
-            },
-        ])
+        let now_ms = st.started.elapsed().as_millis() as u64 + 1;
+        Ok(CACHE_IDS.iter().filter_map(|id| measure_cache_entry(&st, id, now_ms)).collect())
     })
     .await
+}
+
+/// Re-measure only caches currently being written (or in the caller's cooldown watch list),
+/// avoiding full-table disk walks when Storage is open during active background work.
+#[tauri::command]
+pub async fn cache_usage_active(state: State<'_, Shared>, watch_ids: Option<Vec<String>>) -> CmdResult<Vec<CacheEntry>> {
+    let st = state.inner().clone();
+    let now_ms = st.started.elapsed().as_millis() as u64 + 1;
+    let ids: Vec<&'static str> = CACHE_IDS
+        .iter()
+        .copied()
+        .filter(|&id| {
+            entry_is_active(&st, id, now_ms)
+                || watch_ids.as_ref().is_some_and(|w| w.iter().any(|x| x == id))
+        })
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    blocking(move || Ok(ids.iter().filter_map(|id| measure_cache_entry(&st, id, now_ms)).collect())).await
 }
 
 /// Clear one kind of cache (ids from `cache_usage`), or "all".
@@ -4809,4 +4925,24 @@ fn adv_text(s: &fast_core::settings::Settings, key: &str) -> String {
 
 fn adv_num(s: &fast_core::settings::Settings, key: &str, default: u64) -> u64 {
     s.advanced.get(key).and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64))).unwrap_or(default)
+}
+
+#[cfg(test)]
+mod cache_activity_tests {
+    use super::CACHE_IDS;
+    use crate::state::CacheActivity;
+
+    #[test]
+    fn cache_activity_tracks_recent_writes_per_bucket_only() {
+        let act = CacheActivity::default();
+        assert!(!act.is_recent("index", 1000, 2500));
+        act.mark("index", 900);
+        assert!(act.is_recent("index", 1000, 2500));
+        assert!(!act.is_recent("thumbnails", 1000, 2500));
+        assert!(!act.is_recent("index", 5000, 2500));
+        for id in CACHE_IDS {
+            act.mark(id, 6000);
+            assert!(act.is_recent(id, 6100, 2500), "slot {id} must record activity");
+        }
+    }
 }

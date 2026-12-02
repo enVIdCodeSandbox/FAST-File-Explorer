@@ -180,6 +180,8 @@ pub struct AppState {
     /// Bumped each time a folder asks for its videos to be prepared; older runs stop.
     pub prewarm_generation: std::sync::atomic::AtomicU64,
     pub started: std::time::Instant,
+    /// Lock-free timestamps of recent writes per cache bucket so Storage live monitoring only scans active caches.
+    pub cache_activity: CacheActivity,
     /// Set during clean shutdown so long-lived background threads exit promptly.
     pub shutdown: AtomicBool,
     /// Set when the user explicitly clicks Quit from the tray menu (overrides keep_running_in_background).
@@ -189,3 +191,60 @@ pub struct AppState {
 }
 
 pub type Shared = Arc<AppState>;
+
+/// Lock-free active-write timestamps (ms since `AppState::started` + 1) and live progress counters
+/// so the Settings > Storage live monitor only re-measures caches currently being written.
+#[derive(Default)]
+pub struct CacheActivity {
+    pub thumbnails_ms: AtomicU64,
+    pub index_ms: AtomicU64,
+    pub listings_ms: AtomicU64,
+    pub iconpacks_ms: AtomicU64,
+    pub crashlogs_ms: AtomicU64,
+    pub sizes_ms: AtomicU64,
+    pub usage_ms: AtomicU64,
+    pub history_ms: AtomicU64,
+    pub predictions_ms: AtomicU64,
+    pub hardware_ms: AtomicU64,
+    pub scratch_ms: AtomicU64,
+    pub index_scan_progress: std::sync::atomic::AtomicUsize,
+    pub sizes_busy: std::sync::atomic::AtomicUsize,
+}
+
+impl CacheActivity {
+    fn slot(&self, id: &str) -> Option<&AtomicU64> {
+        match id {
+            "thumbnails" => Some(&self.thumbnails_ms),
+            "index" => Some(&self.index_ms),
+            "listings" => Some(&self.listings_ms),
+            "iconpacks" => Some(&self.iconpacks_ms),
+            "crashlogs" => Some(&self.crashlogs_ms),
+            "sizes" => Some(&self.sizes_ms),
+            "usage" => Some(&self.usage_ms),
+            "history" => Some(&self.history_ms),
+            "predictions" => Some(&self.predictions_ms),
+            "hardware" => Some(&self.hardware_ms),
+            "scratch" => Some(&self.scratch_ms),
+            _ => None,
+        }
+    }
+
+    pub fn mark(&self, id: &str, now_ms: u64) {
+        if let Some(s) = self.slot(id) {
+            s.store(now_ms.max(1), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub fn is_recent(&self, id: &str, now_ms: u64, window_ms: u64) -> bool {
+        let Some(s) = self.slot(id) else { return false };
+        let last = s.load(std::sync::atomic::Ordering::Relaxed);
+        last > 0 && now_ms.saturating_sub(last) <= window_ms
+    }
+}
+
+impl AppState {
+    /// Record that cache bucket `id` was just modified.
+    pub fn mark_cache_write(&self, id: &str) {
+        self.cache_activity.mark(id, self.started.elapsed().as_millis() as u64 + 1);
+    }
+}

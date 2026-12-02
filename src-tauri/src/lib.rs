@@ -120,6 +120,7 @@ pub fn run() {
                 )),
                 pools,
                 started: std::time::Instant::now(),
+                cache_activity: Default::default(),
                 shutdown: AtomicBool::new(false),
                 explicit_quit: AtomicBool::new(false),
                 #[cfg(desktop)]
@@ -481,6 +482,7 @@ pub fn run() {
             commands::save_session,
             commands::app_info,
             commands::cache_usage,
+            commands::cache_usage_active,
             commands::network_map,
             commands::network_relogin,
             commands::shell_menu,

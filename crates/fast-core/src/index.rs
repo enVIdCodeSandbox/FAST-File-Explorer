@@ -69,11 +69,13 @@ pub struct ScanOptions<'a> {
     pub cancel: Option<&'a AtomicBool>,
     /// Absolute paths never descended into.
     pub skip: Vec<PathBuf>,
+    /// Optional live counter incremented as directories are scanned.
+    pub progress: Option<&'a AtomicUsize>,
 }
 
 impl Default for ScanOptions<'_> {
     fn default() -> Self {
-        ScanOptions { threads: 0, max_entries: 0, cancel: None, skip: default_skip_list() }
+        ScanOptions { threads: 0, max_entries: 0, cancel: None, skip: default_skip_list(), progress: None }
     }
 }
 
@@ -141,6 +143,9 @@ fn scan_dir(path: &Path, ctx: &Ctx) -> Vec<Raw> {
         out.push(Raw { name, is_dir, hidden, size, mtime, children: Vec::new() });
     }
     ctx.count.fetch_add(out.len(), Ordering::Relaxed);
+    if let Some(p) = ctx.opts.progress {
+        p.fetch_add(out.len(), Ordering::Relaxed);
+    }
 
     out.par_iter_mut().filter(|r| r.is_dir).for_each(|r| {
         let child = path.join(&r.name);
@@ -563,8 +568,10 @@ pub(crate) mod tests {
     #[test]
     fn scan_builds_preorder_tree_with_paths() {
         let d = sample_tree();
-        let idx = Index::scan(&[d.path().to_path_buf()], &ScanOptions::default());
+        let progress = AtomicUsize::new(0);
+        let idx = Index::scan(&[d.path().to_path_buf()], &ScanOptions { progress: Some(&progress), ..Default::default() });
         assert_eq!(idx.len(), 9); // root + 3 dirs + 5 files
+        assert_eq!(progress.load(Ordering::Relaxed), 8); // 3 dirs + 5 files below root
         assert!(!idx.truncated);
         for (i, n) in idx.nodes.iter().enumerate() {
             assert!(n.parent == NO_PARENT || (n.parent as usize) < i);
