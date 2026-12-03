@@ -111,14 +111,22 @@ pub fn run() {
                 .map(|v| v as usize)
                 .unwrap_or(256);
 
+            let ram_dirs = if budget.listing_cache_dirs == 0 {
+                0
+            } else {
+                temp_max.min(budget.listing_cache_dirs)
+            };
             let state = Arc::new(AppState {
-                listings: Mutex::new(fast_core::foldercache::FolderCache::new(
-                    temp_max.min(budget.listing_cache_dirs.max(temp_max)),
-                    temp_ttl,
-                    Some(paths.folder_cache.clone()),
-                    disk_on,
-                    disk_mb,
-                )),
+                listings: Mutex::new(
+                    fast_core::foldercache::FolderCache::new(
+                        ram_dirs,
+                        temp_ttl,
+                        Some(paths.folder_cache.clone()),
+                        disk_on,
+                        disk_mb,
+                    )
+                    .with_ram_budget_bytes(budget.listing_cache_ram_mb.saturating_mul(1024 * 1024)),
+                ),
                 pools,
                 started: std::time::Instant::now(),
                 cache_activity: Default::default(),

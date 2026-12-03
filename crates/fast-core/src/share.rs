@@ -254,6 +254,8 @@ fn serve(listener: TcpListener, job: Job) {
         }
         match listener.accept() {
             Ok((stream, _)) => {
+                // Ensure the accepted socket is blocking; some platforms (macOS/BSD) inherit O_NONBLOCK from the listener.
+                let _ = stream.set_nonblocking(false);
                 if job.inner.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     job.inner.active.fetch_sub(1, Ordering::SeqCst);
                     let mut s = stream;
@@ -276,8 +278,8 @@ fn serve(listener: TcpListener, job: Job) {
                     job.inner.active.fetch_sub(1, Ordering::SeqCst);
                 });
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(80)),
-            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(15)),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
 }
@@ -288,7 +290,8 @@ fn respond(s: &mut TcpStream, code: u16, reason: &str, text: &str) -> std::io::R
         s,
         "HTTP/1.1 {code} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    )
+    )?;
+    s.flush()
 }
 
 fn html(t: &str) -> String {
@@ -314,19 +317,23 @@ fn ended(job: &Job) -> bool {
 }
 
 fn handle(mut s: TcpStream, job: &Job) -> std::io::Result<()> {
+    let _ = s.set_nonblocking(false);
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     s.set_write_timeout(Some(Duration::from_secs(30)))?;
     // Only the request line matters. Cap how much is read.
     let mut buf = [0u8; 4096];
     let mut n = 0;
     while n < buf.len() {
-        let r = s.read(&mut buf[n..])?;
-        if r == 0 {
-            break;
-        }
-        n += r;
-        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
+        match s.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(r) => {
+                n += r;
+                if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
         }
     }
     let text = String::from_utf8_lossy(&buf[..n]);
@@ -359,6 +366,7 @@ fn handle(mut s: TcpStream, job: &Job) -> std::io::Result<()> {
         if method == "GET" {
             s.write_all(page.as_bytes())?;
         }
+        let _ = s.flush();
         return Ok(());
     }
     if rest != pct(&job.info.name) {
@@ -394,6 +402,7 @@ fn handle(mut s: TcpStream, job: &Job) -> std::io::Result<()> {
             let r = match file.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(r) => r,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
             if s.write_all(&chunk[..r]).is_err() {
@@ -402,6 +411,7 @@ fn handle(mut s: TcpStream, job: &Job) -> std::io::Result<()> {
             sent += r as u64;
         }
     }
+    let _ = s.flush();
     if method == "GET" && sent < len {
         // An interrupted download does not use up the allowance.
         job.inner.downloads.fetch_sub(1, Ordering::SeqCst);
@@ -430,6 +440,7 @@ mod tests {
         let rest = url.strip_prefix("http://").unwrap();
         let (host, path) = rest.split_once('/').unwrap();
         let mut s = TcpStream::connect(host).unwrap();
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
         write!(s, "GET /{path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
         let mut out = Vec::new();
         // A reset after the reply has arrived is still a complete reply.
@@ -438,7 +449,10 @@ mod tests {
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset && !out.is_empty() => {}
             Err(e) => panic!("reading the reply failed: {e}"),
         }
-        let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let split = out
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or_else(|| panic!("missing HTTP header terminator in {} bytes: {:?}", out.len(), String::from_utf8_lossy(&out)));
         let head = String::from_utf8_lossy(&out[..split]).into_owned();
         let code = head.split(' ').nth(1).unwrap().parse().unwrap();
         (code, out[split + 4..].to_vec())

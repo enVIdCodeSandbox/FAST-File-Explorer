@@ -456,6 +456,113 @@ fn trim_listings_smart(st: &Shared, keep: usize) {
     });
 }
 
+static VISIT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn skip_speculative_dir(name: &str, show_hidden: bool) -> bool {
+    if !show_hidden && name.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "node_modules"
+            | ".git"
+            | ".hg"
+            | ".svn"
+            | "target"
+            | "__pycache__"
+            | ".venv"
+            | ".cache"
+            | "$recycle.bin"
+            | "system volume information"
+            | "winsxs"
+    )
+}
+
+fn child_dir_path(parent: &Path, name: &str) -> String {
+    parent.join(name).to_string_lossy().into_owned()
+}
+
+/// Collect the accessible frontier around `dir` (parent + accessible immediate child folders + predictions),
+/// ordered so highest-affinity destinations and lightweight direct neighbors warm first.
+fn gather_frontier_targets(
+    st: &Shared,
+    to: &str,
+    direct_preds: &[String],
+    limit: usize,
+    show_hidden: bool,
+    now: i64,
+) -> Vec<String> {
+    let cur = Path::new(to);
+    let mut out: Vec<String> = Vec::with_capacity(limit.min(32));
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    seen.insert(fast_core::foldercache::norm_key(to));
+
+    let mut push_unique = |cand: &str, list: &mut Vec<String>| {
+        if list.len() >= limit {
+            return;
+        }
+        let k = fast_core::foldercache::norm_key(cand);
+        if seen.insert(k) {
+            list.push(cand.to_string());
+        }
+    };
+
+    // 1. Direct navigation predictions from `to`.
+    for pred in direct_preds {
+        push_unique(pred, &mut out);
+    }
+
+    // 2. Immediate parent folder (Back/Up action).
+    if let Some(parent) = cur.parent() {
+        let p_str = parent.to_string_lossy();
+        if !p_str.is_empty() && p_str != to {
+            push_unique(&p_str, &mut out);
+        }
+    }
+
+    // 3. Every lightweight subdirectory immediately accessible from `to`, ordered by learned affinity.
+    let known_entries = st
+        .listings
+        .lock()
+        .peek_ram(cur)
+        .or_else(|| st.index.read().direct_children(cur, show_hidden).map(Arc::new));
+    if let Some(entries) = known_entries {
+        let mut children: Vec<(String, f64)> = {
+            let p = st.predictor.lock();
+            entries
+                .iter()
+                .filter(|e| e.is_dir && !skip_speculative_dir(&e.name, show_hidden))
+                .take(limit.saturating_mul(3).max(24))
+                .map(|e| {
+                    let full = child_dir_path(cur, &e.name);
+                    let score = p.folder_priority(&full, Some(to), now);
+                    (full, score)
+                })
+                .collect()
+        };
+        children.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        for (child, _) in children {
+            if out.len() >= limit {
+                break;
+            }
+            push_unique(&child, &mut out);
+        }
+    }
+
+    // 4. Fill remaining room with top global profile targets (skip on God tier unless sparse).
+    if out.len() < limit {
+        let globals = st.predictor.lock().top_cache_targets(Some(to), limit, now);
+        for g in globals {
+            if out.len() >= limit {
+                break;
+            }
+            push_unique(&g, &mut out);
+        }
+    }
+
+    out
+}
+
 /// Warm the listing cache for folders the user is likely to open next.
 #[tauri::command]
 pub async fn prefetch(state: State<'_, Shared>, paths: Vec<String>) -> CmdResult<()> {
@@ -463,29 +570,60 @@ pub async fn prefetch(state: State<'_, Shared>, paths: Vec<String>) -> CmdResult
     if !st.budget.read().prefetch {
         return Ok(());
     }
+    let gen = VISIT_GEN.load(Ordering::Relaxed);
     blocking(move || {
-        prefetch_now(&st, paths);
+        prefetch_frontier(&st, paths, Some(gen));
         Ok(())
     })
     .await
 }
 
-fn prefetch_now(st: &Shared, paths: Vec<String>) {
+fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>) {
     let show_hidden = st.settings.read().general.show_hidden;
-    let (limit, intensity) = {
+    let (limit, intensity, ram_mb) = {
         let b = st.budget.read();
-        (b.prefetch_limit.max(1), b.intensity)
+        (b.prefetch_limit.max(1), b.intensity, b.listing_cache_ram_mb)
     };
-    let max_entries = if intensity >= 80 { 100_000 } else { 20_000 };
+    if limit == 0 || ram_mb == 0 {
+        return;
+    }
+    // Keep speculative folder warming lightweight even on top tiers: avoid holding giant dirs or choking I/O.
+    let spec_max_entries: usize = if intensity >= 75 { 4_000 } else { 1_500 };
+    let spec_bytes_cap: usize = (ram_mb.saturating_mul(1024 * 1024) / 3).max(256 * 1024);
+    let time_cap = std::time::Duration::from_millis(if intensity >= 75 { 180 } else { 80 });
+    let started = std::time::Instant::now();
     let now = now_secs();
+    let mut warmed_bytes = 0usize;
+
     for path in paths.into_iter().take(limit) {
+        if st.shutdown.load(Ordering::Relaxed) || !st.budget.read().prefetch {
+            break;
+        }
+        if let Some(g) = expected_gen {
+            if VISIT_GEN.load(Ordering::Relaxed) != g {
+                break;
+            }
+        }
+        if started.elapsed() >= time_cap || warmed_bytes >= spec_bytes_cap {
+            break;
+        }
         let p = PathBuf::from(&path);
         if st.listings.lock().contains(&p) || cache_off(st, &p) || on_network(st, &p) || !bg_ok(st, &p) {
             continue;
         }
-        if let Ok(entries) = st.pools.background_io().install(|| entry::list_dir(&p, show_hidden)) {
-            // Huge folders are not worth holding speculatively unless memory budget allows it.
-            if entries.len() <= max_entries {
+        // Check the in-memory search index first for zero disk I/O.
+        let indexed = st.index.read().direct_children(&p, show_hidden);
+        let entries = match indexed {
+            Some(v) => Ok(v),
+            None => st.pools.background_io().install(|| entry::list_dir(&p, show_hidden)),
+        };
+        if let Ok(entries) = entries {
+            if entries.len() <= spec_max_entries {
+                let est = entries.iter().map(|e| std::mem::size_of_val(e) + e.name.len() + 32).sum::<usize>() + 128;
+                if warmed_bytes.saturating_add(est) > spec_bytes_cap {
+                    continue;
+                }
+                warmed_bytes += est;
                 let path_str = p.to_string_lossy().into_owned();
                 let prio = listing_priority(st, &path_str, intensity, now);
                 st.listings.lock().put_with_priority(
@@ -494,20 +632,20 @@ fn prefetch_now(st: &Shared, paths: Vec<String>) {
                     show_hidden,
                     fast_core::foldercache::SourceKind::Local,
                     now.max(0) as u64,
-                    true,
+                    false,
                     prio,
                 );
-                schedule_folder_cache_flush(st);
             }
         }
     }
 }
 
 /// Record a navigation and return the folders most likely to be opened next.
-/// Their listings are warmed in the background, blended with top profile folders.
+/// Their accessible frontier and top predicted targets are warmed lightly in the background.
 #[tauri::command]
 pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: String) -> CmdResult<Vec<String>> {
     let st = state.inner().clone();
+    let gen = VISIT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
     blocking(move || {
         if !advanced_bool(&st, "cache.predictions", true) {
             return Ok(Vec::new());
@@ -517,26 +655,15 @@ pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: St
         }
         let from = from.filter(|f| !cache_off(&st, Path::new(f)));
         let now = now_secs();
-        let (prefetch_on, prefetch_limit, intensity) = {
+        let (prefetch_on, prefetch_limit, show_hidden) = {
             let b = st.budget.read();
-            (b.prefetch, b.prefetch_limit.max(1), b.intensity)
+            let hidden = st.settings.read().general.show_hidden;
+            (b.prefetch && b.listing_cache_ram_mb > 0, b.prefetch_limit.max(1), hidden)
         };
-        let (predictions, warm_targets) = {
+        let predictions = {
             let mut p = st.predictor.lock();
             p.record(from.as_deref(), &to, now);
-            let direct = p.predict(&to, 4, now);
-            let targets = if intensity >= 95 {
-                direct.clone()
-            } else {
-                let mut merged = direct.clone();
-                for t in p.top_cache_targets(Some(&to), prefetch_limit.saturating_mul(2), now) {
-                    if t != to && !merged.contains(&t) {
-                        merged.push(t);
-                    }
-                }
-                merged
-            };
-            (direct, targets)
+            p.predict(&to, 4, now)
         };
         if st.visits_since_save.fetch_add(1, Ordering::Relaxed) % 20 == 19 {
             let bytes = st.predictor.lock().save_bytes().ok();
@@ -545,10 +672,13 @@ pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: St
                 st.mark_cache_write("predictions");
             }
         }
-        if prefetch_on {
-            // The folder just opened is being listed right now; warm the next/profile targets after it.
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            prefetch_now(&st, warm_targets);
+        if prefetch_on && VISIT_GEN.load(Ordering::Relaxed) == gen {
+            // Brief coalesce so the foreground `read_dir` lands `to` in cache and rapid hops cancel cleanly.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            if VISIT_GEN.load(Ordering::Relaxed) == gen && !st.shutdown.load(Ordering::Relaxed) {
+                let frontier = gather_frontier_targets(&st, &to, &predictions, prefetch_limit, show_hidden, now);
+                prefetch_frontier(&st, frontier, Some(gen));
+            }
         }
         Ok(predictions)
     })
@@ -3266,7 +3396,11 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
             temp_max.min(budget.listing_cache_dirs)
         };
         let persistent_mb = if budget.cache_mb <= 16 { 0 } else { disk_mb };
-        st.listings.lock().configure(ram_dirs, temp_ttl, disk_on && persistent_mb > 0, persistent_mb);
+        {
+            let mut listings = st.listings.lock();
+            listings.set_ram_budget_bytes(budget.listing_cache_ram_mb.saturating_mul(1024 * 1024));
+            listings.configure(ram_dirs, temp_ttl, disk_on && persistent_mb > 0, persistent_mb);
+        }
 
         let mut trimmed_ram = ram_dirs == 0;
         let size_cache_on = advanced_bool(st, "files.sizeCache", true);
@@ -3330,19 +3464,11 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
         if entering && attention == resources::Attention::Away {
             // Out of sight: flush pending Tier 2 writes, then trim RAM according to the active performance tier.
             schedule_folder_cache_flush(st);
-            if budget.intensity <= 15 {
+            if budget.intensity <= 15 || ram_dirs == 0 {
                 st.listings.lock().clear_ram();
                 st.folder_sizes.lock().clear();
             } else {
-                let keep = if budget.intensity >= 95 {
-                    128
-                } else if budget.intensity > 75 {
-                    64
-                } else if budget.intensity > 45 {
-                    24
-                } else {
-                    8
-                };
+                let keep = ram_dirs.min(16);
                 trim_listings_smart(st, keep);
             }
             trimmed_ram = true;

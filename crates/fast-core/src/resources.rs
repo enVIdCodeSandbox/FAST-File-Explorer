@@ -40,6 +40,8 @@ pub struct Budget {
     pub index_max_entries: usize,
     /// Number of directory listings kept in memory.
     pub listing_cache_dirs: usize,
+    /// Soft+hard RAM ceiling in MB for cached folder listings in memory.
+    pub listing_cache_ram_mb: usize,
     pub background_indexing: bool,
     pub prefetch: bool,
     pub thumbnails: bool,
@@ -76,7 +78,8 @@ impl Budget {
             slow_thumb_threads: 1,
             cache_mb: 32,
             index_max_entries: 32 * 1024 * 1024 * 3 / 4 / BYTES_PER_ENTRY,
-            listing_cache_dirs: 32,
+            listing_cache_dirs: 12,
+            listing_cache_ram_mb: 2,
             background_indexing: false,
             prefetch: false,
             thumbnails: true,
@@ -118,6 +121,8 @@ pub fn dimmed(b: &Budget, mode: &str, attention: Attention) -> Budget {
             d.thumb_threads = 1;
             d.slow_thumb_threads = 1;
             d.cache_mb = (d.cache_mb / 2).max(8);
+            d.listing_cache_dirs = d.listing_cache_dirs.min(16);
+            d.listing_cache_ram_mb = d.listing_cache_ram_mb.min(4);
             d.prefetch = false;
             d.prefetch_limit = 0;
             d.prewarm_images = false;
@@ -131,7 +136,8 @@ pub fn dimmed(b: &Budget, mode: &str, attention: Attention) -> Budget {
             d.thumb_threads = 1;
             d.slow_thumb_threads = 1;
             d.cache_mb = d.cache_mb.min(32);
-            d.listing_cache_dirs = d.listing_cache_dirs.min(32);
+            d.listing_cache_dirs = d.listing_cache_dirs.min(if attention == Attention::Away { 4 } else { 8 });
+            d.listing_cache_ram_mb = d.listing_cache_ram_mb.min(if attention == Attention::Away { 1 } else { 2 });
             d.background_indexing = false;
             d.prefetch = false;
             d.prefetch_limit = 0;
@@ -256,10 +262,31 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         cache_mb,
         // 0 = no limit on how many entries the index holds.
         index_max_entries: if uncapped { 0 } else { cache_mb * 1024 * 1024 * 3 / 4 / BYTES_PER_ENTRY },
-        listing_cache_dirs: if perf.metadata_caching {
-            (cache_mb * 2).clamp(32, if uncapped { 65_536 } else { 8192 })
-        } else {
+        listing_cache_dirs: if !perf.metadata_caching {
             0
+        } else if base_intensity >= 95 {
+            192
+        } else if base_intensity >= 75 {
+            96
+        } else if base_intensity >= 45 {
+            48
+        } else if base_intensity <= 15 {
+            8
+        } else {
+            16
+        },
+        listing_cache_ram_mb: if !perf.metadata_caching {
+            0
+        } else if uncapped {
+            48.min(cache_mb.max(1))
+        } else if base_intensity >= 95 {
+            32.min(cache_mb.max(1))
+        } else if base_intensity >= 75 {
+            16.min(cache_mb.max(1))
+        } else if base_intensity >= 45 {
+            8.min(cache_mb.max(1))
+        } else {
+            2.min(cache_mb.max(1))
         },
         background_indexing: bg && perf.background_indexing,
         prefetch: prefetch_on,
@@ -290,11 +317,11 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         prefetch_limit: if !prefetch_on {
             0
         } else if base_intensity >= 95 {
-            64
-        } else if base_intensity >= 75 {
             24
+        } else if base_intensity >= 75 {
+            12
         } else if base_intensity >= 45 {
-            8
+            6
         } else {
             2
         },
@@ -527,6 +554,7 @@ mod tests {
         assert_eq!(b.index_threads, 1);
         assert_eq!(b.cache_mb, 8);
         assert_eq!(b.listing_cache_dirs, 0);
+        assert_eq!(b.listing_cache_ram_mb, 0);
         assert!(!b.background_indexing);
         assert!(!b.prefetch);
         assert!(!b.thumbnails);

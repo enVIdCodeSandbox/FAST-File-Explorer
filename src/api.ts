@@ -913,6 +913,7 @@ export interface Budget {
   cacheMb: number;
   indexMaxEntries: number;
   listingCacheDirs: number;
+  listingCacheRamMb?: number;
   backgroundIndexing: boolean;
   prefetch: boolean;
   thumbnails: boolean;
