@@ -14,6 +14,7 @@ import { metricOn } from "../settings/transferMetrics";
 import { METHOD_NAME } from "../util/methods";
 import { finishMark } from "../util/finishMarker";
 import { MIN_SPAN, filesLabel, graphEnd, niceMax, panView, robustMax, timeLabel, viewRange, zoomView, type View } from "../util/graphScale";
+import { attributeDeviceError } from "../util/deviceConnection";
 import { Icon } from "./Icons";
 
 const STRATEGY_LABEL: Record<NonNullable<Progress["strategy"]>, string> = {
@@ -133,24 +134,53 @@ function Bar({ fraction, indeterminate }: { fraction: number; indeterminate?: bo
   );
 }
 
+/** Live elapsed time so "Getting ready…" never stays frozen at "0 sec" between backend events. */
+function useLiveElapsed(active: boolean, backendSecs: number): number {
+  const [tick, setTick] = useState(0);
+  const synced = useRef({ secs: backendSecs, at: Date.now() });
+  useEffect(() => {
+    synced.current = { secs: backendSecs, at: Date.now() };
+  }, [backendSecs]);
+  useEffect(() => {
+    if (!active) return;
+    const t = setInterval(() => setTick((n) => n + 1), 500);
+    return () => clearInterval(t);
+  }, [active]);
+  void tick;
+  if (!active) return backendSecs;
+  return Math.max(backendSecs, backendSecs + (Date.now() - synced.current.at) / 1000);
+}
+
+function scanningLabel(p: DeleteProgress): string {
+  if (p.current && p.current.trim()) return p.current;
+  return p.action === "delete" || p.action === "remote-delete" ? "Counting items…" : "Getting ready…";
+}
+
 function Issues({ p, retry, retryFailed }: { p: Progress | DeleteProgress; retry?: () => void; retryFailed?: () => void }) {
+  const devices = useStore((s) => s.devices);
+  const drives = useStore((s) => s.drives);
+  const os = useStore((s) => s.info?.os);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const snap = { devices, drives, os, devicesLoaded, drivesLoaded };
   if (p.errorCount === 0 && !("skipped" in p && (p.skipped ?? 0) > 0)) return null;
   const skipped = ("skipped" in p ? p.skipped : 0) ?? 0;
   const first = p.errors[0];
   const unlisted = p.errorCount - p.errors.length;
+  const errPaths = [...p.errors.map((e) => e.path).filter(Boolean), ...("destDir" in p ? [p.destDir] : [])];
   return (
     <div className="transfer-issues">
       {skipped > 0 && <span>{formatCount(skipped)} skipped</span>}
       {p.errorCount > 0 && (
         <details open={p.errors.length <= 3}>
-          <summary>{p.errorCount === 1 && first ? `Failed: ${baseName(first.path)}` : `${formatCount(p.errorCount)} item${p.errorCount === 1 ? "" : "s"} failed`}</summary>
+          <summary>{p.errorCount === 1 && first ? `Failed: ${baseName(first.path) || first.message}` : `${formatCount(p.errorCount)} item${p.errorCount === 1 ? "" : "s"} failed`}</summary>
           <ul>
             {p.errors.slice(0, 20).map((e, i) => (
               <li key={i} title={e.path}>
-                <span className="path">{baseName(e.path)}</span>
+                {e.path && <span className="path">{baseName(e.path)}</span>}
                 {folderOf(e.path) && <span className="muted"> in </span>}
                 {folderOf(e.path) && <span className="path">{folderOf(e.path)}</span>}
-                <div className="muted">{e.message}</div>
+                <div className="muted">{attributeDeviceError(e.message, e.path ? [e.path] : errPaths, snap)}</div>
               </li>
             ))}
             {p.errors.length > 20 && <li className="muted">and {p.errors.length - 20} more</li>}
@@ -189,6 +219,7 @@ function Card({ job }: { job: Job }) {
   const counting = job.kind === "transfer" && !!job.p.counting;
   const scanning = job.p.phase === "scanning" || queued;
   const p = job.p;
+  const liveElapsed = useLiveElapsed(active, p.elapsedSecs);
   const needsAdmin = !active && p.errors.some((e) => e.needsElevation);
   const dismiss = () => (job.kind === "delete" ? dismissDelete(p.id) : dismissTransfer(p.id));
 
@@ -251,9 +282,14 @@ function Card({ job }: { job: Job }) {
                   <span className="transfer-rate">{jobRate(job.p.stats)}</span>
                 </div>
               )}
+              {scanning && (
+                <div className="transfer-stats">
+                  <span className="eta-line">{scanningLabel(job.p)}</span>
+                </div>
+              )}
               <div className="transfer-stats muted">
                 {job.p.bytesTotal > 0 ? <span>{formatSize(job.p.bytesDone)} / {formatSize(job.p.bytesTotal)}</span> : <span>{formatCount(job.p.itemsDone)} / {formatCount(job.p.itemsTotal)} items{scanning ? " found so far" : ""}</span>}
-                <span>{formatDuration(job.p.elapsedSecs)}</span>
+                <span>{formatDuration(liveElapsed)}</span>
               </div>
             </>
           )}
@@ -539,6 +575,7 @@ function TransferDetail({ p, endedAt }: { p: Progress; endedAt?: number }) {
   const on = (id: string) => metricOn(settings, id);
   const [more, setMore] = useState(true);
   const active = isActive({ kind: "transfer", p });
+  const liveElapsed = useLiveElapsed(active, p.elapsedSecs);
   const remainingItems = Math.max(0, p.filesTotal - p.filesDone);
   const counting = !!p.counting;
   const typical = p.prediction?.typicalSecs;
@@ -551,14 +588,14 @@ function TransferDetail({ p, endedAt }: { p: Progress; endedAt?: number }) {
   return (
     <div className="transfer-detail">
       <div className="percent">
-        <strong>{counting ? `Counting files… ${formatCount(p.filesTotal)} found` : `${Math.round(fraction * 100)}% complete`}</strong>
+        <strong>{counting ? `Counting files… ${formatCount(p.filesTotal)} found` : p.phase === "scanning" ? (p.current || "Preparing transfer…") : `${Math.round(fraction * 100)}% complete`}</strong>
         <span className="muted">{active ? (p.phase === "paused" ? "Paused" : formatRate(p)) : ""}</span>
       </div>
       <Bar fraction={fraction} indeterminate={p.phase === "scanning" || counting} />
       {active && <SkipFolder p={p} />}
       {on("graph") && (
         <>
-          <SpeedGraph samples={series} total={typical ?? null} etaSecs={p.etaSecs} fraction={fraction} finished={!active} ranFor={p.elapsedSecs} />
+          <SpeedGraph samples={series} total={typical ?? null} etaSecs={p.etaSecs} fraction={fraction} finished={!active} ranFor={liveElapsed} />
           <div className="graph-legend">
             <span className="files">● Files per second</span>
             <span className="bytes">● Megabytes per second</span>
@@ -729,7 +766,7 @@ function TransferDetail({ p, endedAt }: { p: Progress; endedAt?: number }) {
           {on("elapsed") && (
             <>
               <dt>Elapsed</dt>
-              <dd>{formatDuration(p.elapsedSecs)}</dd>
+              <dd>{formatDuration(liveElapsed)}</dd>
             </>
           )}
           {on("nowAt") && current && (
@@ -750,19 +787,20 @@ function DeleteDetail({ p }: { p: DeleteProgress }) {
   const [more, setMore] = useState(true);
   const stats = p.stats;
   const active = isActive({ kind: "delete", p });
+  const liveElapsed = useLiveElapsed(active, p.elapsedSecs);
   const typical = stats?.typicalSecs ?? null;
   const hasBytes = p.bytesTotal > 0 || (stats?.peakBytesPerSec ?? 0) > 0;
   const noun = p.action === "delete" || p.action === "remote-delete" ? "Items" : p.action === "compress" || p.action === "extract" ? "Files" : "Items";
   return (
     <div className="transfer-detail">
       <div className="percent">
-        <strong>{p.phase === "scanning" ? (p.action === "delete" || p.action === "remote-delete" ? "Counting items…" : "Getting ready…") : `${Math.round(fraction * 100)}% complete`}</strong>
+        <strong>{p.phase === "scanning" ? scanningLabel(p) : `${Math.round(fraction * 100)}% complete`}</strong>
         <span className="muted">{active && stats && p.phase === "running" ? jobRate(stats) : ""}</span>
       </div>
       <Bar fraction={fraction} indeterminate={p.phase === "scanning"} />
       {stats && (
         <>
-          <SpeedGraph samples={series} total={typical} etaSecs={stats.etaSecs} bytes={hasBytes} fraction={fraction} finished={!active} ranFor={p.elapsedSecs} />
+          <SpeedGraph samples={series} total={typical} etaSecs={stats.etaSecs} bytes={hasBytes} fraction={fraction} finished={!active} ranFor={liveElapsed} />
           <div className="graph-legend">
             <span className="files">● Items per second</span>
             {hasBytes && <span className="bytes">● Megabytes per second</span>}
@@ -802,7 +840,7 @@ function DeleteDetail({ p }: { p: DeleteProgress }) {
           </>
         )}
         <dt>Elapsed</dt>
-        <dd>{formatDuration(p.elapsedSecs)}</dd>
+        <dd>{formatDuration(liveElapsed)}</dd>
         {p.current && (
           <>
             <dt>Now at</dt>

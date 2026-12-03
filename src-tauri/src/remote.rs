@@ -46,6 +46,71 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + '
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
+fn is_disconnect_err(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("disconnected") || low.contains("not connected") || low.contains("no longer connected") || low.contains("was unplugged")
+}
+
+/// Drop pooled idle connections for the remote/device holding `url_or_key`.
+pub(crate) fn clear_idle_remote(st: &Shared, url_or_key: &str) {
+    let key = Location::parse(url_or_key).map(|l| l.key()).unwrap_or_else(|_| url_or_key.to_string());
+    if let Some(r) = st.remotes.lock().get_mut(&key) {
+        r.idle.clear();
+    }
+}
+
+/// Remove cached `mtp://` sessions for devices that disconnected (or drop idle handles on device change).
+pub(crate) fn purge_stale_mtp(st: &Shared, connected_devices: &[fast_core::devices::Device]) -> Vec<String> {
+    let connected_keys: std::collections::HashSet<String> = connected_devices
+        .iter()
+        .filter_map(|d| d.path.as_deref())
+        .filter_map(|p| Location::parse(p).ok().map(|l| l.key().to_ascii_lowercase()))
+        .collect();
+    let mut removed = Vec::new();
+    let mut remotes = st.remotes.lock();
+    remotes.retain(|k, r| {
+        let low = k.to_ascii_lowercase();
+        if !low.starts_with("mtp://") {
+            return true;
+        }
+        // Always drop idle USB handles when the device bus changes so stale handles aren't reused on reconnect.
+        r.idle.clear();
+        if connected_keys.contains(&low) {
+            true
+        } else {
+            removed.push(k.clone());
+            false
+        }
+    });
+    removed
+}
+
+fn device_entry_for<'a>(devices: &'a [fast_core::devices::Device], url_or_key: &str) -> Option<&'a fast_core::devices::Device> {
+    let key = Location::parse(url_or_key).ok()?.key().to_ascii_lowercase();
+    devices.iter().find(|d| {
+        d.path
+            .as_deref()
+            .and_then(|p| Location::parse(p).ok())
+            .is_some_and(|l| l.key().to_ascii_lowercase() == key)
+    })
+}
+
+fn device_label(st: &Shared, url_or_key: &str) -> String {
+    if let Ok(loc) = Location::parse(url_or_key) {
+        if loc.protocol == Protocol::Mtp {
+            let devs = st.devices.read();
+            if let Some(d) = device_entry_for(&devs, url_or_key) {
+                if !d.name.is_empty() {
+                    return d.name.clone();
+                }
+            }
+            return "mobile device".to_string();
+        }
+        return loc.host;
+    }
+    url_or_key.to_string()
+}
+
 /// A connection borrowed from the pool; it goes back when dropped, unless it broke.
 struct Lease {
     st: Shared,
@@ -98,15 +163,18 @@ impl Lease {
                 match remote::connect(&server, &st.paths.known_hosts) {
                     Ok(s) => s,
                     Err(e) => {
+                        let msg = err(e);
                         if from_saved {
                             st.remotes.lock().remove(key);
-                            let msg = err(e);
                             if server.password.is_empty() && (msg.contains("key file") || msg.contains("did not accept the login")) {
                                 return Err(format!("{NEEDS_LOGIN}{key}"));
                             }
                             return Err(msg);
                         }
-                        return Err(err(e));
+                        if is_disconnect_err(&msg) {
+                            st.remotes.lock().remove(key);
+                        }
+                        return Err(msg);
                     }
                 }
             }
@@ -140,13 +208,20 @@ fn with_session<T>(st: &Shared, key: &str, mut f: impl FnMut(&mut dyn Session) -
     match f(lease.get()) {
         Ok(v) => Ok(v),
         Err(first) => {
+            let first_msg = err(first);
+            if is_disconnect_err(&first_msg) {
+                lease.broken = true;
+                drop(lease);
+                st.remotes.lock().remove(key);
+                return Err(first_msg);
+            }
             if lease.from_pool && lease.get().home().is_err() {
                 lease.broken = true;
                 drop(lease);
                 let mut fresh = Lease::new(st, key, true)?;
                 return f(fresh.get()).map_err(err);
             }
-            Err(err(first))
+            Err(first_msg)
         }
     }
 }
@@ -328,22 +403,70 @@ pub fn device_thumbnail(st: &Shared, url: &str) -> CmdResult<Option<Vec<u8>>> {
     with_session(st, &loc.key(), |s| s.thumbnail(&loc.path))
 }
 
-/// What the server says about one item, for the details pane.
+/// What the server or mobile device says about one item, for the details pane.
 pub fn details(st: &Shared, url: &str) -> CmdResult<fast_core::details::Details> {
     let loc = Location::parse(url).map_err(err)?;
-    let name = if loc.path == "/" { loc.host.clone() } else { loc.name().to_string() };
-    let entry = match loc.parent() {
-        Some(parent) => with_session(st, &loc.key(), |s| s.list(&parent.path))?.into_iter().find(|e| e.name == name),
-        None => None,
+    let is_root = loc.path == "/";
+    let name = if is_root { device_label(st, url) } else { loc.name().to_string() };
+    let show_hidden = st.settings.read().general.show_hidden;
+
+    // Look up cached parent/self listings first so selecting items or opening a phone folder's details
+    // pane doesn't stall or collide with an active MTP listing/thumbnail stream.
+    let cached_self = st.listings.lock().get(Path::new(&loc.url()), show_hidden);
+    let cached_from_parent = loc.parent().and_then(|parent| {
+        st.listings
+            .lock()
+            .get(Path::new(&parent.url()), show_hidden)
+            .and_then(|list| list.iter().find(|e| e.name == name).cloned())
+    });
+
+    let (is_dir, size, modified) = if is_root {
+        (true, 0, None)
+    } else if let Some(e) = cached_from_parent {
+        (e.is_dir, e.size, e.modified)
+    } else if cached_self.is_some() {
+        (true, 0, None)
+    } else {
+        let entry = match loc.parent() {
+            Some(parent) => with_session(st, &loc.key(), |s| s.list(&parent.path))?.into_iter().find(|e| e.name == name),
+            None => None,
+        };
+        entry.map(|e| (e.is_dir, e.size, e.modified.map(|s| s * 1000))).unwrap_or((true, 0, None))
     };
-    let (is_dir, size, modified) = entry.map(|e| (e.is_dir, e.size, e.modified.map(|s| s * 1000))).unwrap_or((true, 0, None));
+
+    let (item_count, dir_size) = if is_dir {
+        let entries = cached_self.or_else(|| {
+            list(st, &loc.url()).ok().map(|l| l.entries)
+        });
+        match entries {
+            Some(list) => {
+                let bytes: u64 = list.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
+                (Some(list.len() as u64), bytes)
+            }
+            None => (None, 0),
+        }
+    } else {
+        (None, 0)
+    };
+
+    let mut media: Vec<fast_core::media::Fact> = Vec::new();
+    if loc.protocol == Protocol::Mtp {
+        let devs = st.devices.read();
+        if let Some(d) = device_entry_for(&devs, url) {
+            media.push(fast_core::media::Fact { label: "Device".into(), value: d.name.clone() });
+            if !d.maker.is_empty() {
+                media.push(fast_core::media::Fact { label: "Manufacturer".into(), value: d.maker.clone() });
+            }
+        }
+    }
+
     Ok(fast_core::details::Details {
         extension: (!is_dir).then(|| name.rsplit_once('.').map(|(_, e)| e.to_lowercase())).flatten(),
         name,
         path: loc.url(),
         parent: loc.parent().map(|p| p.url()),
         kind: if is_dir { "folder" } else { "file" }.to_string(),
-        size,
+        size: if is_dir { dir_size } else { size },
         size_on_disk: None,
         created: None,
         modified,
@@ -355,9 +478,9 @@ pub fn details(st: &Shared, url: &str) -> CmdResult<fast_core::details::Details>
         unix: None,
         attributes: Vec::new(),
         image: None,
-        item_count: None,
+        item_count,
         volume: None,
-        media: Vec::new(),
+        media,
     })
 }
 
@@ -726,6 +849,10 @@ struct Reporter {
     meter: parking_lot::Mutex<fast_core::meter::Meter>,
     /// How the job travels, shown in Settings > Advanced > Transfers.
     method: String,
+    /// Active while preparing/connecting/measuring before copying starts; keeps `elapsedSecs` ticking.
+    prep_active: Arc<AtomicBool>,
+    /// Current preparation count + human description shown on the progress card.
+    prep_step: Arc<parking_lot::Mutex<(u64, String)>>,
 }
 
 impl Reporter {
@@ -735,6 +862,9 @@ impl Reporter {
 
     #[allow(clippy::too_many_arguments)]
     fn emit_with(&self, phase: DeletePhase, items: (u64, u64), bytes: (u64, u64), current: &str, result: &str, errors: &[(String, String)], conflict: Option<fast_core::transfer::ConflictInfo>) {
+        if phase != DeletePhase::Scanning {
+            self.prep_active.store(false, Ordering::Relaxed);
+        }
         let stats = (phase != DeletePhase::Scanning).then(|| {
             self.meter.lock().update(self.started.elapsed().as_secs_f64(), items.0, items.1, bytes.0, bytes.1).finish(phase == DeletePhase::Done)
         });
@@ -822,7 +952,15 @@ impl Reporter {
     }
 
     fn scanning(&self, found: u64) {
-        self.emit(DeletePhase::Scanning, (0, found), (0, 0), "", "", &[]);
+        let detail = self.prep_step.lock().1.clone();
+        self.prep_step.lock().0 = found;
+        self.emit(DeletePhase::Scanning, (0, found), (0, 0), &detail, "", &[]);
+    }
+
+    fn scanning_step(&self, found: u64, detail: impl Into<String>) {
+        let detail = detail.into();
+        *self.prep_step.lock() = (found, detail.clone());
+        self.emit(DeletePhase::Scanning, (0, found), (0, 0), &detail, "", &[]);
     }
 
     /// At most ten updates a second.
@@ -878,19 +1016,53 @@ fn spawn_job(app: AppHandle, st: Shared, action: &'static str, method: String, s
     st.deletes.lock().insert(id, cancel.clone());
     let ask = Arc::new(crate::state::JobAsk::default());
     st.job_asks.lock().insert(id, ask.clone());
-    let reporter = Reporter { app: app.clone(), id, action, selected, first_name, started: Instant::now(), cancel, last: parking_lot::Mutex::new(Instant::now() - Duration::from_secs(1)), ask, skipped: AtomicU64::new(0), method, meter: parking_lot::Mutex::new(fast_core::meter::Meter::new(None)) };
+    let prep_active = Arc::new(AtomicBool::new(true));
+    let prep_step = Arc::new(parking_lot::Mutex::new((0u64, "Getting ready…".to_string())));
+    let reporter = Arc::new(Reporter {
+        app: app.clone(),
+        id,
+        action,
+        selected,
+        first_name,
+        started: Instant::now(),
+        cancel: cancel.clone(),
+        last: parking_lot::Mutex::new(Instant::now() - Duration::from_secs(1)),
+        ask,
+        skipped: AtomicU64::new(0),
+        method,
+        meter: parking_lot::Mutex::new(fast_core::meter::Meter::new(None)),
+        prep_active: prep_active.clone(),
+        prep_step: prep_step.clone(),
+    });
+    let beat_rep = reporter.clone();
     std::thread::Builder::new()
         .name(format!("remote-{id}"))
         .spawn(move || {
+            // Keep elapsed_secs moving while connecting to a device or measuring large folders.
+            let _beat = std::thread::Builder::new().name(format!("remote-{id}-prep")).spawn(move || {
+                while prep_active.load(Ordering::Relaxed) && !beat_rep.cancelled() {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if !prep_active.load(Ordering::Relaxed) || beat_rep.cancelled() {
+                        break;
+                    }
+                    let (found, detail) = beat_rep.prep_step.lock().clone();
+                    beat_rep.emit(DeletePhase::Scanning, (0, found), (0, 0), &detail, "", &[]);
+                }
+            });
             reporter.scanning(0);
             let outcome = body(&reporter);
+            reporter.prep_active.store(false, Ordering::Relaxed);
             let cancelled = reporter.cancelled();
-            let mut dirs = Vec::new();
-            let mut rdirs = Vec::new();
+            if let Ok(ref o) = outcome {
+                if !o.local_dirs.is_empty() {
+                    crate::commands::fs_changed(&app, &st, o.local_dirs.clone());
+                }
+                if !o.remote_dirs.is_empty() {
+                    notify_remote_dirs(&app, &st, o.remote_dirs.clone());
+                }
+            }
             match outcome {
                 Ok(o) => {
-                    dirs = o.local_dirs.clone();
-                    rdirs = o.remote_dirs.clone();
                     let phase = if cancelled { DeletePhase::Cancelled } else { DeletePhase::Done };
                     reporter.emit(phase, (o.items, o.items), (o.bytes, o.bytes), "", &o.result, &o.failed);
                 }
@@ -899,12 +1071,6 @@ fn spawn_job(app: AppHandle, st: Shared, action: &'static str, method: String, s
             }
             st.deletes.lock().remove(&id);
             st.job_asks.lock().remove(&id);
-            if !dirs.is_empty() {
-                crate::commands::fs_changed(&app, &st, dirs);
-            }
-            if !rdirs.is_empty() {
-                notify_remote_dirs(&app, &st, rdirs);
-            }
         })
         .map_err(err)?;
     Ok(id)
@@ -973,18 +1139,24 @@ pub async fn remote_copy_start(app: AppHandle, state: State<'_, Shared>, sources
                 // This computer -> server
                 (false, true) => {
                     let dloc = Location::parse(&dest).map_err(err)?;
+                    let dest_name = device_label(&st, &dest);
+                    rep.scanning_step(0, format!("Connecting to {dest_name}…"));
                     let mut lease = Lease::new(&st, &dloc.key(), true)?;
                     let paths: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
                     let (mut files, mut bytes) = (0, 0);
                     for p in &paths {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+                        rep.scanning_step(files, format!("Counting files in \"{name}\"…"));
                         let (f, b) = remote::measure_local(p);
                         files += f;
                         bytes += b;
+                        rep.scanning(files);
                     }
                     total.store(bytes, Ordering::Relaxed);
                     for p in &paths {
                         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         *current.lock() = name.clone();
+                        rep.scanning_step(files, format!("Checking \"{name}\" in {dest_name}…"));
                         let unique = remote::free_name(&name, |n| remote_taken(lease.get(), &dloc.path, n));
                         let before = tally.failed.len();
                         remote::upload_tree_as(lease.get(), p, &dloc.path, &unique, false, &ctl, &mut tally).map_err(err)?;
@@ -995,7 +1167,6 @@ pub async fn remote_copy_start(app: AppHandle, state: State<'_, Shared>, sources
                             }
                         }
                     }
-                    let _ = files;
                     out.remote_dirs.push(dloc.url());
                     out.result = dloc.url();
                 }
@@ -1160,7 +1331,9 @@ fn download_all(st: &Shared, rep: &Reporter, sources: &[String], into: &Path, mv
     let mut items: Vec<(Location, bool, u64)> = Vec::new();
     for s in sources {
         let loc = Location::parse(s).map_err(err)?;
+        rep.scanning_step(0, format!("Connecting to {}…", device_label(st, s)));
         let mut lease = Lease::new(st, &loc.key(), false)?;
+        rep.scanning_step(0, format!("Reading details for \"{}\"…", loc.name()));
         let (is_dir, size) = stat_remote(lease.get(), &loc).map_err(err)?;
         items.push((loc, is_dir, size));
     }
@@ -1168,6 +1341,7 @@ fn download_all(st: &Shared, rep: &Reporter, sources: &[String], into: &Path, mv
     let mut bytes = 0;
     let mut files = 0;
     for (loc, is_dir, size) in &items {
+        rep.scanning_step(files, format!("Counting files in \"{}\"…", loc.name()));
         let mut lease = Lease::new(st, &loc.key(), false)?;
         let (f, b) = remote::measure_tree(lease.get(), &loc.path, *is_dir, *size, ctl).map_err(err)?;
         files += f;
@@ -1212,7 +1386,9 @@ pub async fn remote_remove_start(app: AppHandle, state: State<'_, Shared>, paths
         let mut locs = Vec::new();
         for p in &paths {
             let loc = Location::parse(p).map_err(err)?;
+            rep.scanning_step(items.load(Ordering::Relaxed), format!("Connecting to {}…", device_label(&st, p)));
             let mut lease = Lease::new(&st, &loc.key(), false)?;
+            rep.scanning_step(items.load(Ordering::Relaxed), format!("Counting items in \"{}\"…", loc.name()));
             let (is_dir, size) = stat_remote(lease.get(), &loc).map_err(err)?;
             let (files, _) = remote::measure_tree(lease.get(), &loc.path, is_dir, size, &ctl).map_err(err)?;
             rep.scanning(items.fetch_add(files.max(1), Ordering::Relaxed) + files.max(1));

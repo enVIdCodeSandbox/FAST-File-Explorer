@@ -15,6 +15,13 @@ import { iconMenuItems } from "./IconPicker";
 import { driveSlot } from "../util/customIcons";
 import { deviceSlot, deviceTarget, driveTarget, serverSlot } from "../util/iconTarget";
 import { KIND_LABEL, deviceIcon, deviceStatus, isMainDevice, openDevice } from "../util/devices";
+import {
+  disconnectedBannerCopy,
+  disconnectedDeviceForPath,
+  isDeviceUnconnected,
+  RECONNECT_COPY_WARNING,
+  summarizeDisconnectedPaths,
+} from "../util/deviceConnection";
 import { applyFilter, isFiltering } from "../util/filter";
 import { adv } from "../settings/advanced";
 import { beginDrag, type DragPayload } from "../dnd";
@@ -36,6 +43,12 @@ import { sniffedLook } from "../util/sniffCache";
 export function HomeView() {
   const pins = useStore((s) => s.pins);
   const recent = useStore((s) => s.recent);
+  const devices = useStore((s) => s.devices);
+  const drives = useStore((s) => s.drives);
+  const os = useStore((s) => s.info?.os);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const deviceSnap = { devices, drives, os, devicesLoaded, drivesLoaded };
   const { navigate, addRecent, clearRecent } = useStore.getState();
 
   const openPath = (path: string, isDir: boolean) => {
@@ -45,20 +58,39 @@ export function HomeView() {
       void openFile(path);
     }
   };
+  const pinsDis = summarizeDisconnectedPaths(pins.map((p) => p.path), deviceSnap);
+  const recentShown = recent.slice(0, 40);
+  const recentDis = summarizeDisconnectedPaths(recentShown.map((r) => r.path), deviceSnap);
 
   return (
     <div className="page home-view">
       <h2>Pinned</h2>
+      {pinsDis && (
+        <div className="analysis-banner device-disconnected-banner" role="alert">
+          <Icon name="warning" size={15} />
+          <span>{pinsDis.banner}</span>
+        </div>
+      )}
       {pins.length === 0 ? (
         <p className="muted">Nothing pinned yet. Drag a folder onto Pinned in the sidebar, or right-click it and choose "Pin to sidebar".</p>
       ) : (
         <div className="card-grid">
-          {pins.map((p) => (
-            <button key={p.path} className="card pin-card" title={p.path} onClick={() => openPath(p.path, !p.isFile)}>
-              <FileIcon kind={p.isFile ? kindOf(p.label, false) : "folder"} name={p.isFile ? p.label : undefined} size={32} />
-              <span>{p.label}</span>
-            </button>
-          ))}
+          {pins.map((p) => {
+            const dis = disconnectedDeviceForPath(p.path, deviceSnap);
+            return (
+              <button
+                key={p.path}
+                className="card pin-card"
+                data-offline={dis ? true : undefined}
+                title={dis ? `${p.path}\n${disconnectedBannerCopy(dis).title}. ${RECONNECT_COPY_WARNING}` : p.path}
+                onClick={() => openPath(p.path, !p.isFile)}
+              >
+                <FileIcon kind={p.isFile ? kindOf(p.label, false) : "folder"} name={p.isFile ? p.label : undefined} size={32} />
+                <span>{p.label}</span>
+                {dis && <span className="side-sub">{dis.reason}</span>}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -70,18 +102,34 @@ export function HomeView() {
           </button>
         )}
       </div>
+      {recentDis && (
+        <div className="analysis-banner device-disconnected-banner" role="alert">
+          <Icon name="warning" size={15} />
+          <span>{recentDis.banner}</span>
+        </div>
+      )}
       {recent.length === 0 ? (
         <p className="muted">Folders and files you open will be listed here.</p>
       ) : (
         <div className="simple-list">
-          {recent.slice(0, 40).map((r) => (
-            <button key={r.path} className="simple-row" onClick={() => openPath(r.path, r.isDir)} title={r.path}>
-              <FileIcon kind={kindOf(r.path, r.isDir)} name={baseName(r.path)} look={sniffedLook(r.path)} />
-              <span className="grow">{baseName(r.path)}</span>
-              <span className="muted path">{parentPath(r.path) ?? ""}</span>
-              <span className="muted date">{formatDate(r.at)}</span>
-            </button>
-          ))}
+          {recentShown.map((r) => {
+            const dis = disconnectedDeviceForPath(r.path, deviceSnap);
+            return (
+              <button
+                key={r.path}
+                className="simple-row"
+                data-offline={dis ? true : undefined}
+                onClick={() => openPath(r.path, r.isDir)}
+                title={dis ? `${r.path}\n${disconnectedBannerCopy(dis).title}. ${RECONNECT_COPY_WARNING}` : r.path}
+              >
+                <FileIcon kind={kindOf(r.path, r.isDir)} name={baseName(r.path)} look={sniffedLook(r.path)} />
+                <span className="grow">{baseName(r.path)}</span>
+                {dis && <span className="side-sub">{dis.reason}</span>}
+                <span className="muted path">{parentPath(r.path) ?? ""}</span>
+                <span className="muted date">{formatDate(r.at)}</span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
@@ -260,7 +308,7 @@ export function DrivesView() {
                   const usedFraction = d.total > 0 ? used / d.total : 0;
                   const shown = appearance.driveMetric === "used" ? usedFraction : 1 - usedFraction;
                   const text = !d.online
-                    ? d.removable ? "No media" : "Not reachable"
+                    ? `${d.removable ? "No media" : "Not reachable"} · won't copy until reconnected`
                     : appearance.driveMetric === "used"
                       ? `${formatSize(used)} used of ${formatSize(d.total)}`
                       : `${formatSize(d.available)} free of ${formatSize(d.total)}`;
@@ -329,10 +377,13 @@ export function DrivesView() {
               </h3>
               {!folded[title] && (
                 <div className="card-grid drives">
-                  {list.map((d) => (
+                  {list.map((d) => {
+                    const unconnected = isDeviceUnconnected(d);
+                    return (
                     <button
                       key={d.id}
                       className="card drive-card"
+                      data-offline={unconnected || undefined}
                       onDoubleClick={() => void openDevice(d)}
                       onKeyDown={(e) => e.key === "Enter" && void openDevice(d)}
                       onContextMenu={(e) => {
@@ -347,12 +398,12 @@ export function DrivesView() {
                           ],
                         });
                       }}
-                      title={`${d.name}\n${d.note || deviceStatus(d)}\nDouble-click to open`}
+                      title={`${d.name}\n${d.note || deviceStatus(d)}${unconnected ? `\n${RECONNECT_COPY_WARNING}` : ""}\nDouble-click to open`}
                     >
                       <Icon name={deviceIcon(d)} slot={deviceSlot(d.id)} size={34} />
                       <div className="drive-info">
                         <strong>{d.name}</strong>
-                        <span className="muted">{deviceStatus(d)}</span>
+                        <span className="muted">{unconnected ? `${deviceStatus(d)} · Files/folders will not copy until reconnected` : deviceStatus(d)}</span>
                         {d.note && <span className="muted drive-note">{d.note}</span>}
                         <span className="muted">
                           {KIND_LABEL[d.kind]}
@@ -360,7 +411,8 @@ export function DrivesView() {
                         </span>
                       </div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>

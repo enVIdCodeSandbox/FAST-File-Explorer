@@ -1055,7 +1055,7 @@ function claimed(started: Promise<number>): Promise<number> {
 
 export const api = {
   /** With a ticket, the folder's items also arrive as `dir-chunk` events while it is read. */
-  listDir: (path: string, ticket?: number) => invoke<Listing>("list_dir", { path, ticket }),
+  listDir: (path: string, ticket?: number, refresh?: boolean) => invoke<Listing>("list_dir", { path, ticket, refresh }),
   listDirCancel: (ticket: number) => invoke<void>("list_dir_cancel", { ticket }),
   remoteConnect: (server: Server, path?: string, saveLogin?: boolean, savePassphrase?: boolean) =>
     invoke<string>("remote_connect", { server, path: path ?? null, saveLogin: saveLogin ?? null, savePassphrase: savePassphrase ?? null }),

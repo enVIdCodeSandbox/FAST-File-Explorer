@@ -32,6 +32,13 @@ import { clampBarScale } from "../util/limits";
 import { formatSize } from "../util/format";
 import { driveName, driveRemote, driveSpace, hidesAddress, visibleDrives } from "../util/drives";
 import { deviceIcon, deviceStatus, isMainDevice, openDevice } from "../util/devices";
+import {
+  disconnectedBannerCopy,
+  disconnectedDeviceForPath,
+  isDeviceUnconnected,
+  RECONNECT_COPY_WARNING,
+  summarizeDisconnectedPaths,
+} from "../util/deviceConnection";
 import { isFiltering, toSearchQuery } from "../util/filter";
 import {
   HOME,
@@ -591,6 +598,10 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
   const tab = useStore((s) => s.tabs.find((t) => t.id === s.activeTab));
   const info = useStore((s) => s.info);
   const drives = useStore((s) => s.drives);
+  const devices = useStore((s) => s.devices);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const deviceSnap = { devices, drives, os: info?.os, devicesLoaded, drivesLoaded };
   const settings = useStore((s) => s.settings)!;
   const { navigate, back, forward, showToast } = useStore.getState();
   const [editing, setEditing] = useState(false);
@@ -865,23 +876,28 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
           />
         ) : (
           <div className="breadcrumbs">
-            {trail.map((c, i) => (
-              <span key={`${i}-${c.path}`} className="crumb-wrap">
-                <button
-                  className="crumb"
-                  data-drop={isAppLocation(c.path) ? undefined : "folder"}
-                  data-drop-path={isAppLocation(c.path) ? undefined : c.path}
-                  aria-label={c.label || "This PC"}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    navigate(c.path);
-                  }}
-                >
-                  {c.icon ? <Icon name={c.icon} size={14} /> : c.label}
-                </button>
-                {i < trail.length - 1 && <Icon name="chevron" size={10} />}
-              </span>
-            ))}
+            {trail.map((c, i) => {
+              const dis = disconnectedDeviceForPath(c.path, deviceSnap);
+              return (
+                <span key={`${i}-${c.path}`} className="crumb-wrap">
+                  <button
+                    className="crumb"
+                    data-disconnected={dis ? true : undefined}
+                    data-drop={isAppLocation(c.path) ? undefined : "folder"}
+                    data-drop-path={isAppLocation(c.path) ? undefined : c.path}
+                    aria-label={c.label || "This PC"}
+                    title={dis ? `${disconnectedBannerCopy(dis).title} — ${RECONNECT_COPY_WARNING}` : undefined}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(c.path);
+                    }}
+                  >
+                    {c.icon ? <Icon name={c.icon} size={14} /> : c.label}
+                  </button>
+                  {i < trail.length - 1 && <Icon name="chevron" size={10} />}
+                </span>
+              );
+            })}
           </div>
         )}
       </div>
@@ -1700,7 +1716,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
     label: string,
     target: string,
     icon: React.ReactNode,
-    extra?: { isFile?: boolean; menu?: MenuItem[]; sub?: string; space?: { fraction: number; text: string; nearlyFull: boolean }; tip?: string; drop?: string; pinIndex?: number; drag?: DragPayload; onOpen?: () => void; navId?: NavId; pathMenu?: MenuTarget },
+    extra?: { isFile?: boolean; menu?: MenuItem[]; sub?: string; disconnected?: boolean; space?: { fraction: number; text: string; nearlyFull: boolean }; tip?: string; drop?: string; pinIndex?: number; drag?: DragPayload; onOpen?: () => void; navId?: NavId; pathMenu?: MenuTarget },
   ) => (
     <button
       key={key}
@@ -1709,6 +1725,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
       data-drop={extra?.drop}
       data-drop-path={extra?.drop && !extra.isFile ? target : undefined}
       data-pin-index={extra?.pinIndex}
+      data-disconnected={extra?.disconnected || undefined}
       onPointerDown={extra?.drag ? (e) => beginDrag(e, () => extra.drag!) : undefined}
       data-active={location === target || undefined}
       title={extra?.tip ?? (isAppLocation(target) ? label : `${label}\n${maskAddresses(target)}`)}
@@ -1903,9 +1920,39 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
     .slice(0, adv<number>(settings, "recents.count"));
 
   const devices = useStore((s) => s.devices);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const deviceSnap = { devices, drives, os: info?.os, devicesLoaded, drivesLoaded };
+  const disMeta = (p: string, label: string) => {
+    const dis = disconnectedDeviceForPath(p, deviceSnap);
+    if (!dis) return {};
+    const copy = disconnectedBannerCopy(dis);
+    return {
+      disconnected: true,
+      sub: dis.reason,
+      tip: `${label}\n${maskAddresses(p)}\n${copy.title}. ${copy.detail}`,
+    };
+  };
+  const sectionWarning = (paths: string[]) => {
+    if (collapsed) return null;
+    const summary = summarizeDisconnectedPaths(paths, deviceSnap);
+    if (!summary) return null;
+    return (
+      <div key="device-warning" className="side-device-warning" role="status" title={summary.banner}>
+        <Icon name="warning" size={12} />
+        <span>{summary.banner}</span>
+      </div>
+    );
+  };
   const driveIcon = (d: Drive) => <Icon name={d.media === "network" ? "network" : "drive"} slot={driveSlot(d.mount)} />;
   const pinnedPaths = new Set(pins.map((p) => p.path));
   const frequentShown = frequent.filter((p) => !pinnedPaths.has(p)).slice(0, adv<number>(useStore.getState().settings, "files.frequentCount"));
+
+  const shownDrives = visibleDrives(drives, appearance);
+  const mainDevices = devices.filter(isMainDevice);
+  const offlineDriveNames = shownDrives.filter((d) => !d.online).map((d) => driveName(d, appearance));
+  const unconnectedDeviceNames = mainDevices.filter(isDeviceUnconnected).map((d) => d.name);
+  const disconnectedSectionNames = [...offlineDriveNames, ...unconnectedDeviceNames];
 
   const blocks: Record<string, React.ReactNode> = {
     frequent: (
@@ -1917,15 +1964,18 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           {!folded.has("frequent") && (frequentShown.length > 0 || where.frequent.length > 0) && section(
             "sidebar.frequentRows",
             [
+              sectionWarning(frequentShown),
               ...navRows("frequent"),
-              ...frequentShown.map((p) =>
-                item(`freq-${p}`, baseName(p) || p, p, <FileIcon kind="folder" />, {
+              ...frequentShown.map((p) => {
+                const label = baseName(p) || p;
+                return item(`freq-${p}`, label, p, <FileIcon kind="folder" />, {
                   drop: "folder",
-                  drag: { paths: [p], dirs: [true], label: baseName(p) || p },
+                  drag: { paths: [p], dirs: [true], label },
                   pathMenu: { path: p, isDir: true },
                   menu: [{ id: "forget", label: "Remove from Frequently used", run: () => useStore.getState().forgetFrequent(p) }],
-                }),
-              ),
+                  ...disMeta(p, label),
+                });
+              }),
             ],
           )}
         </>
@@ -1941,16 +1991,19 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           {!folded.has("recents") && (recentShown.length > 0 || where.recents.length > 0) && section(
             "sidebar.recentsRows",
             [
+              sectionWarning(recentShown.map((r) => r.path)),
               ...navRows("recents"),
-              ...recentShown.map((r) =>
-                item(`recent-${r.path}`, baseName(r.path) || r.path, r.path, <FileIcon kind={r.isDir ? "folder" : "file"} name={r.isDir ? undefined : baseName(r.path)} />, {
+              ...recentShown.map((r) => {
+                const label = baseName(r.path) || r.path;
+                return item(`recent-${r.path}`, label, r.path, <FileIcon kind={r.isDir ? "folder" : "file"} name={r.isDir ? undefined : baseName(r.path)} />, {
                   isFile: !r.isDir,
                   drop: r.isDir ? "folder" : undefined,
-                  drag: { paths: [r.path], dirs: [r.isDir], label: baseName(r.path) || r.path },
+                  drag: { paths: [r.path], dirs: [r.isDir], label },
                   pathMenu: { path: r.path, isDir: r.isDir },
                   menu: [{ id: "unrecent", label: "Remove from Recents", run: () => useStore.getState().removeRecent(r.path) }],
-                }),
-              ),
+                  ...disMeta(r.path, label),
+                });
+              }),
             ],
           )}
         </>
@@ -1966,6 +2019,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           {!folded.has("pinned") && section(
             "sidebar.pinnedRows",
             [
+              sectionWarning(pins.map((p) => p.path)),
               ...navRows("pinned"),
               ...pins.map((p, i) =>
                 item(`pin-${p.path}`, p.label, p.path, <FileIcon kind={p.isFile ? "file" : "folder"} name={p.isFile ? p.label : places.some((pl) => pl.path === p.path) ? p.label : undefined} />, {
@@ -1974,6 +2028,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
                   pinIndex: i,
                   drag: { paths: [p.path], dirs: [!p.isFile], pinIndex: i, label: p.label },
                   pathMenu: { path: p.path, isDir: !p.isFile },
+                  ...disMeta(p.path, p.label),
                 }),
               ),
             ],
@@ -1989,12 +2044,25 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           {heading("Drives", "sidebar.drivesRows", "showDrives", "drives")}
           {!folded.has("drives") && section(
             "sidebar.drivesRows",
-            [...navRows("drives"), ...visibleDrives(drives, appearance).map((d) =>
+            [
+              !collapsed && disconnectedSectionNames.length > 0 ? (
+                <div key="drives-device-warning" className="side-device-warning" role="status">
+                  <Icon name="warning" size={12} />
+                  <span>
+                    {disconnectedSectionNames.length === 1
+                      ? `${disconnectedSectionNames[0]} is not connected.`
+                      : `${disconnectedSectionNames.length} devices are not connected.`} {RECONNECT_COPY_WARNING}
+                  </span>
+                </div>
+              ) : null,
+              ...navRows("drives"),
+              ...shownDrives.map((d) =>
               item(`drive-${d.mount}`, driveName(d, appearance), d.mount, driveIcon(d), {
                 space: appearance.sidebarDriveSpace && d.online && d.total > 0 ? driveSpace(d, appearance.driveMetric) : undefined,
                 drop: d.online ? "folder" : undefined,
+                disconnected: !d.online,
                 sub: d.online ? undefined : d.removable ? "no media" : "offline",
-                tip: `${driveName(d, appearance)}\n${hidesAddress(d, appearance) ? maskAddresses(d.mount, true) : d.mount}${driveRemote(d, appearance) ? `\n${d.remote}` : ""}${appearance.sidebarDriveSpace && d.online && d.total > 0 ? `\n${driveSpace(d, appearance.driveMetric).text} of ${formatSize(d.total)}` : ""}`,
+                tip: `${driveName(d, appearance)}\n${hidesAddress(d, appearance) ? maskAddresses(d.mount, true) : d.mount}${driveRemote(d, appearance) ? `\n${d.remote}` : ""}${!d.online ? `\nDisconnected — ${RECONNECT_COPY_WARNING}` : appearance.sidebarDriveSpace && d.total > 0 ? `\n${driveSpace(d, appearance.driveMetric).text} of ${formatSize(d.total)}` : ""}`,
                 menu: [
                   { id: "open", label: "Open", run: () => navigate(d.mount), disabled: !d.online },
                   ...driveMenuItems(d, { os: info?.os, drives, appearance }).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
@@ -2003,16 +2071,19 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
               }),
             ),
             // Phones and cameras sit with the drives.
-            ...devices.filter(isMainDevice).map((d) =>
-              item(`device-${d.id}`, d.name, d.path ?? `device:${d.id}`, <Icon name={deviceIcon(d)} slot={deviceSlot(d.id)} />, {
+            ...mainDevices.map((d) => {
+              const unconnected = isDeviceUnconnected(d);
+              return item(`device-${d.id}`, d.name, d.path ?? `device:${d.id}`, <Icon name={deviceIcon(d)} slot={deviceSlot(d.id)} />, {
                 onOpen: () => void openDevice(d),
-                tip: `${d.name}\n${deviceStatus(d)}${d.note ? `\n${d.note}` : ""}`,
+                disconnected: unconnected,
+                sub: unconnected ? "not connected" : undefined,
+                tip: `${d.name}\n${deviceStatus(d)}${d.note ? `\n${d.note}` : ""}${unconnected ? `\n${RECONNECT_COPY_WARNING}` : ""}`,
                 menu: [
                   { id: "open", label: d.path ? "Open" : d.connectable ? "Connect and open" : "Open", run: () => void openDevice(d) },
                   ...iconMenuItems(deviceTarget(d.id, d.name, deviceIcon(d))).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
                 ],
-              }),
-            )],
+              });
+            })],
           )}
         </>
       )}

@@ -53,6 +53,14 @@ import { snapshotOf } from "./settings/presets";
 import { isFiltering } from "./util/filter";
 import { looksLikeError } from "./util/errorText";
 import { pausableTransfers } from "./util/bulkJobs";
+import {
+  attributeDeviceError,
+  didPathReconnect,
+  disconnectedDeviceForPath,
+  looksLikeDisconnectErrorText,
+  rememberDevicesAndDrives,
+  type DeviceSnapshot,
+} from "./util/deviceConnection";
 
 /** The columns shown by default: what was chosen last, or the widths saved before columns could be chosen. */
 function loadColumnSet(): ColumnSet {
@@ -193,12 +201,17 @@ interface State {
   /** Wired, wireless or unknown: decides thumbnails on network shares in automatic mode. */
   link: "wired" | "wireless" | "unknown";
   drivesFresh: boolean;
+  /** True after the initial drive / device listings have arrived from the backend. */
+  drivesLoaded: boolean;
+  devicesLoaded: boolean;
   transfers: Record<number, Progress>;
   /** What each transfer was asked to do, kept for "retry as administrator". */
   specs: Record<number, TransferSpec>;
   clipboard: Clipboard | null;
   /** Bumped per folder path whenever its contents change on disk. */
   dirVersion: Record<string, number>;
+  /** Bumped alongside `dirVersion` when an explicit cache-bypassing refresh is requested. */
+  dirForceVersion: Record<string, number>;
   /** The folder being read right now, while some of its items are not in yet. */
   loadingDir: import("./util/progressive").LoadProgress | null;
   /** Pastes waiting for a delete they would collide with. */
@@ -393,7 +406,7 @@ interface State {
   /** Paste what is on the clipboard (from this app or any other) into a folder. */
   pasteInto: (dest: string) => Promise<void>;
   setSelection: (paths: string[]) => void;
-  bumpDirs: (dirs: string[]) => void;
+  bumpDirs: (dirs: string[], opts?: { refresh?: boolean }) => void;
   /** Reload what the active tab shows, and make that visible (bar across the list, the button turns). */
   refreshTab: () => void;
   /** When the person last asked for a refresh. */
@@ -424,7 +437,7 @@ interface State {
   zoomView: (steps: number) => void;
   refreshFrequent: () => void;
   pushUndo: (a: UndoAction) => void;
-  startTransfer: (sources: string[], destDir: string, op: TransferOp) => Promise<void>;
+  startTransfer: (sources: string[], destDir: string, op: TransferOp) => Promise<boolean>;
   showToast: (message: string) => void;
   /** Open Settings at the activity log (what an error message links to). */
   openActivityLog: () => void;
@@ -652,6 +665,8 @@ export const useStore = create<State>((set, get) => ({
   devices: [],
   link: "unknown",
   drivesFresh: false,
+  drivesLoaded: false,
+  devicesLoaded: false,
   transfers: {},
   finished: {},
   finishedOpen: false,
@@ -660,6 +675,7 @@ export const useStore = create<State>((set, get) => ({
   cancelling: {},
   clipboard: null,
   dirVersion: {},
+  dirForceVersion: {},
   refreshedAt: 0,
   loadingDir: null,
   queuedJobs: {},
@@ -1157,7 +1173,26 @@ export const useStore = create<State>((set, get) => ({
   },
 
   onDrivesChanged: (p) => {
-    set({ drives: p.drives, devices: p.devices, drivesFresh: true });
+    const s = get();
+    const prevSnap: DeviceSnapshot = {
+      drives: s.drives,
+      devices: s.devices,
+      os: s.info?.os,
+      drivesLoaded: s.drivesLoaded,
+      devicesLoaded: s.devicesLoaded,
+    };
+    const nextSnap: DeviceSnapshot = {
+      drives: p.drives,
+      devices: p.devices,
+      os: s.info?.os,
+      drivesLoaded: true,
+      devicesLoaded: true,
+    };
+    rememberDevicesAndDrives(p.devices, p.drives, s.info?.os);
+    set({ drives: p.drives, devices: p.devices, drivesFresh: true, drivesLoaded: true, devicesLoaded: true });
+    // Automatically reload any open tabs whose device/drive just reconnected so they return to normal if the folder exists.
+    const reconnected = [...new Set(s.tabs.map((t) => t.location).filter((loc) => didPathReconnect(loc, prevSnap, nextSnap)))];
+    if (reconnected.length) s.bumpDirs(reconnected, { refresh: true });
     if (!get().settings || !adv<boolean>(get().settings, "drives.notify")) return;
     for (const name of p.added) get().notify("info", `${name} connected`);
     for (const name of p.removed) get().notify("info", `${name} removed`);
@@ -1168,12 +1203,28 @@ export const useStore = create<State>((set, get) => ({
     set({ drivesFresh: false });
     void api
       .getDrives()
-      .then((drives) => set({ drives, drivesFresh: true }))
-      .catch(() => set({ drivesFresh: true }));
+      .then((drives) => {
+        const s = get();
+        const prevSnap: DeviceSnapshot = { drives: s.drives, devices: s.devices, os: s.info?.os, drivesLoaded: s.drivesLoaded, devicesLoaded: s.devicesLoaded };
+        const nextSnap: DeviceSnapshot = { drives, devices: s.devices, os: s.info?.os, drivesLoaded: true, devicesLoaded: s.devicesLoaded };
+        rememberDevicesAndDrives(s.devices, drives, s.info?.os);
+        set({ drives, drivesFresh: true, drivesLoaded: true });
+        const reconnected = [...new Set(s.tabs.map((t) => t.location).filter((loc) => didPathReconnect(loc, prevSnap, nextSnap)))];
+        if (reconnected.length) s.bumpDirs(reconnected, { refresh: true });
+      })
+      .catch(() => set({ drivesFresh: true, drivesLoaded: true }));
     void api
       .getDevices()
-      .then((devices) => set({ devices }))
-      .catch(() => {});
+      .then((devices) => {
+        const s = get();
+        const prevSnap: DeviceSnapshot = { drives: s.drives, devices: s.devices, os: s.info?.os, drivesLoaded: s.drivesLoaded, devicesLoaded: s.devicesLoaded };
+        const nextSnap: DeviceSnapshot = { drives: s.drives, devices, os: s.info?.os, drivesLoaded: s.drivesLoaded, devicesLoaded: true };
+        rememberDevicesAndDrives(devices, s.drives, s.info?.os);
+        set({ devices, devicesLoaded: true });
+        const reconnected = [...new Set(s.tabs.map((t) => t.location).filter((loc) => didPathReconnect(loc, prevSnap, nextSnap)))];
+        if (reconnected.length) s.bumpDirs(reconnected, { refresh: true });
+      })
+      .catch(() => set({ devicesLoaded: true }));
   },
 
   refreshLink: () => {
@@ -1207,6 +1258,10 @@ export const useStore = create<State>((set, get) => ({
         void api.clipboardClear().catch(() => {});
         const stage = stageRemote(get().settings);
         if (clipboard.op !== "move" && stage.mode !== "off") {
+          const dis = paths.map((p) => disconnectedDeviceForPath(p, snapOf())).find(Boolean);
+          if (dis) {
+            get().showToast(attributeDeviceError("The device is disconnected.", paths, snapOf(), "copy items"));
+          } else {
           void api
             .remoteStageStart(paths, stage.mode === "small" ? stage.mb : undefined)
             .then((id) => {
@@ -1221,8 +1276,9 @@ export const useStore = create<State>((set, get) => ({
             .catch((e) => {
               // Too big to fetch just for a copy: nothing was started. Pasting here is direct and needs none of it.
               if (isTooBig(e)) get().showToast("Copied. Pasting here goes straight from the source. Other programs only get small items; drag this one out of the window to give it to another program.");
-              else get().showToast(friendlyRemoteError(e));
+              else get().showToast(friendlyRemoteError(e, paths));
             });
+          }
         }
       } else void api.clipboardSetFiles(paths).catch(() => {});
     }
@@ -1244,9 +1300,9 @@ export const useStore = create<State>((set, get) => ({
         return ours.paths.some((x) => normClip(x) === np) || stagedClip.some((x) => normClip(x) === np);
       });
     if (ours && (same || (system.length === 0 && !clip.virtualFiles))) {
-      // Copied or cut here: cut means move.
-      await get().startTransfer(ours.paths, dest, ours.op);
-      if (ours.op === "move") get().setClipboard(null);
+      // Copied or cut here: cut means move; keep cut items on clipboard if the copy/move could not start.
+      const ok = await get().startTransfer(ours.paths, dest, ours.op);
+      if (ours.op === "move" && ok) get().setClipboard(null);
       return;
     }
     if (!system.length && clip.virtualFiles) {
@@ -1270,16 +1326,20 @@ export const useStore = create<State>((set, get) => ({
     const s = get();
     const tab = s.tabs.find((t) => t.id === s.activeTab);
     const loc = tab ? parseLocation(tab.location) : null;
-    if (tab && loc?.kind === "folder") s.bumpDirs([loc.path]);
-    else if (tab && (isRemote(tab.location) || isArchiveLoc(tab.location))) s.bumpDirs([tab.location]);
+    if (tab && loc?.kind === "folder") s.bumpDirs([loc.path], { refresh: true });
+    else if (tab && (isRemote(tab.location) || isArchiveLoc(tab.location))) s.bumpDirs([tab.location], { refresh: true });
     else s.refreshDrives();
     set({ refreshedAt: Date.now() });
   },
 
-  bumpDirs: (dirs) => {
+  bumpDirs: (dirs, opts) => {
     const dirVersion = { ...get().dirVersion };
-    for (const d of dirs) dirVersion[d] = (dirVersion[d] ?? 0) + 1;
-    set({ dirVersion });
+    const dirForceVersion = opts?.refresh ? { ...get().dirForceVersion } : get().dirForceVersion;
+    for (const d of dirs) {
+      dirVersion[d] = (dirVersion[d] ?? 0) + 1;
+      if (opts?.refresh) dirForceVersion[d] = (dirForceVersion[d] ?? 0) + 1;
+    }
+    set({ dirVersion, ...(opts?.refresh ? { dirForceVersion } : {}) });
   },
 
   onProgress: (p) => {
@@ -1625,7 +1685,15 @@ export const useStore = create<State>((set, get) => ({
 
   startTransfer: async (sources, destDir, op) => {
     const s = get();
-    if (!sources.length || !s.settings) return;
+    if (!sources.length || !s.settings) return false;
+    const snap = snapOf();
+    const dis = [destDir, ...sources].map((p) => disconnectedDeviceForPath(p, snap)).find(Boolean);
+    if (dis) {
+      const msg = attributeDeviceError("The device is disconnected.", [destDir, ...sources], snap, op === "move" ? "move items" : "copy items");
+      s.showToast(msg);
+      s.notify("error", `Cannot ${op} — ${dis.name} is disconnected`, msg);
+      return false;
+    }
     // "Ask" is answered file by file while the transfer runs (see askAboutConflict), so
     // that files inside merged folders get asked about too, as in Windows.
     const conflict: Conflict = s.settings.transfer.conflict;
@@ -1637,13 +1705,14 @@ export const useStore = create<State>((set, get) => ({
     const signature = `${op}|${destDir}|${sources.join("\n")}`;
     if ([...queuedSignatures.values()].includes(signature)) {
       s.showToast("That paste is already waiting for the earlier job to finish.");
-      return;
+      return true;
     }
     // This job is on record from this moment, so pastes asked for after it wait for it, even
     // while it is still waiting itself or being checked.
     const key = hold({ removes: op === "move" ? sources : [], writes: { dir: destDir, names: sources.map(baseName) } });
     const mySeq = seqOf(key) ?? 0;
     let qid = 0;
+    let started = false;
     try {
       for (;;) {
         const blockers = jobsInTheWay(sources, destDir).filter((k) => k !== key && (seqOf(k) ?? 0) < mySeq);
@@ -1662,7 +1731,7 @@ export const useStore = create<State>((set, get) => ({
           waiters.push({ ids: new Set(blockers), queue: qid, wake: resolve });
           wake();
         });
-        if (!get().queuedJobs[qid]) return; // taken out of the line
+        if (!get().queuedJobs[qid]) return false; // taken out of the line
       }
       if (qid) {
         queuedSignatures.delete(qid);
@@ -1673,14 +1742,15 @@ export const useStore = create<State>((set, get) => ({
         // Into an archive: from disk, from inside it (a move rearranges it) or from another archive.
         if (isRemote(destDir) || sources.some(isRemote)) {
           s.showToast("Copy items from a server to a folder on this computer first.");
-          return;
+          return false;
         }
         try {
           await api.archivePasteStart(sources, destDir, op === "move" ? "move" : "copy");
+          started = true;
         } catch (e) {
-          s.showToast(friendlyRemoteError(e));
+          s.showToast(friendlyRemoteError(e, [...sources, destDir]));
         }
-        return;
+        return started;
       }
       if (sources.some(isArchiveLoc)) {
         // Out of an archive: unpacked into the folder; a file already there is handled by the
@@ -1688,23 +1758,25 @@ export const useStore = create<State>((set, get) => ({
         // A move also takes the items out of the archive once they have arrived.
         if (isRemote(destDir) || !sources.every(isArchiveLoc)) {
           s.showToast("Copy items out of an archive into a folder on this computer first.");
-          return;
+          return false;
         }
         try {
           await api.archiveCopyStart(sources, destDir, false, op === "move");
+          started = true;
         } catch (e) {
-          s.showToast(friendlyRemoteError(e));
+          s.showToast(friendlyRemoteError(e, [...sources, destDir]));
         }
-        return;
+        return started;
       }
       if (isRemote(destDir) || isRemote(sources[0])) {
         // To or from a server: its own job (no administrator route, no undo).
         try {
           remoteJobs.set(await api.remoteCopyStart(sources, destDir, op === "move"), { op });
+          started = true;
         } catch (e) {
-          s.showToast(String(e));
+          s.showToast(friendlyRemoteError(e, [...sources, destDir], op === "move" ? "move items" : "copy items"));
         }
-        return;
+        return started;
       }
       // Something shows the moment it is asked for, not when the first progress arrives.
       const startId = ++queueSeq;
@@ -1715,10 +1787,11 @@ export const useStore = create<State>((set, get) => ({
         const mode = await guardAccess(job, `${op === "move" ? "Moving" : "Copying"} to ${baseName(destDir)}`);
         if (mode === "cancel") {
           stopStarting(startId);
-          return;
+          return false;
         }
         const id = mode === "elevated" ? await api.elevatedStart(job) : await api.transferStart(spec);
         clearStarting(id);
+        started = true;
         set({ specs: { ...get().specs, [id]: spec } });
         inFlight.set(`t${id}`, { removes: op === "move" ? sources : [], writes: { dir: destDir, names: sources.map(baseName) }, seq: mySeq });
         wake();
@@ -1726,8 +1799,9 @@ export const useStore = create<State>((set, get) => ({
         get().pushUndo(op === "move" ? { kind: "move", pairs: landed } : { kind: "copy", created: landed.map((l) => l.to) });
       } catch (e) {
         stopStarting(startId);
-        s.showToast(String(e));
+        s.showToast(friendlyRemoteError(e, [...sources, destDir], op === "move" ? "move items" : "copy items"));
       }
+      return started;
     } finally {
       if (qid) {
         queuedSignatures.delete(qid);
@@ -2217,11 +2291,16 @@ export async function openFile(path: string): Promise<void> {
     return openSshFile(path, "auto");
   }
   if (isRemote(path)) {
-    api.remoteCopyStart([path], "", false, true).catch((err) => showToast(String(err)));
+    const dis = disconnectedDeviceForPath(path, snapOf());
+    if (dis) {
+      showToast(friendlyRemoteError("The device is disconnected.", [path], "open this file"));
+      return;
+    }
+    api.remoteCopyStart([path], "", false, true).catch((err) => showToast(friendlyRemoteError(err, [path], "open this file")));
     return;
   }
   if (isArchiveLoc(path)) {
-    api.archiveCopyStart([path], "", true).catch((err) => showToast(String(err)));
+    api.archiveCopyStart([path], "", true).catch((err) => showToast(friendlyRemoteError(err, [path], "open this file")));
     return;
   }
   if (isMobileOs(info?.os)) {
@@ -2237,7 +2316,7 @@ export async function openFile(path: string): Promise<void> {
     return;
   } catch (e) {
     const text = String(e);
-    if (!text.startsWith("no-handler:")) return showToast(text);
+    if (!text.startsWith("no-handler:")) return showToast(friendlyRemoteError(text, [path], "open this item"));
     const reason = text.slice("no-handler:".length);
     const how = adv<string>(useStore.getState().settings, "files.noAppAction");
     if (how === "message") return showToast(`${reason} Right-click the file and choose Open with.`);
@@ -2354,7 +2433,7 @@ export async function renamePath(path: string, newName: string): Promise<string 
       refreshRemoteTabs();
       return made;
     } catch (e) {
-      showToast(friendlyRemoteError(e));
+      showToast(friendlyRemoteError(e, [path], "rename item"));
       return null;
     }
   }
@@ -2375,7 +2454,7 @@ export async function renamePath(path: string, newName: string): Promise<string 
   } catch (e) {
     const message = String(e);
     if (message.startsWith("rename-refused:")) return renameByCopy(path, newName, message.slice("rename-refused:".length).trim());
-    showToast(message);
+    showToast(friendlyRemoteError(message, [path], "rename item"));
     return null;
   }
 }
@@ -2436,7 +2515,7 @@ export async function createPath(dir: string, name: string, folder: boolean): Pr
       refreshRemoteTabs();
       return made;
     } catch (e) {
-      showToast(friendlyRemoteError(e));
+      showToast(friendlyRemoteError(e, [dir], `create ${folder ? "folder" : "file"}`));
       return null;
     }
   }
@@ -2455,7 +2534,7 @@ export async function createPath(dir: string, name: string, folder: boolean): Pr
     }
     return made;
   } catch (e) {
-    showToast(String(e));
+    showToast(friendlyRemoteError(e, [dir], `create ${folder ? "folder" : "file"}`));
     return null;
   }
 }
@@ -2638,22 +2717,40 @@ export function refreshArchiveTabs(): void {
   if (open.length) s.bumpDirs([...new Set(open)]);
 }
 
-export function refreshRemoteTabs(): void {
+export function snapOf(): DeviceSnapshot {
   const s = useStore.getState();
-  const open = s.tabs.map((t) => t.location).filter(isRemote);
-  if (open.length) s.bumpDirs([...new Set(open)]);
+  return {
+    devices: s.devices,
+    drives: s.drives,
+    os: s.info?.os,
+    devicesLoaded: s.devicesLoaded,
+    drivesLoaded: s.drivesLoaded,
+  };
 }
 
-/** Server errors in plain words; the login prompt is handled where it is shown. */
-export function friendlyRemoteError(e: unknown): string {
+export function refreshRemoteTabs(forceRefresh = false): void {
+  const s = useStore.getState();
+  const open = s.tabs.map((t) => t.location).filter(isRemote);
+  if (open.length) s.bumpDirs([...new Set(open)], forceRefresh ? { refresh: true } : undefined);
+}
+
+/** Server and device errors in plain words, attributing disconnections cleanly; the login prompt is handled where shown. */
+export function friendlyRemoteError(e: unknown, paths: string[] = [], action?: string): string {
   const text = String(e instanceof Error ? e.message : e);
   if (text.startsWith("needs-login:")) return "Log in to this server again first.";
   if (text.startsWith("untrusted-host:") || text.startsWith("changed-host:")) return "This server's identity has not been confirmed.";
-  return text;
+  if (looksLikeDisconnectErrorText(text)) useStore.getState().refreshDrives();
+  return attributeDeviceError(text, paths, snapOf(), action);
 }
 
 async function deleteOnServer(paths: string[]): Promise<boolean> {
   const s = useStore.getState();
+  const snap = snapOf();
+  const dis = paths.map((p) => disconnectedDeviceForPath(p, snap)).find(Boolean);
+  if (dis) {
+    s.showToast(friendlyRemoteError("The device is disconnected.", paths, "delete items"));
+    return false;
+  }
   const what = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} items`;
   const device = /^mtp:\/\//i.test(paths[0]);
   const r = await ask({
@@ -2670,7 +2767,7 @@ async function deleteOnServer(paths: string[]): Promise<boolean> {
     await api.remoteRemoveStart(paths);
     return true;
   } catch (e) {
-    s.showToast(friendlyRemoteError(e));
+    s.showToast(friendlyRemoteError(e, paths, "delete items"));
     return false;
   }
 }
@@ -2708,27 +2805,28 @@ function remoteFinished(p: DeleteProgress) {
   const job = remoteJobs.get(p.id);
   remoteJobs.delete(p.id);
   if (p.action === "stage") return stagedForClipboard(p);
-  refreshRemoteTabs();
+  refreshRemoteTabs(true);
   refreshArchiveTabs();
   const name = p.selected === 1 && p.firstName ? `"${p.firstName}"` : `${p.selected} items`;
   const files = `${p.itemsDone} file${p.itemsDone === 1 ? "" : "s"}`;
   if (p.phase === "cancelled") return s.notify("info", "Stopped", "What was already copied was kept");
   if (p.phase === "failed") {
     const message = p.errors[0]?.message ?? "";
+    const errPaths = p.errors.map((e) => e.path).filter(Boolean);
     if (message.startsWith("needs-login:")) {
       const url = message.slice("needs-login:".length);
       s.openConnect({ url, message: "Log in to this server again." });
       return;
     }
-    if (p.action === "unpack") return s.notify("error", `Could not copy ${name} out of the archive`, message);
-    if (p.action === "pack") return s.notify("error", `Could not change the archive with ${name}`, message);
+    if (p.action === "unpack") return s.notify("error", `Could not copy ${name} out of the archive`, friendlyRemoteError(message, errPaths, `copy ${name}`));
+    if (p.action === "pack") return s.notify("error", `Could not change the archive with ${name}`, friendlyRemoteError(message, errPaths, `update archive`));
     const verb = p.action === "remote-delete" ? "delete" : p.action === "open" ? "open" : p.action === "upload" ? "upload" : "download";
-    return s.notify("error", `Could not ${verb} ${name}`, friendlyRemoteError(message));
+    return s.notify("error", `Could not ${verb} ${name}`, friendlyRemoteError(message, errPaths, `${verb} ${name}`));
   }
   if (p.action === "open") {
     if (p.errors.length > 0 || p.errorCount > 0) {
       const message = p.errors[0]?.message ?? "The file could not be opened.";
-      s.notify("error", `Could not open ${name}`, friendlyRemoteError(message));
+      s.notify("error", `Could not open ${name}`, friendlyRemoteError(message, p.errors.map((e) => e.path).filter(Boolean), `open ${name}`));
       return;
     }
     if (p.result) void openFile(p.result);
@@ -2780,15 +2878,16 @@ function parentOf(path: string): string {
   return parentPath(path) ?? path;
 }
 
-// Keep the address-hiding helper in step with the settings and saved servers.
+// Keep the address-hiding helper and remembered device names in step with settings, servers, devices, and drives.
 {
   let last: unknown[] = [];
   useStore.subscribe((s) => {
-    const next = [s.settings?.appearance.hideNetworkAddress, s.servers, s.devices];
-    if (next[0] === last[0] && next[1] === last[1] && next[2] === last[2]) return;
+    const next = [s.settings?.appearance.hideNetworkAddress, s.servers, s.devices, s.drives, s.info?.os];
+    if (next[0] === last[0] && next[1] === last[1] && next[2] === last[2] && next[3] === last[3] && next[4] === last[4]) return;
     last = next;
     setAddressPrivacy(!!s.settings?.appearance.hideNetworkAddress, s.servers);
     setDeviceNames(s.devices);
+    rememberDevicesAndDrives(s.devices, s.drives, s.info?.os);
   });
 }
 

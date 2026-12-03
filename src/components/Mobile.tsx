@@ -22,7 +22,12 @@ import { formatDate, formatSize, kindOf } from "../util/format";
 import { HOME, THIS_PC, analyzeLocation, clearLocation, baseName, isArchiveLoc, isRemote, parseLocation, remoteLabel, searchLocation } from "../util/path";
 import { phoneCrumbs, phoneParent, phoneTitle, type Root } from "../util/phonePath";
 import { viewLevelOf } from "../util/viewLevel";
-import { openFile } from "../store";
+import { openFile, showProperties } from "../store";
+import {
+  disconnectedDeviceForPath,
+  RECONNECT_COPY_WARNING,
+  summarizeDisconnectedPaths,
+} from "../util/deviceConnection";
 import { AnalyzerView } from "./Analyzer";
 import { SmartClearView } from "./SmartClear";
 import { serverUrl } from "./Chrome";
@@ -76,35 +81,59 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
 
 function Recents({ limit }: { limit: number }) {
   const recent = useStore((s) => s.recent);
+  const devices = useStore((s) => s.devices);
+  const drives = useStore((s) => s.drives);
+  const os = useStore((s) => s.info?.os);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const deviceSnap = { devices, drives, os, devicesLoaded, drivesLoaded };
   const { navigate, addRecent } = useStore.getState();
   if (!recent.length) return <p className="m-empty">Files and folders you open will be listed here.</p>;
+  const shown = recent.slice(0, limit);
+  const disSummary = summarizeDisconnectedPaths(shown.map((r) => r.path), deviceSnap);
   return (
     <div className="m-list">
-      {recent.slice(0, limit).map((r) => (
-        <button
-          key={r.path}
-          className="m-item"
-          onClick={() => {
-            if (r.isDir) return navigate(r.path);
-            addRecent(r.path, false);
-            void openFile(r.path);
-          }}
-        >
-          <span className="m-item-icon"><FileIcon kind={kindOf(r.path, r.isDir)} name={baseName(r.path)} look={sniffedLook(r.path)} size={30} /></span>
-          <span className="m-item-text">
-            <strong>{baseName(r.path)}</strong>
-            <span>{formatDate(r.at)}</span>
-          </span>
-        </button>
-      ))}
+      {disSummary && (
+        <div className="analysis-banner device-disconnected-banner" role="alert">
+          <Icon name="warning" size={14} />
+          <span>{disSummary.banner}</span>
+        </div>
+      )}
+      {shown.map((r) => {
+        const dis = disconnectedDeviceForPath(r.path, deviceSnap);
+        return (
+          <button
+            key={r.path}
+            className="m-item"
+            data-offline={dis ? true : undefined}
+            onClick={() => {
+              if (r.isDir) return navigate(r.path);
+              addRecent(r.path, false);
+              void openFile(r.path);
+            }}
+          >
+            <span className="m-item-icon"><FileIcon kind={kindOf(r.path, r.isDir)} name={baseName(r.path)} look={sniffedLook(r.path)} size={30} /></span>
+            <span className="m-item-text">
+              <strong>{baseName(r.path)}</strong>
+              <span>{dis ? `${dis.reason} · ${RECONNECT_COPY_WARNING}` : formatDate(r.at)}</span>
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 }
 
 function Browse({ chrome }: { chrome: PhoneChrome }) {
   const drives = useStore((s) => s.drives);
+  const devices = useStore((s) => s.devices);
+  const os = useStore((s) => s.info?.os);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const deviceSnap = { devices, drives, os, devicesLoaded, drivesLoaded };
   const places = useStore((s) => s.places);
   const pins = useStore((s) => s.pins);
+  const pinsDis = summarizeDisconnectedPaths(pins.map((p) => p.path), deviceSnap);
   const servers = useStore((s) => s.servers);
   const appearance = useStore((s) => s.settings!.appearance);
   const { navigate, openConnect, openSettings } = useStore.getState();
@@ -156,13 +185,30 @@ function Browse({ chrome }: { chrome: PhoneChrome }) {
       {pins.length > 0 && (
         <Section title={names.pins}>
           <div className="m-list">
-            {pins.map((p) => (
-              <button key={p.path} className="m-item" onClick={() => (p.isFile ? void openFile(p.path) : navigate(p.path))}>
-                <span className="m-item-icon"><FileIcon kind={p.isFile ? kindOf(p.label, false) : "folder"} name={p.isFile ? p.label : undefined} size={30} /></span>
-                <span className="m-item-text"><strong>{p.label}</strong></span>
-                <Icon name="chevron" size={14} />
-              </button>
-            ))}
+            {pinsDis && (
+              <div className="analysis-banner device-disconnected-banner" role="alert">
+                <Icon name="warning" size={14} />
+                <span>{pinsDis.banner}</span>
+              </div>
+            )}
+            {pins.map((p) => {
+              const dis = disconnectedDeviceForPath(p.path, deviceSnap);
+              return (
+                <button
+                  key={p.path}
+                  className="m-item"
+                  data-offline={dis ? true : undefined}
+                  onClick={() => (p.isFile ? void openFile(p.path) : navigate(p.path))}
+                >
+                  <span className="m-item-icon"><FileIcon kind={p.isFile ? kindOf(p.label, false) : "folder"} name={p.isFile ? p.label : undefined} size={30} /></span>
+                  <span className="m-item-text">
+                    <strong>{p.label}</strong>
+                    {dis && <span>{dis.reason} · {RECONNECT_COPY_WARNING}</span>}
+                  </span>
+                  <Icon name="chevron" size={14} />
+                </button>
+              );
+            })}
           </div>
         </Section>
       )}
@@ -519,6 +565,15 @@ export function MobileApp({ location, overlays }: { location: string; overlays: 
               ],
             },
             { id: "m-refresh", label: "Refresh", icon: "refresh", run: () => runCommand("refresh") },
+            {
+              id: "m-details",
+              label: "Details",
+              icon: "info",
+              run: () => {
+                const sel = useStore.getState().selection;
+                void showProperties(sel.length ? sel : [loc.path]);
+              },
+            },
             ...(isRemote(loc.path) || isArchiveLoc(loc.path)
               ? []
               : [

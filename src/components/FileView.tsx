@@ -51,6 +51,12 @@ import { classifyRemoteFile } from "../util/remoteFileKind";
 import { useTerminal } from "../terminal/state";
 import { takeSelection } from "../util/unload";
 import { getFolderSelection, rememberFolderSelection } from "../util/folderSelection";
+import {
+  attributeDeviceError,
+  disconnectedBannerCopy,
+  disconnectedDeviceForPath,
+  looksLikeDisconnectErrorText,
+} from "../util/deviceConnection";
 import { usePulse } from "../util/pulse";
 import { COLUMN_MAX_WIDTH } from "../util/limits";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
@@ -104,6 +110,11 @@ export function FileView({ path }: { path: string }) {
   const settings = useStore((s) => s.settings)!;
   const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
   const version = useStore((s) => s.dirVersion[path] ?? 0);
+  const forceVersion = useStore((s) => s.dirForceVersion[path] ?? 0);
+  const devices = useStore((s) => s.devices);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const info = useStore((s) => s.info);
   const clipboard = useStore((s) => s.clipboard);
   const pins = useStore((s) => s.pins);
   const drives = useStore((s) => s.drives);
@@ -179,10 +190,13 @@ export function FileView({ path }: { path: string }) {
   const progressive = adv<boolean>(settings, "files.progressiveLoad");
   const [loading, setLoading] = useState(false);
   const refreshMs = refreshMinMs(settings);
+  const seenForceRef = useRef<Record<string, number>>({});
   useEffect(() => {
     let alive = true;
     let off: (() => void) | undefined;
     const ticket = progressive ? ++listTickets : undefined;
+    const forceRefresh = forceVersion > (seenForceRef.current[path] ?? 0);
+    seenForceRef.current[path] = forceVersion;
     setError(null);
     const startedAt = Date.now();
     const visit = recallVisit(path);
@@ -271,7 +285,10 @@ export function FileView({ path }: { path: string }) {
         if (!alive) return un();
         off = un;
         try {
-          const l = await api.listDir(path, ticket);
+          const l = await api.listDir(path, ticket, forceRefresh);
+          if (l.streamed) {
+            await new Promise((r) => setTimeout(r, 16));
+          }
           pacer.cancel();
           if (alive) {
             const finalEntries = l.streamed ? seen : l.entries;
@@ -281,14 +298,16 @@ export function FileView({ path }: { path: string }) {
           }
         } catch (e) {
           pacer.cancel();
-          if (alive) setError(String(e));
+          const msg = String(e);
+          if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
+          if (alive) setError(msg);
         } finally {
           if (alive) finish();
         }
         return;
       }
       try {
-        const l = await api.listDir(path, ticket);
+        const l = await api.listDir(path, ticket, forceRefresh);
         pacer.cancel();
         if (alive) {
           setListing(l);
@@ -297,7 +316,9 @@ export function FileView({ path }: { path: string }) {
         }
       } catch (e) {
         pacer.cancel();
-        if (alive) setError(String(e));
+        const msg = String(e);
+        if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
+        if (alive) setError(msg);
       } finally {
         if (alive) finish();
       }
@@ -949,7 +970,7 @@ export function FileView({ path }: { path: string }) {
         ];
     const hidden = new Set(settings.contextMenu.hidden);
     // Things that only make sense for files on this computer.
-    const localOnly = new Set(["pin", "share", "sendTo", "archive", "createShortcut", "deletePermanent", "terminal", "terminalAdmin", "analyze", "permissions", "properties", "newFile", "custom", "lock"]);
+    const localOnly = new Set(["share", "sendTo", "archive", "createShortcut", "deletePermanent", "terminal", "terminalAdmin", "analyze", "permissions", "newFile", "custom", "lock"]);
     const inArchive = !!insideArchive(path);
     const remote = isRemote(path) || inArchive;
     return items.filter((i): i is MenuItem => !!i && !hidden.has(i.id) && !hidden.has(i.id.replace(/-.*/, "")) && !(remote && localOnly.has(i.id.replace(/-.*/, "")) && !(inArchive && i.id === "newFile")));
@@ -1572,9 +1593,23 @@ export function FileView({ path }: { path: string }) {
 
   const loadingDir = useStore((s) => (s.loadingDir?.path === path ? s.loadingDir : null));
   const loadingBanner = loadingDir ? loadingNotice(loadingDir, Date.now(), formatDuration) : null;
+  const deviceSnap = { devices, drives, os: info?.os, devicesLoaded, drivesLoaded };
+  const disconnectedDev = disconnectedDeviceForPath(path, deviceSnap);
+  const disconnectedBanner = disconnectedDev ? disconnectedBannerCopy(disconnectedDev) : null;
+  const attributedError = error ? attributeDeviceError(error, [path], deviceSnap, "open this folder") : null;
+  const isDisconnectErr = !!error && (!!disconnectedDev || looksLikeDisconnectErrorText(error));
 
   return (
     <div className="file-view" data-view={details ? "details" : "grid"} data-level={level} data-selecting={(mobile && selecting) || undefined}>
+      {disconnectedBanner && (
+        <div className="analysis-banner device-disconnected-banner" role="alert">
+          <Icon name="warning" size={16} />
+          <div className="dir-loading-copy">
+            <strong>{disconnectedBanner.title}</strong>
+            <span>{disconnectedBanner.detail}</span>
+          </div>
+        </div>
+      )}
       {loadingBanner && (
         <div className="analysis-banner dir-loading-banner" role="status">
           <div className="dir-loading-copy">
@@ -1672,8 +1707,11 @@ export function FileView({ path }: { path: string }) {
           <LockedCard path={path} onOpened={refresh} />
         ) : error ? (
           <div className="empty-state" data-error>
-            <strong>This folder can't be opened</strong>
-            <span>{error}</span>
+            <strong>{isDisconnectErr ? `${disconnectedDev?.name ?? "Device"} is disconnected` : "This folder can't be opened"}</strong>
+            <span>{attributedError}</span>
+            {isDisconnectErr && (
+              <button className="secondary" onClick={refresh}>Retry</button>
+            )}
             <MacAccessHelp error={error} />
           </div>
         ) : !current ? (

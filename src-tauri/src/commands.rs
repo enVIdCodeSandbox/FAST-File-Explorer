@@ -273,8 +273,10 @@ fn schedule_folder_cache_flush(st: &Shared) {
 
 /// With a `ticket`, the folder's items are also sent as `dir-chunk` events while it is read,
 /// so the interface can show them at once; the result is still the whole listing.
+/// When `refresh` is true, bypasses RAM/disk folder cache and clears idle remote sessions.
 #[tauri::command]
-pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ticket: Option<u64>) -> CmdResult<Listing> {
+pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ticket: Option<u64>, refresh: Option<bool>) -> CmdResult<Listing> {
+    let force_refresh = refresh.unwrap_or(false);
     let op = fast_core::telemetry::begin("list_dir", || path.clone());
     let st = state.inner().clone();
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -293,6 +295,12 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             return crate::remote::archive_list(&st, &path);
         }
         guard(&st, &path)?;
+        if force_refresh {
+            st.listings.lock().invalidate(Path::new(&path));
+            if fast_core::remote::is_remote(&path) {
+                crate::remote::clear_idle_remote(&st, &path);
+            }
+        }
         let show_hidden = st.settings.read().general.show_hidden;
         let meta_caching = st.settings.read().performance.metadata_caching;
         let ttl_secs = advanced_u64(&st, "cache.tempTtlSecs", 600);
@@ -302,7 +310,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         let remember = meta_caching && source_allowed;
         let now_u64 = now_secs().max(0) as u64;
 
-        if remember {
+        if remember && !force_refresh {
             let intensity = st.budget.read().intensity;
             let mut hit = st.listings.lock().get_ram(Path::new(&path), show_hidden, now_u64);
             if hit.is_none() && disk_enabled {
@@ -399,7 +407,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             st.listings.lock().put_with_priority(&path, entries.clone(), show_hidden, source_kind, now_u64, true, prio);
             schedule_folder_cache_flush(&st);
         }
-        if streamed {
+        if streamed && entries.len() > 25_000 {
             let mut l = listing(&p, Arc::new(Vec::new()), false);
             l.streamed = true;
             return Ok(l);
@@ -1412,6 +1420,21 @@ pub async fn get_devices(state: State<'_, Shared>) -> CmdResult<Vec<fast_core::d
     blocking(move || {
         let (show, other) = device_settings(&st);
         let list = if show { fast_core::devices::list_devices(other) } else { Vec::new() };
+        let before = st.devices.read().clone();
+        if list != before {
+            let purged = crate::remote::purge_stale_mtp(&st, &list);
+            let mut fc = st.listings.lock();
+            for key in purged {
+                fc.remove_under(Path::new(&key));
+            }
+            for d in &list {
+                if let Some(ref p) = d.path {
+                    if !before.iter().any(|o| o.id == d.id && o.path == d.path) {
+                        fc.remove_under(Path::new(p));
+                    }
+                }
+            }
+        }
         *st.devices.write() = list.clone();
         Ok(list)
     })
@@ -3181,6 +3204,29 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
             let before_devices = st.devices.read().clone();
             if list == before && devices == before_devices {
                 continue;
+            }
+            if devices != before_devices {
+                let purged = crate::remote::purge_stale_mtp(&st, &devices);
+                let mut fc = st.listings.lock();
+                for key in purged {
+                    fc.remove_under(Path::new(&key));
+                }
+                for d in &devices {
+                    if let Some(ref p) = d.path {
+                        if !before_devices.iter().any(|o| o.id == d.id && o.path == d.path) {
+                            fc.remove_under(Path::new(p));
+                        }
+                    }
+                }
+            }
+            if list != before {
+                let mut fc = st.listings.lock();
+                for d in &list {
+                    let was_online = before.iter().find(|o| o.mount == d.mount).map(|o| o.online);
+                    if was_online != Some(d.online) {
+                        fc.remove_under(Path::new(&d.mount));
+                    }
+                }
             }
             let (added, removed) = drives::changes(&before, &list);
             let mut added: Vec<String> = added.iter().map(|d| d.name.clone()).collect();

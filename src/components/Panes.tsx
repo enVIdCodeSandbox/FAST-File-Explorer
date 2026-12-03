@@ -13,6 +13,12 @@ import { Thumb } from "./Thumb";
 import { beginDrag } from "../dnd";
 import { PaneTabs } from "./PaneTabs";
 import { cyclePane, focusPane, navigatePane, otherPane, stepPane, useSplit } from "../split/state";
+import {
+  attributeDeviceError,
+  disconnectedBannerCopy,
+  disconnectedDeviceForPath,
+  looksLikeDisconnectErrorText,
+} from "../util/deviceConnection";
 
 /** The folders from the top down to `path`: C:\, C:\a, C:\a\b. */
 export function ancestors(path: string): string[] {
@@ -31,22 +37,41 @@ const byName = (a: FileEntry, b: FileEntry) => (a.isDir === b.isDir ? a.name.loc
 
 function useFolder(path: string | null) {
   const version = useStore((s) => (path ? s.dirVersion[path] ?? 0 : 0));
+  const forceVersion = useStore((s) => (path ? s.dirForceVersion[path] ?? 0 : 0));
   const hidden = useStore((s) => s.settings?.general.showHidden ?? false);
+  const devices = useStore((s) => s.devices);
+  const drives = useStore((s) => s.drives);
+  const os = useStore((s) => s.info?.os);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const snap = { devices, drives, os, devicesLoaded, drivesLoaded };
+  const dis = disconnectedDeviceForPath(path, snap);
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const seenForce = useRef<Record<string, number>>({});
   useEffect(() => {
     if (!path) return;
     let alive = true;
+    const force = forceVersion > (seenForce.current[path] ?? 0);
+    seenForce.current[path] = forceVersion;
     setError(null);
     api
-      .listDir(path)
+      .listDir(path, undefined, force)
       .then((l) => alive && setEntries(l.entries.filter((e) => hidden || !e.isHidden).sort(byName)))
-      .catch((e) => alive && (setEntries([]), setError(String(e).replace(/^Error: /, ""))));
+      .catch((e) => {
+        const msg = String(e).replace(/^Error: /, "");
+        if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
+        if (alive) {
+          setEntries([]);
+          setError(attributeDeviceError(msg, [path], snap, "open this folder"));
+        }
+      });
     return () => {
       alive = false;
     };
-  }, [path, version, hidden]);
-  return { entries, error, loading: !!path && entries === null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, version, hidden, dis?.root]);
+  return { entries, error, loading: !!path && entries === null, disconnected: dis };
 }
 
 // ---- The extra panes ----------------------------------------------------------------------------------
@@ -62,7 +87,7 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
   const [typed, setTyped] = useState(path);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
-  const { entries, error, loading } = useFolder(path);
+  const { entries, error, loading, disconnected } = useFolder(path);
   const root = useRef<HTMLDivElement>(null);
   const store = useStore.getState;
 
@@ -163,6 +188,15 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
         <button title="Move this pane's selection to the other pane (F6)" onClick={() => transfer("move", "this")}>Move →</button>
       </div>
       <div className="second-pane-list" role="listbox" aria-multiselectable="true" aria-label="Items" data-drop="folder" data-drop-path={path}>
+        {disconnected && (
+          <div className="analysis-banner device-disconnected-banner" role="alert">
+            <Icon name="warning" size={14} />
+            <div className="dir-loading-copy">
+              <strong>{disconnectedBannerCopy(disconnected).title}</strong>
+              <span>{disconnectedBannerCopy(disconnected).detail}</span>
+            </div>
+          </div>
+        )}
         {loading && <div className="loading-bar" />}
         {error && <div className="empty-state"><span>{error}</span></div>}
         {entries?.map((e) => (
@@ -189,11 +223,20 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
 // ---- Miller columns -------------------------------------------------------------------------------------------
 
 function Column({ path, chosen, focus, onPick, onOpen }: { path: string; chosen: string | null; focus: boolean; onPick: (e: FileEntry) => void; onOpen: (e: FileEntry) => void }) {
-  const { entries, error, loading } = useFolder(path);
+  const { entries, error, loading, disconnected } = useFolder(path);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.querySelector<HTMLElement>("[data-chosen]")?.scrollIntoView({ block: "nearest" }), [chosen, entries]);
   return (
     <div ref={ref} className="miller-col" data-focus={focus || undefined} role="listbox" aria-label={baseName(path) || path}>
+      {disconnected && (
+        <div className="analysis-banner device-disconnected-banner" role="alert">
+          <Icon name="warning" size={13} />
+          <div className="dir-loading-copy">
+            <strong>{disconnectedBannerCopy(disconnected).title}</strong>
+            <span>{disconnectedBannerCopy(disconnected).detail}</span>
+          </div>
+        </div>
+      )}
       {loading && <div className="loading-bar" />}
       {error && <div className="empty-state"><span>{error}</span></div>}
       {entries?.map((e) => (

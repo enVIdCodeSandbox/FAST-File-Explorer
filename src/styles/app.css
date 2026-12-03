@@ -736,3 +736,37 @@ body[data-split-dragging="col"] { cursor: row-resize; }
 .access-trouble summary { cursor: pointer; }
 .access-ok { color: var(--text); }
 .access-panel .check-row { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+
+/* Disconnected device warnings */
+.device-disconnected-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  margin: 4px 8px 6px;
+  border-radius: var(--radius-small);
+  border: 1px solid color-mix(in srgb, var(--warning) 55%, var(--border));
+  background: color-mix(in srgb, var(--warning) 13%, transparent);
+  color: var(--text);
+  font-size: var(--font-size-small);
+}
+.device-disconnected-banner svg { color: var(--warning); flex: none; }
+.side-device-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 2px 6px 4px;
+  padding: 5px 8px;
+  border-radius: var(--radius-small);
+  border: 1px solid color-mix(in srgb, var(--warning) 50%, var(--border));
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.side-device-warning svg { color: var(--warning); flex: none; margin-top: 1px; }
+.side-item[data-disconnected] { opacity: 0.85; }
+.breadcrumbs .crumb[data-disconnected] { color: var(--warning); }
+.pin-card[data-offline], .simple-row[data-offline], .m-item[data-offline] {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}

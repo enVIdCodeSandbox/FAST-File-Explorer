@@ -18,9 +18,15 @@ import {
 import { loadingNotice } from "../util/progressive";
 import { formatCount, formatDate, formatDuration, formatSize, kindOf, typeLabel } from "../util/format";
 import { baseName, isArchiveLoc, isRemote, maskAddresses, parentPath, parseLocation } from "../util/path";
-import { FileIcon } from "./Icons";
+import { FileIcon, Icon } from "./Icons";
 import { Thumb } from "./Thumb";
 import { loadOpener, onOpenersForgotten, openerApplies, peekOpener, showOpener } from "../util/opener";
+import {
+  attributeDeviceError,
+  disconnectedBannerCopy,
+  disconnectedDeviceForPath,
+  looksLikeDisconnectErrorText,
+} from "../util/deviceConnection";
 
 function Row({ label, value, mono }: { label: string; value: React.ReactNode; mono?: boolean }) {
   if (value == null || value === "") return null;
@@ -433,12 +439,30 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     target ? (s.dirVersion[target] ?? 0) + (s.dirVersion[parentPath(target) ?? ""] ?? 0) : 0,
   );
   const [details, setDetails] = useState<Details | null>(null);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
   const [stats, setStats] = useState<FolderStats | "loading" | null>(null);
   const [hash, setHash] = useState<string | "loading" | null>(null);
+  const devices = useStore((s) => s.devices);
+  const drives = useStore((s) => s.drives);
+  const os = useStore((s) => s.info?.os);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const deviceSnap = { devices, drives, os, devicesLoaded, drivesLoaded };
+  const targetDisconnected = disconnectedDeviceForPath(target, deviceSnap);
+  const multiSummaryBanner = useMemo(() => {
+    for (const p of selection) {
+      const d = disconnectedDeviceForPath(p, deviceSnap);
+      if (d) return disconnectedBannerCopy(d);
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selection.join("\n"), devices, drives, os, devicesLoaded, drivesLoaded]);
 
   // A different item: start clean. The same item changing on disk: keep showing it and swap the numbers in place.
   useEffect(() => {
     setDetails(null);
+    setDetailsError(null);
     setStats(null);
     setHash(null);
   }, [target]);
@@ -480,33 +504,76 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
 
   useEffect(() => {
     if (!target) return;
+    if (targetDisconnected) {
+      setDetailsError(attributeDeviceError("The device is disconnected.", [target], deviceSnap, "read details"));
+      return;
+    }
     let alive = true;
+    setDetailsError(null);
     // Brief delay so arrowing quickly through a list does not stat every row.
     const t = setTimeout(() => {
       api
         .getDetails(target)
-        .then((d) => alive && setDetails(d))
-        .catch(() => {});
+        .then((d) => alive && (setDetails(d), setDetailsError(null)))
+        .catch((e) => {
+          if (!alive) return;
+          const msg = String(e);
+          if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
+          setDetailsError(attributeDeviceError(msg, [target], deviceSnap, "read details"));
+        });
     }, 60);
     return () => {
       alive = false;
       clearTimeout(t);
     };
-  }, [target, version]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target, version, retryTick, targetDisconnected?.root]);
 
   if (selection.length > 1) {
     return (
       <aside className="details-pane" data-embedded={embedded || undefined}>
+        {multiSummaryBanner && (
+          <div className="analysis-banner device-disconnected-banner" role="alert">
+            <Icon name="warning" size={14} />
+            <div className="dir-loading-copy">
+              <strong>{multiSummaryBanner.title}</strong>
+              <span>{multiSummaryBanner.detail}</span>
+            </div>
+          </div>
+        )}
         {!paths && <LoadingNotice />}
         <MultiSummary paths={selection} />
       </aside>
     );
   }
   if (!target || !details || details.path !== target) {
+    const disBanner = targetDisconnected ? disconnectedBannerCopy(targetDisconnected) : null;
     return (
       <aside className="details-pane" data-embedded={embedded || undefined}>
+        {disBanner && (
+          <div className="analysis-banner device-disconnected-banner" role="alert">
+            <Icon name="warning" size={14} />
+            <div className="dir-loading-copy">
+              <strong>{disBanner.title}</strong>
+              <span>{disBanner.detail}</span>
+            </div>
+          </div>
+        )}
         {!paths && <LoadingNotice />}
-        <p className="muted">{target ? "" : "Select a file or folder to see its details."}</p>
+        {!target ? (
+          <p className="muted">Select a file or folder to see its details.</p>
+        ) : detailsError ? (
+          <div className="details-title">
+            <strong>{baseName(target) || target}</strong>
+            <span className="muted">{detailsError}</span>
+            <button className="secondary" onClick={() => setRetryTick((n) => n + 1)}>Retry</button>
+          </div>
+        ) : (
+          <div className="details-title">
+            <strong>{baseName(target) || target}</strong>
+            <span className="muted">Loading details…</span>
+          </div>
+        )}
       </aside>
     );
   }
@@ -525,6 +592,15 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
 
   return (
     <aside className="details-pane" data-embedded={embedded || undefined}>
+      {targetDisconnected && (
+        <div className="analysis-banner device-disconnected-banner" role="alert">
+          <Icon name="warning" size={14} />
+          <div className="dir-loading-copy">
+            <strong>{disconnectedBannerCopy(targetDisconnected).title}</strong>
+            <span>{disconnectedBannerCopy(targetDisconnected).detail}</span>
+          </div>
+        </div>
+      )}
       {!paths && <LoadingNotice />}
       <div className="details-preview">
         <Thumb path={d.path} name={d.name} isDir={isDir} modified={d.modified} size={160} iconSize={72} view="pane" />
