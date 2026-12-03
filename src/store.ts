@@ -1202,10 +1202,11 @@ export const useStore = create<State>((set, get) => ({
         void api.clipboardClear().catch(() => {});
         void api.archiveStage(paths).then(staged).catch(() => {});
       } else if (paths.every(isRemote)) {
-        // From a server or a phone: fetched in the background (a job that can be stopped), then put on the clipboard.
+        // Only stage onto the system clipboard for Copy; a Cut keeps the source intact until pasted inside the app
+        // and avoids occupying single-session mobile (MTP) USB links.
         void api.clipboardClear().catch(() => {});
         const stage = stageRemote(get().settings);
-        if (stage.mode !== "off") {
+        if (clipboard.op !== "move" && stage.mode !== "off") {
           void api
             .remoteStageStart(paths, stage.mode === "small" ? stage.mb : undefined)
             .then((id) => {
@@ -1231,7 +1232,17 @@ export const useStore = create<State>((set, get) => ({
     const ours = get().clipboard;
     const clip = await api.clipboardGet().catch(() => ({ paths: [] as string[], cut: false, virtualFiles: false }));
     let system = clip.paths;
-    const same = ours && system.length === ours.paths.length && system.every((p) => ours.paths.includes(p) || stagedClip.includes(p));
+    const normClip = (p: string) => {
+      const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
+      return /^[a-z]:/i.test(s) ? s.toLowerCase() : s;
+    };
+    const same =
+      ours &&
+      system.length === ours.paths.length &&
+      system.every((p) => {
+        const np = normClip(p);
+        return ours.paths.some((x) => normClip(x) === np) || stagedClip.some((x) => normClip(x) === np);
+      });
     if (ours && (same || (system.length === 0 && !clip.virtualFiles))) {
       // Copied or cut here: cut means move.
       await get().startTransfer(ours.paths, dest, ours.op);

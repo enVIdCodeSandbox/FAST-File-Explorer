@@ -75,7 +75,12 @@ impl Lease {
                     _ => {}
                 }
             }
+            let is_mtp = key.to_ascii_lowercase().starts_with("mtp://");
             let r = remotes.get_mut(key).ok_or_else(|| format!("{NEEDS_LOGIN}{key}"))?;
+            // Phones allow only one active USB/MTP handle at a time; drop any idle handle before opening fresh.
+            if fresh && is_mtp {
+                r.idle.clear();
+            }
             (r.server.clone(), if fresh { None } else { r.idle.pop() })
         };
         let from_pool = idle.is_some();
@@ -373,8 +378,23 @@ fn free_child(s: &mut dyn Session, dir: &Location, name: &str) -> Location {
     first
 }
 
+fn notify_remote_dirs(app: &AppHandle, st: &Shared, dirs: Vec<String>) {
+    if dirs.is_empty() {
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<String> = dirs.into_iter().filter(|d| seen.insert(d.clone())).collect();
+    {
+        let mut cache = st.listings.lock();
+        for d in &unique {
+            cache.invalidate(Path::new(d));
+        }
+    }
+    crate::commands::fs_changed(app, st, unique.into_iter().map(PathBuf::from).collect());
+}
+
 #[tauri::command]
-pub async fn remote_mkdir(state: State<'_, Shared>, parent: String, name: String) -> CmdResult<String> {
+pub async fn remote_mkdir(app: AppHandle, state: State<'_, Shared>, parent: String, name: String) -> CmdResult<String> {
     let st = state.inner().clone();
     blocking(move || {
         let dir = Location::parse(&parent).map_err(err)?;
@@ -383,6 +403,7 @@ pub async fn remote_mkdir(state: State<'_, Shared>, parent: String, name: String
             s.mkdir(&made.path)?;
             Ok(made)
         })?;
+        notify_remote_dirs(&app, &st, vec![dir.url()]);
         Ok(made.url())
     })
     .await
@@ -390,7 +411,7 @@ pub async fn remote_mkdir(state: State<'_, Shared>, parent: String, name: String
 
 /// An empty file on a server: an upload of nothing, under a name nothing there has.
 #[tauri::command]
-pub async fn remote_create_file(state: State<'_, Shared>, parent: String, name: String) -> CmdResult<String> {
+pub async fn remote_create_file(app: AppHandle, state: State<'_, Shared>, parent: String, name: String) -> CmdResult<String> {
     let st = state.inner().clone();
     blocking(move || {
         let dir = Location::parse(&parent).map_err(err)?;
@@ -403,19 +424,22 @@ pub async fn remote_create_file(state: State<'_, Shared>, parent: String, name: 
             Ok(made)
         });
         let _ = std::fs::remove_file(&empty);
-        Ok(result?.url())
+        let url = result?.url();
+        notify_remote_dirs(&app, &st, vec![dir.url()]);
+        Ok(url)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn remote_rename(state: State<'_, Shared>, from: String, new_name: String) -> CmdResult<String> {
+pub async fn remote_rename(app: AppHandle, state: State<'_, Shared>, from: String, new_name: String) -> CmdResult<String> {
     let st = state.inner().clone();
     blocking(move || {
         let src = Location::parse(&from).map_err(err)?;
         let parent = src.parent().ok_or("This folder cannot be renamed.")?;
         let dest = parent.child(remote::safe_name(&new_name).to_string_lossy().as_ref());
         with_session(&st, &src.key(), |s| s.rename(&src.path, &dest.path))?;
+        notify_remote_dirs(&app, &st, vec![parent.url()]);
         Ok(dest.url())
     })
     .await
@@ -844,6 +868,8 @@ struct Outcome {
     failed: Vec<(String, String)>,
     /// Local folders whose listing changed.
     local_dirs: Vec<PathBuf>,
+    /// Remote or mobile (`mtp://`) folders whose listing changed.
+    remote_dirs: Vec<String>,
 }
 
 fn spawn_job(app: AppHandle, st: Shared, action: &'static str, method: String, selected: u64, first_name: String, body: impl FnOnce(&Reporter) -> CmdResult<Outcome> + Send + 'static) -> CmdResult<u64> {
@@ -860,9 +886,11 @@ fn spawn_job(app: AppHandle, st: Shared, action: &'static str, method: String, s
             let outcome = body(&reporter);
             let cancelled = reporter.cancelled();
             let mut dirs = Vec::new();
+            let mut rdirs = Vec::new();
             match outcome {
                 Ok(o) => {
                     dirs = o.local_dirs.clone();
+                    rdirs = o.remote_dirs.clone();
                     let phase = if cancelled { DeletePhase::Cancelled } else { DeletePhase::Done };
                     reporter.emit(phase, (o.items, o.items), (o.bytes, o.bytes), "", &o.result, &o.failed);
                 }
@@ -873,6 +901,9 @@ fn spawn_job(app: AppHandle, st: Shared, action: &'static str, method: String, s
             st.job_asks.lock().remove(&id);
             if !dirs.is_empty() {
                 crate::commands::fs_changed(&app, &st, dirs);
+            }
+            if !rdirs.is_empty() {
+                notify_remote_dirs(&app, &st, rdirs);
             }
         })
         .map_err(err)?;
@@ -965,6 +996,7 @@ pub async fn remote_copy_start(app: AppHandle, state: State<'_, Shared>, sources
                         }
                     }
                     let _ = files;
+                    out.remote_dirs.push(dloc.url());
                     out.result = dloc.url();
                 }
                 // Server -> this computer (or a temporary place, to open)
@@ -994,8 +1026,12 @@ pub async fn remote_copy_start(app: AppHandle, state: State<'_, Shared>, sources
                                 tally.failed.push((s.clone(), e.to_string()));
                             } else {
                                 tally.files += 1;
+                                if let Some(parent) = sloc.parent() {
+                                    out.remote_dirs.push(parent.url());
+                                }
                             }
                         }
+                        out.remote_dirs.push(dloc.url());
                         out.result = dloc.url();
                     } else if let Some((mut src, mut dst)) = direct_pair(&st, &sources, &dloc)? {
                         // Both ends can pass files straight through: they are read and written at the same time, and
@@ -1043,8 +1079,12 @@ pub async fn remote_copy_start(app: AppHandle, state: State<'_, Shared>, sources
                         if mv && tally.failed.is_empty() {
                             for (sloc, is_dir, _) in &items {
                                 remote::remove_tree(src.get(), &sloc.path, *is_dir, &ctl).map_err(err)?;
+                                if let Some(parent) = sloc.parent() {
+                                    out.remote_dirs.push(parent.url());
+                                }
                             }
                         }
+                        out.remote_dirs.push(dloc.url());
                         out.result = dloc.url();
                     } else {
                         let tmp = stage.clone().expect("staging folder");
@@ -1067,8 +1107,12 @@ pub async fn remote_copy_start(app: AppHandle, state: State<'_, Shared>, sources
                                 let mut sl = Lease::new(&st, &sloc.key(), false)?;
                                 let (is_dir, _) = stat_remote(sl.get(), &sloc).map_err(err)?;
                                 remote::remove_tree(sl.get(), &sloc.path, is_dir, &ctl).map_err(err)?;
+                                if let Some(parent) = sloc.parent() {
+                                    out.remote_dirs.push(parent.url());
+                                }
                             }
                         }
+                        out.remote_dirs.push(dloc.url());
                         out.result = dloc.url();
                     }
                 }
@@ -1113,7 +1157,6 @@ fn direct_pair(st: &Shared, sources: &[String], dest: &Location) -> CmdResult<Op
 
 #[allow(clippy::too_many_arguments)]
 fn download_all(st: &Shared, rep: &Reporter, sources: &[String], into: &Path, mv: bool, ctl: &Control, total: &AtomicU64, current: &parking_lot::Mutex<String>, tally: &mut Tally, out: &mut Outcome) -> CmdResult<()> {
-    let _ = out;
     let mut items: Vec<(Location, bool, u64)> = Vec::new();
     for s in sources {
         let loc = Location::parse(s).map_err(err)?;
@@ -1141,6 +1184,9 @@ fn download_all(st: &Shared, rep: &Reporter, sources: &[String], into: &Path, mv
         remote::download_tree_as(lease.get(), &loc.path, *is_dir, into, &unique, false, ctl, tally).map_err(err)?;
         if mv && tally.failed.len() == before {
             remote::remove_tree(lease.get(), &loc.path, *is_dir, ctl).map_err(err)?;
+            if let Some(parent) = loc.parent() {
+                out.remote_dirs.push(parent.url());
+            }
         }
     }
     Ok(())
@@ -1178,7 +1224,12 @@ pub async fn remote_remove_start(app: AppHandle, state: State<'_, Shared>, paths
             rep.running((done, total), (0, 0), loc.name());
             let mut lease = Lease::new(&st, &loc.key(), false)?;
             match remote::remove_tree(lease.get(), &loc.path, is_dir, &ctl) {
-                Ok(n) => done += n,
+                Ok(n) => {
+                    done += n;
+                    if let Some(parent) = loc.parent() {
+                        out.remote_dirs.push(parent.url());
+                    }
+                }
                 Err(_) if rep.cancelled() => break,
                 Err(e) => out.failed.push((loc.url(), e.to_string())),
             }

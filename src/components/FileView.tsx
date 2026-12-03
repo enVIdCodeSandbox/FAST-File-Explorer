@@ -50,6 +50,7 @@ import { analyzeLocation, archiveUrl, insideArchive, isArchiveFile, isArchiveLoc
 import { classifyRemoteFile } from "../util/remoteFileKind";
 import { useTerminal } from "../terminal/state";
 import { takeSelection } from "../util/unload";
+import { getFolderSelection, rememberFolderSelection } from "../util/folderSelection";
 import { usePulse } from "../util/pulse";
 import { COLUMN_MAX_WIDTH } from "../util/limits";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
@@ -95,6 +96,8 @@ function rememberSize(m: FolderSize & { dir: string }) {
   if (sizesThisSession.size > SESSION_FOLDERS) sizesThisSession.delete(sizesThisSession.keys().next().value as string);
 }
 
+const EMPTY_SEL = new Set<string>();
+
 let listTickets = 0;
 
 export function FileView({ path }: { path: string }) {
@@ -129,7 +132,22 @@ export function FileView({ path }: { path: string }) {
 
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selState, setSelState] = useState<{ dir: string; names: Set<string> }>(() => ({
+    dir: path,
+    names: getFolderSelection(path),
+  }));
+  const selected = selState.dir === path ? selState.names : EMPTY_SEL;
+  const setSelected = useCallback(
+    (update: Set<string> | ((prev: Set<string>) => Set<string>)) => {
+      setSelState((cur) => {
+        const base = cur.dir === path ? cur.names : EMPTY_SEL;
+        const next = typeof update === "function" ? update(base) : update;
+        rememberFolderSelection(path, next);
+        return { dir: path, names: next };
+      });
+    },
+    [path],
+  );
   const [renaming, setRenaming] = useState<string | null>(null);
   const [group, setGroup] = useState<"select" | "deselect" | null>(null);
   // The selection from before the last time it was cleared or replaced as a whole, for "Restore selection" (Num /).
@@ -300,9 +318,12 @@ export function FileView({ path }: { path: string }) {
       void api.thumbsCancelGeneration().then(syncThumbGeneration).catch(() => {});
     }
     prevNavPath.current = path;
-    // Coming back after the window was out of sight: the selection and place in the list are kept.
+    // Restore selection scoped strictly to this folder (with suspend-resume taking priority if set).
     const resumed = takeSelection(path, parentPath, baseName);
-    setSelected(new Set(resumed ?? []));
+    const restored = resumed ? new Set(resumed) : getFolderSelection(path);
+    if (resumed) rememberFolderSelection(path, restored);
+    lastSelection.current = { now: restored, before: new Set() };
+    setSelState({ dir: path, names: restored });
     setRenaming(null);
     useStore.setState({ selecting: false });
     if (!resumed) scroller.current?.scrollTo({ top: 0 });
@@ -483,15 +504,15 @@ export function FileView({ path }: { path: string }) {
     setSelection([...selected].map((n) => joinPath(path, n)));
   }, [selected, path, setSelection]);
 
-  // Items that were moved, deleted or renamed away are no longer selected.
+  // Items that were moved, deleted or renamed away are no longer selected (wait until streaming finishes).
   useEffect(() => {
-    if (!current) return;
+    if (!current || loading) return;
     const names = new Set(current.entries.map((e) => e.name));
     setSelected((prev) => {
       const next = new Set([...prev].filter((n) => names.has(n)));
       return next.size === prev.size ? prev : next;
     });
-  }, [current]);
+  }, [current, loading, setSelected]);
 
   useEffect(() => {
     const el = scroller.current;
