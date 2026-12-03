@@ -457,7 +457,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 
 /* A run of selected rows reads as one block; only the first and last edges are drawn. */
 .file-row[data-selected] { border-color: transparent; }
-.file-row[data-selected]:focus-visible, .file-row[data-focused] { border-color: var(--selection-border); }
+.file-row[data-selected]:focus-visible, .file-row[data-focused], .file-tile[data-focused] { border-color: var(--selection-border); }
 
 /* Settings: a long choice list must not squeeze the explanation beside it. */
 .setting select { max-width: 280px; }

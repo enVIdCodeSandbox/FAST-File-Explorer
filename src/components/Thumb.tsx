@@ -1,6 +1,6 @@
 // Thumbnail with viewport-center-first parallel loading and cross-navigation LRU caching.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
@@ -123,6 +123,7 @@ export function Thumb({
   const key = thumbCacheKey(path, modified, px, videoPercent);
   const [url, setUrl] = useState<string | undefined>(() => getCachedThumb(path, modified, px, videoPercent));
   const [again, setAgain] = useState(0);
+  const prevPathRef = useRef(path);
 
   // While this tile shows a picture it cannot be evicted from cache.
   useEffect(() => {
@@ -130,13 +131,19 @@ export function Thumb({
   }, [key, url]);
 
   useEffect(() => {
-    if (!supported || hasThumbFailed(key)) return;
+    const sameFile = prevPathRef.current === path;
+    prevPathRef.current = path;
+    if (!supported || hasThumbFailed(key)) {
+      if (!sameFile || !supported) setUrl(undefined);
+      return;
+    }
     const hit = getCachedThumb(path, modified, px, videoPercent);
     if (hit) {
       setUrl(hit);
       return;
     }
-    setUrl(undefined);
+    // Keep displaying the previous thumbnail while the updated file decodes a fresh frame, preventing blank flashes.
+    if (!sameFile) setUrl(undefined);
     let alive = true;
     let dequeue: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;

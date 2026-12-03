@@ -50,7 +50,13 @@ import { analyzeLocation, archiveUrl, insideArchive, isArchiveFile, isArchiveLoc
 import { classifyRemoteFile } from "../util/remoteFileKind";
 import { useTerminal } from "../terminal/state";
 import { takeSelection } from "../util/unload";
-import { getFolderSelection, rememberFolderSelection } from "../util/folderSelection";
+import {
+  getAllSelectedPaths,
+  getFolderSelection,
+  getOtherSelectionSummary,
+  rememberFolderSelection,
+} from "../util/folderSelection";
+import { reconcileListing } from "../util/reconcileListing";
 import {
   attributeDeviceError,
   disconnectedBannerCopy,
@@ -111,6 +117,7 @@ export function FileView({ path }: { path: string }) {
   const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
   const version = useStore((s) => s.dirVersion[path] ?? 0);
   const forceVersion = useStore((s) => s.dirForceVersion[path] ?? 0);
+  const dirPatch = useStore((s) => s.dirPatch[path]);
   const devices = useStore((s) => s.devices);
   const devicesLoaded = useStore((s) => s.devicesLoaded);
   const drivesLoaded = useStore((s) => s.drivesLoaded);
@@ -141,8 +148,18 @@ export function FileView({ path }: { path: string }) {
   const selecting = useStore((s) => s.selecting);
   const setSelecting = (on: boolean) => useStore.setState({ selecting: on });
 
-  const [listing, setListing] = useState<Listing | null>(null);
+  const [listing, setListingRaw] = useState<Listing | null>(null);
+  const listingRef = useRef<Listing | null>(null);
+  const partialStreamRef = useRef(false);
+  const setListing = useCallback((updater: Listing | null | ((prev: Listing | null) => Listing | null)) => {
+    setListingRaw((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      listingRef.current = next;
+      return next;
+    });
+  }, []);
   const [error, setError] = useState<string | null>(null);
+  const [focusName, setFocusName] = useState<string | null>(null);
   const [selState, setSelState] = useState<{ dir: string; names: Set<string> }>(() => ({
     dir: path,
     names: getFolderSelection(path),
@@ -159,6 +176,12 @@ export function FileView({ path }: { path: string }) {
     },
     [path],
   );
+  const clearAllSelections = useCallback(() => {
+    useStore.getState().clearAllSelection();
+    setSelState({ dir: path, names: EMPTY_SEL });
+    lastSet.current = EMPTY_SEL;
+    base.current = new Set();
+  }, [path]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [group, setGroup] = useState<"select" | "deselect" | null>(null);
   // The selection from before the last time it was cleared or replaced as a whole, for "Restore selection" (Num /).
@@ -186,17 +209,52 @@ export function FileView({ path }: { path: string }) {
   const menuTicket = useRef(0);
   const { fetchFor, peek } = useShellItems();
 
+  const [extra, setExtra] = useState<Record<string, Record<string, string>>>({});
+  const asked = useRef(new Set<string>());
+  const applyReconciledListing = useCallback(
+    (incoming: Listing) => {
+      setListing((prev) => {
+        const res = reconcileListing(prev, incoming);
+        if (res.listing === prev) return prev;
+        if (res.changedNames.size > 0) {
+          for (const key of [...asked.current]) {
+            const sep = key.indexOf("\0");
+            const name = sep >= 0 ? key.slice(0, sep) : key;
+            if (res.changedNames.has(name)) asked.current.delete(key);
+          }
+          setExtra((old) => {
+            let mutated = false;
+            const next = { ...old };
+            for (const name of res.changedNames) {
+              if (name in next) {
+                delete next[name];
+                mutated = true;
+              }
+            }
+            return mutated ? next : old;
+          });
+        }
+        return res.listing;
+      });
+    },
+    [setListing],
+  );
+
   // ---- Loading ------------------------------------------------------------
   const progressive = adv<boolean>(settings, "files.progressiveLoad");
   const [loading, setLoading] = useState(false);
   const refreshMs = refreshMinMs(settings);
   const seenForceRef = useRef<Record<string, number>>({});
+  const seenShowHiddenRef = useRef(settings.general.showHidden);
   useEffect(() => {
     let alive = true;
     let off: (() => void) | undefined;
-    const ticket = progressive ? ++listTickets : undefined;
     const forceRefresh = forceVersion > (seenForceRef.current[path] ?? 0);
     seenForceRef.current[path] = forceVersion;
+    const hiddenChanged = seenShowHiddenRef.current !== settings.general.showHidden;
+    seenShowHiddenRef.current = settings.general.showHidden;
+    const isSameDirQuiet = listingRef.current?.path === path && !forceRefresh && !hiddenChanged;
+    const ticket = progressive && !isSameDirQuiet ? ++listTickets : undefined;
     setError(null);
     const startedAt = Date.now();
     const visit = recallVisit(path);
@@ -210,6 +268,27 @@ export function FileView({ path }: { path: string }) {
       setLoading(false);
       if (useStore.getState().loadingDir?.path === path) useStore.setState({ loadingDir: null });
     };
+    if (isSameDirQuiet) {
+      // Quietly reconcile updated/added/removed files in the background without wiping columns, showing loading bars, or resetting interaction.
+      void (async () => {
+        try {
+          const l = await api.listDir(path, undefined, false);
+          if (alive) {
+            partialStreamRef.current = false;
+            applyReconciledListing(l);
+            if (isSshLoc(l.path)) void useTerminal.getState().openForSsh(l.path);
+          }
+        } catch (e) {
+          const msg = String(e);
+          if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
+          if (alive && !listingRef.current) setError(msg);
+        }
+      })();
+      return () => {
+        alive = false;
+        pacer.cancel();
+      };
+    }
     // A folder that takes a moment says so (a phone hands its list over all at once, so nothing else would show):
     // not for one that opens at once, which would only flash.
     const show = () => {
@@ -265,6 +344,7 @@ export function FileView({ path }: { path: string }) {
               if (e.isDir) fCount++;
               else fileCount++;
             }
+            partialStreamRef.current = true;
             setListing({ path, parent: parentPath(path), entries: [...seen], cached: false });
             setLoading(true);
             useStore.setState({
@@ -291,8 +371,9 @@ export function FileView({ path }: { path: string }) {
           }
           pacer.cancel();
           if (alive) {
+            partialStreamRef.current = false;
             const finalEntries = l.streamed ? seen : l.entries;
-            setListing({ ...l, entries: finalEntries });
+            applyReconciledListing({ ...l, entries: finalEntries });
             if (isSshLoc(l.path)) void useTerminal.getState().openForSsh(l.path);
             if (Date.now() - startedAt > 800) rememberVisit(path, finalEntries.length, Date.now() - startedAt);
           }
@@ -310,7 +391,8 @@ export function FileView({ path }: { path: string }) {
         const l = await api.listDir(path, ticket, forceRefresh);
         pacer.cancel();
         if (alive) {
-          setListing(l);
+          partialStreamRef.current = false;
+          applyReconciledListing(l);
           if (isSshLoc(l.path)) void useTerminal.getState().openForSsh(l.path);
           if (Date.now() - startedAt > 800) rememberVisit(path, l.entries.length, Date.now() - startedAt);
         }
@@ -332,6 +414,16 @@ export function FileView({ path }: { path: string }) {
     };
   }, [path, version, settings.general.showHidden, progressive]);
 
+  // Apply background watcher & cache-revalidation pushes silently in-place without calling listDir again.
+  const seenPatchSeqRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    if (!dirPatch || dirPatch.listing.path !== path) return;
+    if ((seenPatchSeqRef.current[path] ?? 0) >= dirPatch.seq) return;
+    seenPatchSeqRef.current[path] = dirPatch.seq;
+    partialStreamRef.current = false;
+    applyReconciledListing(dirPatch.listing);
+  }, [dirPatch, path, applyReconciledListing]);
+
   const prevNavPath = useRef<string | null>(null);
   useEffect(() => {
     if (prevNavPath.current !== null && prevNavPath.current !== path) {
@@ -344,6 +436,9 @@ export function FileView({ path }: { path: string }) {
     const restored = resumed ? new Set(resumed) : getFolderSelection(path);
     if (resumed) rememberFolderSelection(path, restored);
     lastSelection.current = { now: restored, before: new Set() };
+    base.current = new Set(restored);
+    lastSet.current = null;
+    setFocusName(null);
     setSelState({ dir: path, names: restored });
     setRenaming(null);
     useStore.setState({ selecting: false });
@@ -415,12 +510,10 @@ export function FileView({ path }: { path: string }) {
     return ids;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, noDiskDetails, details, sortNeedsDisk, sort.key, colFilterIds.join()]);
-  const [extra, setExtra] = useState<Record<string, Record<string, string>>>({});
-  const asked = useRef(new Set<string>());
   useEffect(() => {
     setExtra({});
     asked.current = new Set();
-  }, [path, version]);
+  }, [path, forceVersion]);
   const fetchDetails = (names: string[]) => {
     if (!wanted.length) return;
     const missing = names.filter((n) => wanted.some((k) => !asked.current.has(`${n}\0${k}`)));
@@ -499,7 +592,11 @@ export function FileView({ path }: { path: string }) {
   const strongBudget = budget?.tier === "full" || budget?.tier === "manual";
   const prewarmOn = prewarmMode === "on" || (prewarmMode === "auto" && strongBudget);
   const prewarmImgsOn = prewarmImagesMode === "on" || (prewarmImagesMode === "auto" && !!budget?.prewarmImages);
+  const prewarmedKeysRef = useRef<{ path: string; keys: Set<string> }>({ path: "", keys: new Set() });
   useEffect(() => {
+    if (prewarmedKeysRef.current.path !== path) {
+      prewarmedKeysRef.current = { path, keys: new Set() };
+    }
     if ((!prewarmOn && !prewarmImgsOn) || isRemote(path) || isArchiveLoc(path) || !current?.entries.length) return;
     const delayMs = (budget?.intensity ?? 50) >= 90 ? 0 : 300;
     const timer = setTimeout(() => {
@@ -509,7 +606,13 @@ export function FileView({ path }: { path: string }) {
       const imgs = prewarmImgsOn
         ? current.entries.filter((e) => !e.isDir && /\.(jpe?g|png|gif|webp|bmp)$/i.test(e.name))
         : [];
-      const all = [...slow, ...imgs].map((e) => fullPath(e.name));
+      const unseen = [...slow, ...imgs].filter((e) => {
+        const k = `${e.name}\0${e.modified ?? ""}\0${e.size}`;
+        if (prewarmedKeysRef.current.keys.has(k)) return false;
+        prewarmedKeysRef.current.keys.add(k);
+        return true;
+      });
+      const all = unseen.map((e) => fullPath(e.name));
       if (all.length) void api.thumbsPrewarm(all, settings.performance.thumbnailSize || 256).catch(() => {});
     }, delayMs);
     return () => clearTimeout(timer);
@@ -521,13 +624,24 @@ export function FileView({ path }: { path: string }) {
     if (current) useStore.setState({ facets: facetsOf(current.entries) });
   }, [current]);
 
+  const globalSelection = useStore((s) => s.selection);
   useEffect(() => {
-    setSelection([...selected].map((n) => joinPath(path, n)));
+    const latest = getFolderSelection(path);
+    setSelState((cur) => {
+      if (cur.dir === path && cur.names.size === latest.size && [...latest].every((n) => cur.names.has(n))) {
+        return cur;
+      }
+      return { dir: path, names: latest };
+    });
+  }, [globalSelection, path]);
+
+  useEffect(() => {
+    setSelection(getAllSelectedPaths(joinPath));
   }, [selected, path, setSelection]);
 
-  // Items that were moved, deleted or renamed away are no longer selected (wait until streaming finishes).
+  // Items that were moved, deleted or renamed away are no longer selected (wait until complete listing finishes).
   useEffect(() => {
-    if (!current || loading) return;
+    if (!current || loading || partialStreamRef.current) return;
     const names = new Set(current.entries.map((e) => e.name));
     setSelected((prev) => {
       const next = new Set([...prev].filter((n) => names.has(n)));
@@ -578,7 +692,7 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => {
     if (!command) return;
     if (command.name === "selectAll") setSelected(new Set(entries.map((e) => e.name)));
-    else if (command.name === "selectNone") setSelected(new Set());
+    else if (command.name === "selectNone") clearAllSelections();
     else if (command.name === "selectGroup") setGroup("select");
     else if (command.name === "deselectGroup") setGroup("deselect");
     else if (command.name === "restoreSelection") restoreSelection();
@@ -721,7 +835,11 @@ export function FileView({ path }: { path: string }) {
 
   // ---- Actions ------------------------------------------------------------
   const fullPath = useCallback((name: string) => joinPath(path, name), [path]);
-  const selectedPaths = () => entries.filter((e) => selected.has(e.name)).map((e) => fullPath(e.name));
+  const selectedPaths = () => {
+    const all = getAllSelectedPaths(joinPath);
+    if (all.length) return all;
+    return entries.filter((e) => selected.has(e.name)).map((e) => fullPath(e.name));
+  };
 
   // With the setting on, the system's right-click entries for what is selected (or for the folder itself) are asked
   // for as soon as the selection settles, so the first right-click is as quick as the second.
@@ -738,7 +856,18 @@ export function FileView({ path }: { path: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefetchOn, loading, selected, path, entries]);
 
-  const open = (e: FileEntry) => {
+  const preClickSnapRef = useRef<{ dir: string; name: string; names: Set<string>; anchor: number; at: number } | null>(null);
+  const open = (e: FileEntry, fromDoubleClick = false) => {
+    if (fromDoubleClick) {
+      const snap = preClickSnapRef.current;
+      if (snap && snap.dir === path && snap.name === e.name && Date.now() - snap.at < 700) {
+        // Double-clicking a folder or file to open it never discards or pollutes the existing blue boxes.
+        setSelected(snap.names);
+        base.current = new Set(snap.names);
+        anchor.current = snap.anchor;
+        preClickSnapRef.current = null;
+      }
+    }
     if (e.isDir) {
       if (adv<boolean>(settings, "files.foldersInNewTab")) newTab(fullPath(e.name));
       else navigate(fullPath(e.name));
@@ -791,7 +920,14 @@ export function FileView({ path }: { path: string }) {
     setRenaming(null);
     if (!newName || newName === oldName) return;
     const made = await renamePath(fullPath(oldName), newName);
-    if (made) setSelected(new Set([newName]));
+    if (made) {
+      setSelected((prev) => {
+        const next = new Set(prev);
+        next.delete(oldName);
+        next.add(newName);
+        return next;
+      });
+    }
   };
 
   // Inside an archive the terminal needs the contents unpacked first.
@@ -801,11 +937,15 @@ export function FileView({ path }: { path: string }) {
 
   const refresh = () => useStore.getState().refreshTab();
 
-  /** Right-clicking an unselected item selects just that item first. */
+  /** Right-clicking an unselected item keeps other folders' selections and includes the clicked item. */
   const selectedPathsWith = (target: FileEntry): string[] => {
     if (selected.has(target.name)) return selectedPaths();
-    // With checkboxes the ticked items stay ticked; the menu acts on the one clicked.
-    if (!checks) setSelected(new Set([target.name]));
+    if (!checks) {
+      const next = new Set(selected);
+      next.add(target.name);
+      setSelected(next);
+      return getAllSelectedPaths(joinPath);
+    }
     return [fullPath(target.name)];
   };
 
@@ -1022,27 +1162,31 @@ export function FileView({ path }: { path: string }) {
     selected,
     sticky: checks,
     commit: (next) => commit(next),
+    onClearAll: clearAllSelections,
     onLast: (i) => {
       cursor.current = i;
       anchor.current = i;
+      setFocusName(entries[i]?.name ?? null);
     },
   });
 
-  /** Set when a plain press landed on an item inside a multi-selection; see itemProps. */
-  const collapseOnClick = useRef<number | null>(null);
+  /** Set when a plain press landed on an already-selected item (toggles off on release unless dragged). */
+  const toggleOffOnClick = useRef<number | null>(null);
   const selectIndex = (i: number, e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, fromKeyboard = false) => {
     const entry = entries[i];
     if (!entry) return;
     cursor.current = i;
+    setFocusName(entry.name);
     const ctrl = e.ctrlKey || e.metaKey;
     // If the selection was changed some other way (select all, a rubber band), what is selected now is the base.
     if (selected !== lastSet.current) base.current = new Set(selected);
+    const clampedAnchor = entries.length ? Math.max(0, Math.min(entries.length - 1, anchor.current)) : 0;
     if (checks) {
       // Checkbox mode: what is ticked stays ticked. A click ticks or unticks that one item, and
       // Shift+click turns over every item between the last click and this one (ticked ones become
       // unticked, the others ticked). The item clicked first keeps the state its click gave it.
       if (e.shiftKey) {
-        const next = flipRange(entries.map((x) => x.name), base.current, anchor.current, i);
+        const next = flipRange(entries.map((x) => x.name), base.current, clampedAnchor, i);
         commit(next);
       } else if (fromKeyboard) {
         anchor.current = i;
@@ -1055,7 +1199,7 @@ export function FileView({ path }: { path: string }) {
       return;
     }
     if (e.shiftKey) {
-      const [lo, hi] = [Math.min(anchor.current, i), Math.max(anchor.current, i)];
+      const [lo, hi] = [Math.min(clampedAnchor, i), Math.max(clampedAnchor, i)];
       const next = new Set(base.current);
       for (const x of entries.slice(lo, hi + 1)) next.add(x.name);
       if (ctrl) base.current = new Set(next);
@@ -1066,16 +1210,31 @@ export function FileView({ path }: { path: string }) {
       base.current = new Set(next);
       anchor.current = i;
       commit(next);
-    } else {
+    } else if (fromKeyboard) {
+      // Plain keyboard stepping replaces current folder selection cleanly (keeping cross-folder selections); Ctrl+Arrow moves focus without changing selection.
       base.current = new Set();
       anchor.current = i;
       commit(new Set([entry.name]));
+    } else {
+      // Continuous desktop click: adds unselected items without clearing other blue boxes; clicking an already-selected item toggles it off cleanly.
+      const next = new Set(selected);
+      next.has(entry.name) ? next.delete(entry.name) : next.add(entry.name);
+      base.current = new Set(next);
+      anchor.current = i;
+      commit(next);
     }
   };
 
-  const moveCursor = (delta: number, shift: boolean) => {
+  const moveCursor = (delta: number, shift: boolean, focusOnly = false) => {
+    if (!entries.length) return;
     const i = Math.max(0, Math.min(entries.length - 1, cursor.current + delta));
-    selectIndex(i, { ctrlKey: false, metaKey: false, shiftKey: shift }, true);
+    if (focusOnly) {
+      cursor.current = i;
+      anchor.current = i;
+      setFocusName(entries[i]?.name ?? null);
+    } else {
+      selectIndex(i, { ctrlKey: false, metaKey: false, shiftKey: shift }, true);
+    }
     virtualizer.scrollToIndex(Math.floor(i / columnsPerRow));
   };
 
@@ -1100,7 +1259,30 @@ export function FileView({ path }: { path: string }) {
     const cmds = commandsFor(settings, e.nativeEvent);
     const is = (id: string) => cmds.includes(id);
     if (e.key === "Backspace" && typeFind && findText) typeInto(e.key);
-    else if (is("open") && first) open(first);
+    else if (mod && !e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Home" || e.key === "End" || e.key === "PageDown" || e.key === "PageUp")) {
+      const d =
+        e.key === "ArrowDown"
+          ? columnsPerRow
+          : e.key === "ArrowUp"
+            ? -columnsPerRow
+            : e.key === "ArrowRight" && !details
+              ? 1
+              : e.key === "ArrowLeft" && !details
+                ? -1
+                : e.key === "Home"
+                  ? -entries.length
+                  : e.key === "End"
+                    ? entries.length
+                    : e.key === "PageDown"
+                      ? columnsPerRow * 15
+                      : e.key === "PageUp"
+                        ? -columnsPerRow * 15
+                        : 0;
+      if (d !== 0) moveCursor(d, e.shiftKey, !e.shiftKey);
+      else handled = false;
+    } else if (mod && !e.altKey && e.key === " " && entries[cursor.current]) {
+      selectIndex(cursor.current, { ctrlKey: true, metaKey: false, shiftKey: false });
+    } else if (is("open") && first) open(first);
     else if (is("openNewTab") && first?.isDir) newTab(fullPath(first.name), { background: true });
     else if (is("selectGroup")) setGroup("select");
     else if (is("deselectGroup")) setGroup("deselect");
@@ -1131,7 +1313,7 @@ export function FileView({ path }: { path: string }) {
     else if (is("paste")) paste();
     else if (is("copyPath") && paths.length) void navigator.clipboard.writeText(paths.join("\n"));
     else if (is("clearSelection")) {
-      setSelected(new Set());
+      clearAllSelections();
       setFindText("");
     } else if (typeFind && e.key.length === 1 && !mod && !e.altKey) typeInto(e.key);
     else if (e.key.length === 1 && !mod && !e.altKey) {
@@ -1180,11 +1362,20 @@ export function FileView({ path }: { path: string }) {
     return i > 0 ? e.name.slice(0, i) : e.name;
   };
 
-  /** What a drag that starts on `e` carries: the whole selection if `e` is in it, else just `e`. */
+  /** What a drag that starts on `e` carries: the whole selection if `e` is in it (across directories too), else just `e`. */
   const dragPayload = (e: FileEntry): DragPayload => {
     const names = selected.has(e.name) ? entries.filter((x) => selected.has(x.name)) : [e];
+    const localPaths = names.map((x) => fullPath(x.name));
+    const allPaths = selected.has(e.name) ? getAllSelectedPaths(joinPath) : localPaths;
+    if (allPaths.length > localPaths.length) {
+      return {
+        paths: allPaths,
+        dirs: allPaths.map(() => false),
+        label: `${allPaths.length} items`,
+      };
+    }
     return {
-      paths: names.map((x) => fullPath(x.name)),
+      paths: localPaths,
       dirs: names.map((x) => x.isDir),
       label: names.length === 1 ? names[0].name : `${names.length} items`,
     };
@@ -1285,36 +1476,48 @@ export function FileView({ path }: { path: string }) {
       // Ctrl and Shift are for choosing several items, not for dragging.
       if (renaming || ev.ctrlKey || ev.shiftKey || ev.metaKey) return;
       beginDrag(ev, () => {
-        if (!selected.has(e.name) && !checks) setSelected(new Set([e.name]));
+        if (!selected.has(e.name) && !checks) {
+          const next = new Set(selected);
+          next.add(e.name);
+          setSelected(next);
+        }
         return dragPayload(e);
       });
     },
     "data-selected": selected.has(e.name) || undefined,
+    "data-focused": focusName === e.name || undefined,
     "data-cut": cut?.has(fullPath(e.name)) || undefined,
     "data-hidden": e.isHidden || undefined,
     "data-kind": kindOf(fullPath(e.name), e.isDir),
     onMouseDown: (ev: React.MouseEvent) => {
-      collapseOnClick.current = null;
+      toggleOffOnClick.current = null;
       const plain = ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey;
-      if (checks && plain && singleOpen(e)) {
-        // A click that opens the item does not also tick it.
+      if (plain && singleOpen(e)) {
+        // A click that opens the item does not also alter the selection.
         cursor.current = i;
-      } else if (plain && !checks && selected.size > 1 && selected.has(e.name) && adv<boolean>(settings, "files.keepSelectionOnDrag")) {
-        // Pressing on one of several selected items may start a drag of all of them.
-        // The selection narrows to this item only if the button is released without dragging.
-        collapseOnClick.current = i;
+        setFocusName(e.name);
+      } else if (plain && !checks && selected.has(e.name)) {
+        // Keep selected items intact during potential drag/double-click; untoggle on release if clicked alone.
+        preClickSnapRef.current = { dir: path, name: e.name, names: new Set(selected), anchor: anchor.current, at: Date.now() };
+        toggleOffOnClick.current = i;
         cursor.current = i;
-      } else if (ev.button === 0) selectIndex(i, ev);
+        setFocusName(e.name);
+      } else if (ev.button === 0) {
+        if (plain && !checks) {
+          preClickSnapRef.current = { dir: path, name: e.name, names: new Set(selected), anchor: anchor.current, at: Date.now() };
+        }
+        selectIndex(i, ev);
+      }
       ev.stopPropagation();
     },
     onClick: (ev: React.MouseEvent) => {
-      if (collapseOnClick.current === i) {
-        collapseOnClick.current = null;
-        selectIndex(i, { ctrlKey: false, metaKey: false, shiftKey: false });
+      if (toggleOffOnClick.current === i && ev.detail < 2) {
+        toggleOffOnClick.current = null;
+        selectIndex(i, { ctrlKey: true, metaKey: false, shiftKey: false });
       }
       if (singleOpen(e) && ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey) open(e);
     },
-    onDoubleClick: () => !singleOpen(e) && open(e),
+    onDoubleClick: () => !singleOpen(e) && open(e, true),
     onMouseEnter: () => onHover(e),
     onAuxClick: (ev: React.MouseEvent) => {
       if (ev.button === 1 && e.isDir && adv<string>(settings, "files.middleClick") === "newTab") newTab(fullPath(e.name), { background: true });
@@ -1587,6 +1790,7 @@ export function FileView({ path }: { path: string }) {
 
   const totalSize = entries.reduce((s, e) => s + e.size, 0);
   const selectedSize = entries.filter((e) => selected.has(e.name)).reduce((s, e) => s + e.size, 0);
+  const otherSel = getOtherSelectionSummary(path);
   const filtered = isFiltering(filter);
   const needsMobileConsent = isMobilePath(path) && !isMobileConsented(settings, path);
   const mobileRoot = mobileDeviceRoot(path);
@@ -1665,7 +1869,6 @@ export function FileView({ path }: { path: string }) {
           ev.preventDefault();
           // On a phone a long press on empty space does nothing; the menu is in the bar on top.
           if (mobile) return;
-          if (!checks) setSelected(new Set());
           showMenu(ev.clientX, ev.clientY, null);
         }}
       >
@@ -1845,12 +2048,18 @@ export function FileView({ path }: { path: string }) {
           {loading ? " so far, still loading…" : ""}
           {filtered && current ? ` (filtered from ${current.entries.length.toLocaleString()})` : ""}
         </span>
-        {selected.size > 0 && (
+        {(selected.size > 0 || otherSel.otherCount > 0) && (
           <span>
-            {selected.size.toLocaleString()} selected{selectedSize > 0 ? ` · ${formatSize(selectedSize)}` : ""}
+            {(selected.size + otherSel.otherCount).toLocaleString()} selected
+            {otherSel.otherCount > 0 && selected.size > 0
+              ? ` (${selected.size.toLocaleString()} here · ${otherSel.otherCount.toLocaleString()} elsewhere)`
+              : otherSel.otherCount > 0
+                ? ` in ${otherSel.otherDirs} other folder${otherSel.otherDirs === 1 ? "" : "s"}`
+                : ""}
+            {selectedSize > 0 ? ` · ${formatSize(selectedSize)}` : ""}
           </span>
         )}
-        {selected.size === 0 && totalSize > 0 && <span>{formatSize(totalSize)} in total</span>}
+        {selected.size === 0 && otherSel.otherCount === 0 && totalSize > 0 && <span>{formatSize(totalSize)} in total</span>}
         {clipboard && (
           <span className="status-clipboard">
             {clipboard.paths.length} item{clipboard.paths.length === 1 ? "" : "s"} ready to {clipboard.op === "move" ? "move" : "copy"} · Ctrl+V to paste

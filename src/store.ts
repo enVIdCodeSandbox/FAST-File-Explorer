@@ -18,6 +18,7 @@ import {
   type Job,
   type JobFinished,
   type Launch,
+  type Listing,
   type Pin,
   type Progress,
   type Recent,
@@ -51,6 +52,12 @@ import { viewLevelOf } from "./util/viewLevel";
 import { setAddressPrivacy, setDeviceNames } from "./util/path";
 import { snapshotOf } from "./settings/presets";
 import { isFiltering } from "./util/filter";
+import {
+  clearFolderSelections,
+  getAllSelectedPaths,
+  removeSelectedPaths,
+  renameSelectedPath,
+} from "./util/folderSelection";
 import { looksLikeError } from "./util/errorText";
 import { pausableTransfers } from "./util/bulkJobs";
 import {
@@ -212,6 +219,8 @@ interface State {
   dirVersion: Record<string, number>;
   /** Bumped alongside `dirVersion` when an explicit cache-bypassing refresh is requested. */
   dirForceVersion: Record<string, number>;
+  /** Silent in-place directory updates pushed from background revalidation or watcher. */
+  dirPatch: Record<string, { listing: Listing; seq: number }>;
   /** The folder being read right now, while some of its items are not in yet. */
   loadingDir: import("./util/progressive").LoadProgress | null;
   /** Pastes waiting for a delete they would collide with. */
@@ -406,7 +415,10 @@ interface State {
   /** Paste what is on the clipboard (from this app or any other) into a folder. */
   pasteInto: (dest: string) => Promise<void>;
   setSelection: (paths: string[]) => void;
+  clearAllSelection: () => void;
+  pruneSelection: (paths: string[]) => void;
   bumpDirs: (dirs: string[], opts?: { refresh?: boolean }) => void;
+  applyDirUpdate: (listing: Listing) => void;
   /** Reload what the active tab shows, and make that visible (bar across the list, the button turns). */
   refreshTab: () => void;
   /** When the person last asked for a refresh. */
@@ -676,6 +688,7 @@ export const useStore = create<State>((set, get) => ({
   clipboard: null,
   dirVersion: {},
   dirForceVersion: {},
+  dirPatch: {},
   refreshedAt: 0,
   loadingDir: null,
   queuedJobs: {},
@@ -1321,6 +1334,20 @@ export const useStore = create<State>((set, get) => ({
     if (move) void api.clipboardClear().catch(() => {});
   },
   setSelection: (selection) => set({ selection }),
+  clearAllSelection: () => {
+    clearFolderSelections();
+    set({ selection: [] });
+  },
+  pruneSelection: (paths) => {
+    if (removeSelectedPaths(paths, parentPath, baseName)) {
+      set({ selection: getAllSelectedPaths(joinPath) });
+    }
+  },
+  applyDirUpdate: (listing) => {
+    const prev = get().dirPatch;
+    const seq = (prev[listing.path]?.seq ?? 0) + 1;
+    set({ dirPatch: { ...prev, [listing.path]: { listing, seq } } });
+  },
 
   refreshTab: () => {
     const s = get();
@@ -1380,6 +1407,7 @@ export const useStore = create<State>((set, get) => ({
     if (p.phase === "done" && p.errorCount === 0) {
       get().finishJob("transfer", p);
       const spec = get().specs[p.id];
+      if (spec?.op === "move") get().pruneSelection(spec.sources);
       // Reload what the job touched, so the sort and filter apply to the finished result.
       if (adv<boolean>(get().settings, "files.sortAfterJobs")) {
         const touched = [p.destDir, ...(spec?.op === "move" ? spec.sources.map((x) => parentPath(x) ?? "") : [])].filter(Boolean);
@@ -1460,6 +1488,10 @@ export const useStore = create<State>((set, get) => ({
       wake();
       if (from && adv<boolean>(get().settings, "files.sortAfterJobs")) get().bumpDirs([...new Set(from.map((x) => parentPath(x) ?? "").filter(Boolean))]);
       if (p.phase === "done" && p.errorCount === 0 && trashed) get().pushUndo({ kind: "trash", paths: trashed });
+      if (p.phase === "done") {
+        const gone = trashed ?? from;
+        if (gone?.length) get().pruneSelection(gone);
+      }
       if (p.phase === "done") get().notify("delete", `Deleted ${what}`, p.errorCount ? `${p.errorCount} could not be deleted` : p.permanent ? "Permanently" : `Moved ${where}`, {
         facts: [
           ["Action", "Delete"],
@@ -1842,6 +1874,10 @@ export const useStore = create<State>((set, get) => ({
     for (const [k, v] of Object.entries(s.dirVersion)) {
       if (open.has(k)) nextDirVersion[k] = v;
     }
+    const nextDirPatch: Record<string, { listing: Listing; seq: number }> = {};
+    for (const [k, v] of Object.entries(s.dirPatch)) {
+      if (open.has(k)) nextDirPatch[k] = v;
+    }
     const nextSeries: Record<number, Sample[]> = {};
     for (const [idStr, samples] of Object.entries(s.series)) {
       const id = Number(idStr);
@@ -1854,12 +1890,14 @@ export const useStore = create<State>((set, get) => ({
       for (const k of keepKeys) nextFinished[k] = s.finished[k];
       set({
         dirVersion: nextDirVersion,
+        dirPatch: nextDirPatch,
         series: nextSeries,
         finished: nextFinished,
       });
     } else {
       set({
         dirVersion: nextDirVersion,
+        dirPatch: nextDirPatch,
         series: nextSeries,
       });
     }
@@ -2612,6 +2650,13 @@ export async function applyRenames(dir: string, plans: RenamePlan[], remember = 
     }
   }
   const pairs = [...done.entries()].filter(([from, to]) => finalName.get(from) === to).map(([from, to]) => ({ from: joinPath(dir, from), to: joinPath(dir, to) }));
+  if (pairs.length) {
+    let renamed = false;
+    for (const pair of pairs) {
+      if (renameSelectedPath(pair.from, pair.to, parentPath, baseName)) renamed = true;
+    }
+    if (renamed) s.setSelection(getAllSelectedPaths(joinPath));
+  }
   s.bumpDirs([dir]);
   if (failed) s.showToast(`${failed} item${failed === 1 ? "" : "s"} could not be renamed. ${firstError}`);
   if (remember && pairs.length) {

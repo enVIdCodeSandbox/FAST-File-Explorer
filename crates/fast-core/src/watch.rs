@@ -27,6 +27,7 @@ pub struct WatchBatch {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod imp {
     use super::*;
+    use notify::event::{MetadataKind, ModifyKind};
     use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
     use parking_lot::Mutex;
     use std::collections::HashSet;
@@ -55,10 +56,15 @@ mod imp {
             let for_events = watched.clone();
             let os = notify::recommended_watcher(move |res: notify::Result<Event>| {
                 let Ok(event) = res else { return };
-                // Merely reading a file is not a change (and would loop with
-                // the app's own listing).
+                // Merely reading a file or non-content metadata touches (e.g. thumbnail handlers updating access time)
+                // is not a folder change and would loop with the app's own listing/previews.
                 if matches!(event.kind, EventKind::Access(_) | EventKind::Other) {
                     return;
+                }
+                if let EventKind::Modify(ModifyKind::Metadata(md)) = event.kind {
+                    if !matches!(md, MetadataKind::WriteTime | MetadataKind::Any | MetadataKind::Other) {
+                        return;
+                    }
                 }
                 let is_remove = matches!(event.kind, EventKind::Remove(_));
                 let dirs = for_events.lock();

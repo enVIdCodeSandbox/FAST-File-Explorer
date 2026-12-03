@@ -2265,13 +2265,77 @@ pub struct FsActivity {
     pub files: Vec<String>,
 }
 
+fn same_membership(a: &[FileEntry], b: &[FileEntry]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let set: std::collections::HashSet<(&str, bool, bool)> =
+        a.iter().map(|e| (e.name.as_str(), e.is_dir, e.is_hidden)).collect();
+    b.iter().all(|e| set.contains(&(e.name.as_str(), e.is_dir, e.is_hidden)))
+}
+
 pub(crate) fn fs_watched(app: &AppHandle, st: &Shared, batch: fast_core::watch::WatchBatch) {
     let dirs_str: Vec<String> = batch.dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
     let files_str: Vec<String> = batch.files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
-    fs_changed(app, st, batch.dirs);
     if !files_str.is_empty() {
         let _ = app.emit("fs-activity", FsActivity { dirs: dirs_str, files: files_str });
     }
+    if batch.dirs.is_empty() {
+        return;
+    }
+    let (app2, st2) = (app.clone(), st.clone());
+    st.pools.background_io().spawn(move || {
+        let show_hidden = st2.settings.read().general.show_hidden;
+        let meta_caching = st2.settings.read().performance.metadata_caching;
+        let drives = st2.drives.read().clone();
+        let now_s = now_secs();
+        let now_u64 = now_s.max(0) as u64;
+        let intensity = st2.budget.read().intensity;
+        let mut fallback: Vec<PathBuf> = Vec::new();
+
+        for d in batch.dirs {
+            let cached = st2.listings.lock().peek_ram(&d);
+            let Some(prev) = cached else {
+                fallback.push(d);
+                continue;
+            };
+            let Ok(fresh_vec) = entry::list_dir(&d, show_hidden) else {
+                fallback.push(d);
+                continue;
+            };
+            if entry::fingerprint(&fresh_vec) == entry::fingerprint(&prev) {
+                // Metadata/access noise (e.g. thumbnail extractor reading a file) with zero visible change: ignore.
+                continue;
+            }
+            let same_names = same_membership(&prev, &fresh_vec);
+            let dir_str = d.to_string_lossy().into_owned();
+            let (source_kind, source_allowed) = cache_source_allowed(&st2, &dir_str, &drives);
+            let fresh_arc = Arc::new(fresh_vec);
+            if meta_caching && source_allowed {
+                let prio = listing_priority(&st2, &dir_str, intensity, now_s);
+                st2.listings.lock().put_with_priority(
+                    &dir_str,
+                    fresh_arc.clone(),
+                    show_hidden,
+                    source_kind,
+                    now_u64,
+                    true,
+                    prio,
+                );
+                schedule_folder_cache_flush(&st2);
+            } else {
+                st2.listings.lock().invalidate(&d);
+            }
+            if !same_names {
+                note_index_change(&st2, &[d]);
+            }
+            let _ = app2.emit("dir-updated", listing_str(&dir_str, fresh_arc, false));
+        }
+
+        if !fallback.is_empty() {
+            fs_changed(&app2, &st2, fallback);
+        }
+    });
 }
 
 pub(crate) fn fs_changed(app: &AppHandle, st: &Shared, dirs: Vec<PathBuf>) {

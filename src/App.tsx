@@ -302,7 +302,7 @@ function AppInner() {
       on("job-finished", onJobFinished),
       on("fs-changed", (dirs) => useStore.getState().bumpDirs(dirs)),
       on("fs-activity", ({ dirs, files }) => noteFsActivity(dirs, files)),
-      on("dir-updated", (l) => useStore.getState().bumpDirs([l.path])),
+      on("dir-updated", (l) => useStore.getState().applyDirUpdate(l)),
       on("index-status", (indexStatus) => useStore.setState({ indexStatus })),
       on("update-available", (u) =>
         useStore.getState().notify("info", "A new version is out", `${latestLabel(u.latest)} is ready to download`, {

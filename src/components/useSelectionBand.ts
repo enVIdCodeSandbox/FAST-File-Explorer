@@ -19,6 +19,8 @@ interface Options {
   /** Checkbox mode: what is ticked stays ticked, so the box adds to it instead of replacing it. */
   sticky?: boolean;
   commit: (next: Set<string>) => void;
+  /** Called when an empty-area click clears selection everywhere across folders. */
+  onClearAll?: () => void;
   /** The last item the box touched, so the keyboard carries on from there. */
   onLast: (index: number) => void;
 }
@@ -38,8 +40,11 @@ export function useSelectionBand(o: Options) {
     const zone = settings ? adv<number>(settings, "band.edgeZone") : 28;
     const fastest = settings ? adv<number>(settings, "band.scrollSpeed") : 48;
     if (!on) {
-      // No box: a press on empty space only clears the selection (with Ctrl or Shift it keeps it).
-      if (!ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !o.sticky) o.commit(new Set());
+      // No box: a press on empty space clears the selection (with Ctrl or Shift it keeps it).
+      if (!ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !o.sticky) {
+        o.onClearAll?.();
+        o.commit(new Set());
+      }
       return;
     }
     const rect = el.getBoundingClientRect();
@@ -50,7 +55,10 @@ export function useSelectionBand(o: Options) {
     const ctrl = ev.ctrlKey || ev.metaKey;
     const add = ev.shiftKey || !!o.sticky;
     const before = new Set(o.selected);
-    if (!ctrl && !add) o.commit(new Set());
+    if (!ctrl && !add) {
+      o.onClearAll?.();
+      o.commit(new Set());
+    }
     const startX = ev.clientX - rect.left + el.scrollLeft;
     const startY = ev.clientY - rect.top + el.scrollTop;
     let pointer = { x: ev.clientX, y: ev.clientY };
