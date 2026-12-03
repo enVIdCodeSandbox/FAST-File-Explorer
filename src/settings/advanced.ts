@@ -167,6 +167,17 @@ export const ADVANCED: AdvDef[] = [
   sel("auto", "perf.loadRefresh", "Speed and memory", "How often a loading folder redraws", [["auto", "Automatic: follows the performance level"], ["fast", "Often (about 15 times a second)"], ["normal", "Normal (about 6 times a second)"], ["gentle", "Gently (2 or 3 times a second)"]], "While a big folder is read, new files are added to the list this often. It slows down by itself when drawing takes long, so a slow computer is not kept busy."),
   yn(true, "files.folderSizes", "Files and lists", "Show folder sizes", "Measured in the background from what is inside each folder, newest folder first, and kept for two minutes. The Details pane also measures a selected folder (size, files, space by type) as soon as it opens; when this is off, it waits for you to press its button."),
   yn(true, "files.keepSelectionOnDrag", "Files and lists", "Keep several selected items selected while dragging", "Pressing on one of them no longer narrows the selection to that one until you let go without dragging. Cancelling a drag keeps the selection too."),
+  sel(
+    "standard",
+    "files.selectionMode",
+    "Files and lists",
+    "Multi-select behaviour",
+    [
+      ["standard", "Standard (click selects one item; Ctrl/Shift to multi-select)"],
+      ["continuous", "Continuous across folders (click adds or toggles; stays until empty click, Esc, or action)"],
+    ],
+    "Both modes remember each folder's selection when navigating back or refreshing. Standard clears other items on a plain click; Continuous lets you keep adding blue boxes across clicks and folders until you click empty space, press Esc, or delete/move them.",
+  ),
   num(20, "search.historyLimit", "Search", "Previous searches to remember", 0, 200, undefined, "Shown under the search box, newest first. 0 turns the history off and forgets the list."),
   yn(true, "files.sizeCache", "Files and lists", "Remember folder sizes", "Kept in memory while the app is open and saved on disk for next time. Shown the moment a folder opens, then checked again in the background. Turn off to measure every time and keep nothing."),
   num(15, "files.sizeCacheFreshMin", "Files and lists", "A remembered folder size counts as current for", 0, 10080, "min", "Older sizes are still shown first, then measured again quietly. 0 measures every time."),

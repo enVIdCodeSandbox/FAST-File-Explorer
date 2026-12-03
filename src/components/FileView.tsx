@@ -197,6 +197,7 @@ export function FileView({ path }: { path: string }) {
   const justDragged = useRef(false);
   const [liveWidths, setLiveWidths] = useState<Record<string, number>>({});
   const checks = adv<boolean>(settings, "files.checkboxes") && !mobile;
+  const continuousSelect = adv<string>(settings, "files.selectionMode") === "continuous" && !checks && !mobile;
   const singleOpen = (e: FileEntry) => adv<boolean>(settings, "files.singleClickOpen") || (adv<boolean>(settings, "files.singleClickFolders") && e.isDir);
   const anchor = useRef(0);
   const cursor = useRef(0);
@@ -636,8 +637,8 @@ export function FileView({ path }: { path: string }) {
   }, [globalSelection, path]);
 
   useEffect(() => {
-    setSelection(getAllSelectedPaths(joinPath));
-  }, [selected, path, setSelection]);
+    setSelection(continuousSelect ? getAllSelectedPaths(joinPath) : [...selected].map((n) => joinPath(path, n)));
+  }, [selected, path, setSelection, continuousSelect]);
 
   // Items that were moved, deleted or renamed away are no longer selected (wait until complete listing finishes).
   useEffect(() => {
@@ -692,7 +693,10 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => {
     if (!command) return;
     if (command.name === "selectAll") setSelected(new Set(entries.map((e) => e.name)));
-    else if (command.name === "selectNone") clearAllSelections();
+    else if (command.name === "selectNone") {
+      if (continuousSelect) clearAllSelections();
+      else setSelected(new Set());
+    }
     else if (command.name === "selectGroup") setGroup("select");
     else if (command.name === "deselectGroup") setGroup("deselect");
     else if (command.name === "restoreSelection") restoreSelection();
@@ -836,8 +840,10 @@ export function FileView({ path }: { path: string }) {
   // ---- Actions ------------------------------------------------------------
   const fullPath = useCallback((name: string) => joinPath(path, name), [path]);
   const selectedPaths = () => {
-    const all = getAllSelectedPaths(joinPath);
-    if (all.length) return all;
+    if (continuousSelect) {
+      const all = getAllSelectedPaths(joinPath);
+      if (all.length) return all;
+    }
     return entries.filter((e) => selected.has(e.name)).map((e) => fullPath(e.name));
   };
 
@@ -858,7 +864,7 @@ export function FileView({ path }: { path: string }) {
 
   const preClickSnapRef = useRef<{ dir: string; name: string; names: Set<string>; anchor: number; at: number } | null>(null);
   const open = (e: FileEntry, fromDoubleClick = false) => {
-    if (fromDoubleClick) {
+    if (fromDoubleClick && continuousSelect) {
       const snap = preClickSnapRef.current;
       if (snap && snap.dir === path && snap.name === e.name && Date.now() - snap.at < 700) {
         // Double-clicking a folder or file to open it never discards or pollutes the existing blue boxes.
@@ -937,15 +943,16 @@ export function FileView({ path }: { path: string }) {
 
   const refresh = () => useStore.getState().refreshTab();
 
-  /** Right-clicking an unselected item keeps other folders' selections and includes the clicked item. */
+  /** Right-clicking an unselected item selects just that item (or adds in continuous mode). */
   const selectedPathsWith = (target: FileEntry): string[] => {
     if (selected.has(target.name)) return selectedPaths();
-    if (!checks) {
+    if (continuousSelect) {
       const next = new Set(selected);
       next.add(target.name);
       setSelected(next);
       return getAllSelectedPaths(joinPath);
     }
+    if (!checks) setSelected(new Set([target.name]));
     return [fullPath(target.name)];
   };
 
@@ -1162,7 +1169,7 @@ export function FileView({ path }: { path: string }) {
     selected,
     sticky: checks,
     commit: (next) => commit(next),
-    onClearAll: clearAllSelections,
+    onClearAll: continuousSelect ? clearAllSelections : undefined,
     onLast: (i) => {
       cursor.current = i;
       anchor.current = i;
@@ -1170,7 +1177,8 @@ export function FileView({ path }: { path: string }) {
     },
   });
 
-  /** Set when a plain press landed on an already-selected item (toggles off on release unless dragged). */
+  /** Set when a plain press landed on an already-selected item (narrows in standard mode, untoggles in continuous mode on release). */
+  const collapseOnClick = useRef<number | null>(null);
   const toggleOffOnClick = useRef<number | null>(null);
   const selectIndex = (i: number, e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, fromKeyboard = false) => {
     const entry = entries[i];
@@ -1210,13 +1218,13 @@ export function FileView({ path }: { path: string }) {
       base.current = new Set(next);
       anchor.current = i;
       commit(next);
-    } else if (fromKeyboard) {
-      // Plain keyboard stepping replaces current folder selection cleanly (keeping cross-folder selections); Ctrl+Arrow moves focus without changing selection.
+    } else if (!continuousSelect || fromKeyboard) {
+      // Standard mode (and plain keyboard stepping): selects only this item cleanly.
       base.current = new Set();
       anchor.current = i;
       commit(new Set([entry.name]));
     } else {
-      // Continuous desktop click: adds unselected items without clearing other blue boxes; clicking an already-selected item toggles it off cleanly.
+      // Continuous mode: adds unselected items without clearing other blue boxes; clicking an already-selected item toggles it off cleanly.
       const next = new Set(selected);
       next.has(entry.name) ? next.delete(entry.name) : next.add(entry.name);
       base.current = new Set(next);
@@ -1313,7 +1321,8 @@ export function FileView({ path }: { path: string }) {
     else if (is("paste")) paste();
     else if (is("copyPath") && paths.length) void navigator.clipboard.writeText(paths.join("\n"));
     else if (is("clearSelection")) {
-      clearAllSelections();
+      if (continuousSelect) clearAllSelections();
+      else setSelected(new Set());
       setFindText("");
     } else if (typeFind && e.key.length === 1 && !mod && !e.altKey) typeInto(e.key);
     else if (e.key.length === 1 && !mod && !e.altKey) {
@@ -1366,13 +1375,15 @@ export function FileView({ path }: { path: string }) {
   const dragPayload = (e: FileEntry): DragPayload => {
     const names = selected.has(e.name) ? entries.filter((x) => selected.has(x.name)) : [e];
     const localPaths = names.map((x) => fullPath(x.name));
-    const allPaths = selected.has(e.name) ? getAllSelectedPaths(joinPath) : localPaths;
-    if (allPaths.length > localPaths.length) {
-      return {
-        paths: allPaths,
-        dirs: allPaths.map(() => false),
-        label: `${allPaths.length} items`,
-      };
+    if (continuousSelect && selected.has(e.name)) {
+      const allPaths = getAllSelectedPaths(joinPath);
+      if (allPaths.length > localPaths.length) {
+        return {
+          paths: allPaths,
+          dirs: allPaths.map(() => false),
+          label: `${allPaths.length} items`,
+        };
+      }
     }
     return {
       paths: localPaths,
@@ -1477,9 +1488,13 @@ export function FileView({ path }: { path: string }) {
       if (renaming || ev.ctrlKey || ev.shiftKey || ev.metaKey) return;
       beginDrag(ev, () => {
         if (!selected.has(e.name) && !checks) {
-          const next = new Set(selected);
-          next.add(e.name);
-          setSelected(next);
+          if (continuousSelect) {
+            const next = new Set(selected);
+            next.add(e.name);
+            setSelected(next);
+          } else {
+            setSelected(new Set([e.name]));
+          }
         }
         return dragPayload(e);
       });
@@ -1490,20 +1505,24 @@ export function FileView({ path }: { path: string }) {
     "data-hidden": e.isHidden || undefined,
     "data-kind": kindOf(fullPath(e.name), e.isDir),
     onMouseDown: (ev: React.MouseEvent) => {
+      collapseOnClick.current = null;
       toggleOffOnClick.current = null;
       const plain = ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey;
       if (plain && singleOpen(e)) {
         // A click that opens the item does not also alter the selection.
         cursor.current = i;
         setFocusName(e.name);
-      } else if (plain && !checks && selected.has(e.name)) {
-        // Keep selected items intact during potential drag/double-click; untoggle on release if clicked alone.
-        preClickSnapRef.current = { dir: path, name: e.name, names: new Set(selected), anchor: anchor.current, at: Date.now() };
-        toggleOffOnClick.current = i;
+      } else if (plain && !checks && selected.has(e.name) && (continuousSelect || (selected.size > 1 && adv<boolean>(settings, "files.keepSelectionOnDrag")))) {
+        if (continuousSelect) {
+          preClickSnapRef.current = { dir: path, name: e.name, names: new Set(selected), anchor: anchor.current, at: Date.now() };
+          toggleOffOnClick.current = i;
+        } else {
+          collapseOnClick.current = i;
+        }
         cursor.current = i;
         setFocusName(e.name);
       } else if (ev.button === 0) {
-        if (plain && !checks) {
+        if (plain && !checks && continuousSelect) {
           preClickSnapRef.current = { dir: path, name: e.name, names: new Set(selected), anchor: anchor.current, at: Date.now() };
         }
         selectIndex(i, ev);
@@ -1511,6 +1530,10 @@ export function FileView({ path }: { path: string }) {
       ev.stopPropagation();
     },
     onClick: (ev: React.MouseEvent) => {
+      if (collapseOnClick.current === i) {
+        collapseOnClick.current = null;
+        selectIndex(i, { ctrlKey: false, metaKey: false, shiftKey: false });
+      }
       if (toggleOffOnClick.current === i && ev.detail < 2) {
         toggleOffOnClick.current = null;
         selectIndex(i, { ctrlKey: true, metaKey: false, shiftKey: false });
@@ -1790,7 +1813,7 @@ export function FileView({ path }: { path: string }) {
 
   const totalSize = entries.reduce((s, e) => s + e.size, 0);
   const selectedSize = entries.filter((e) => selected.has(e.name)).reduce((s, e) => s + e.size, 0);
-  const otherSel = getOtherSelectionSummary(path);
+  const otherSel = continuousSelect ? getOtherSelectionSummary(path) : { otherCount: 0, otherDirs: 0 };
   const filtered = isFiltering(filter);
   const needsMobileConsent = isMobilePath(path) && !isMobileConsented(settings, path);
   const mobileRoot = mobileDeviceRoot(path);
@@ -1869,6 +1892,7 @@ export function FileView({ path }: { path: string }) {
           ev.preventDefault();
           // On a phone a long press on empty space does nothing; the menu is in the bar on top.
           if (mobile) return;
+          if (!checks && !continuousSelect) setSelected(new Set());
           showMenu(ev.clientX, ev.clientY, null);
         }}
       >

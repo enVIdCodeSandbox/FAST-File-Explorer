@@ -1340,7 +1340,13 @@ export const useStore = create<State>((set, get) => ({
   },
   pruneSelection: (paths) => {
     if (removeSelectedPaths(paths, parentPath, baseName)) {
-      set({ selection: getAllSelectedPaths(joinPath) });
+      const continuous = get().settings?.advanced?.["files.selectionMode"] === "continuous";
+      if (continuous) {
+        set({ selection: getAllSelectedPaths(joinPath) });
+      } else {
+        const gone = new Set(paths.map((p) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()));
+        set({ selection: get().selection.filter((p) => !gone.has(p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase())) });
+      }
     }
   },
   applyDirUpdate: (listing) => {
@@ -2655,7 +2661,9 @@ export async function applyRenames(dir: string, plans: RenamePlan[], remember = 
     for (const pair of pairs) {
       if (renameSelectedPath(pair.from, pair.to, parentPath, baseName)) renamed = true;
     }
-    if (renamed) s.setSelection(getAllSelectedPaths(joinPath));
+    if (renamed && s.settings?.advanced?.["files.selectionMode"] === "continuous") {
+      s.setSelection(getAllSelectedPaths(joinPath));
+    }
   }
   s.bumpDirs([dir]);
   if (failed) s.showToast(`${failed} item${failed === 1 ? "" : "s"} could not be renamed. ${firstError}`);
