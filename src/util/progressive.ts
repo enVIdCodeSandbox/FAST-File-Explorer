@@ -7,6 +7,10 @@ export interface LoadProgress {
   path: string;
   /** Items the system has handed over so far (counting ones left out, such as hidden files). */
   done: number;
+  /** Folders loaded so far. */
+  foldersDone?: number;
+  /** Files loaded so far. */
+  filesDone?: number;
   /** Items the folder has, when the system said (0 = not known). */
   total: number;
   startedAt: number;
@@ -49,18 +53,33 @@ export function etaSeconds(p: Pick<LoadProgress, "done" | "total" | "startedAt" 
 export function loadingNotice(p: LoadProgress, now: number, fmt: (secs: number) => string): { title: string; detail: string; fraction: number | null } {
   const eta = etaSeconds(p, now);
   const known = p.total > 0;
+  const remaining = known && p.total > p.done ? p.total - p.done : 0;
   const fraction = known && p.done > 0 ? Math.min(1, p.done / p.total) : null;
   if (p.done === 0) {
     const slow = p.lastMs && p.lastMs > 1500 ? ` Last time it took about ${fmt(Math.round(p.lastMs / 1000))}.` : "";
     const over = p.lastMs && p.lastMs > 1500 && now - p.startedAt > p.lastMs;
     const left = eta == null ? "" : over ? " Taking longer than last time." : eta < 1 ? " Should be any moment." : ` About ${fmt(Math.ceil(eta))} left.`;
+    if (known) {
+      const estNote = p.totalFrom === "last-visit" ? " (estimated from last visit)" : "";
+      return {
+        title: "Reading this folder",
+        detail: `${remaining.toLocaleString()} ${remaining === 1 ? "item" : "items"} left to load${estNote}. Items will appear as they arrive.${eta == null || over ? slow + (over ? left : "") : left}`,
+        fraction: 0,
+      };
+    }
     return {
       title: "Reading this folder",
       detail: `The device has not sent its list yet. Big folders can take a while.${eta == null || over ? slow + (over ? left : "") : left}`,
       fraction: null,
     };
   }
-  const count = known ? `${p.done.toLocaleString()} of ${p.total.toLocaleString()} items${p.totalFrom === "last-visit" ? " (as it was last time)" : ""}` : `${p.done.toLocaleString()} items so far`;
+  const hasSplit = p.foldersDone != null && p.filesDone != null;
+  const splitStr = hasSplit
+    ? `${p.foldersDone!.toLocaleString()} ${p.foldersDone === 1 ? "folder" : "folders"}, ${p.filesDone!.toLocaleString()} ${p.filesDone === 1 ? "file" : "files"} loaded`
+    : "";
+  const count = known
+    ? `${remaining.toLocaleString()} ${remaining === 1 ? "item" : "items"} left (${p.done.toLocaleString()} of ${p.total.toLocaleString()}${p.totalFrom === "last-visit" ? ", as it was last time" : ""}${splitStr ? ` · ${splitStr}` : ""})`
+    : splitStr || `${p.done.toLocaleString()} items so far`;
   const when = eta == null ? "" : eta < 1 ? " Almost done." : ` About ${fmt(Math.ceil(eta))} left.`;
   return {
     title: "Still loading this folder",

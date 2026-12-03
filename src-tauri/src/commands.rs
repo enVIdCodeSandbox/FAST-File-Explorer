@@ -284,7 +284,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
     let result = blocking(move || {
         let emit_chunk = |at: &str, entries: Vec<FileEntry>, p: entry::ListProgress| {
             if let Some(t) = ticket {
-                if !entries.is_empty() || p.restart {
+                if !entries.is_empty() || p.restart || p.total > 0 {
                     let _ = app.emit("dir-chunk", DirChunk { ticket: t, path: at.to_string(), entries, done: p.done, total: p.total, restart: p.restart });
                 }
             }

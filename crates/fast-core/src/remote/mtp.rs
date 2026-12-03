@@ -392,6 +392,11 @@ mod engine {
             let total = listing.total();
             let (mut seen, mut out, mut batch) = (std::collections::HashSet::new(), Vec::with_capacity(total), Vec::new());
             let (mut done, mut skipped, mut flushed, mut first) = (0usize, 0usize, Instant::now(), true);
+            let mut restart_next = restarted;
+            if total > 0 {
+                sink(&[], ListProgress { done: 0, total, restart: restart_next });
+                restart_next = false;
+            }
             let mut last_error = None;
             loop {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -413,12 +418,13 @@ mod engine {
                         out.push(entry);
                     }
                 }
-                // The first items go out at once; after that, a batch every tenth of a second.
-                if first && !batch.is_empty() || flushed.elapsed() >= Duration::from_millis(100) && !batch.is_empty() {
-                    sink(&batch, ListProgress { done, total, restart: first && restarted });
+                // The first items go out at once; after that, stream every 32 items or tenth of a second.
+                if !batch.is_empty() && (first || batch.len() >= 32 || flushed.elapsed() >= Duration::from_millis(100)) {
+                    sink(&batch, ListProgress { done, total, restart: restart_next });
                     batch.clear();
                     flushed = Instant::now();
                     first = false;
+                    restart_next = false;
                 }
             }
             // A device that gave handles and then refused every one of them has told us nothing.
@@ -427,7 +433,9 @@ mod engine {
                     return Err(explain_at("listing this folder", e));
                 }
             }
-            sink(&batch, ListProgress { done, total, restart: first && restarted });
+            if !batch.is_empty() || restart_next {
+                sink(&batch, ListProgress { done, total, restart: restart_next });
+            }
             Ok(out)
         }
 

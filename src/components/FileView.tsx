@@ -4,7 +4,7 @@
 
 import { sk, skShift } from "../util/shortcutText";
 import { viewLevelOf } from "../util/viewLevel";
-import { createNotice, createPacer, recallVisit, refreshMinMs, rememberVisit } from "../util/progressive";
+import { createNotice, createPacer, loadingNotice, recallVisit, refreshMinMs, rememberVisit } from "../util/progressive";
 import { wheelSteps } from "../util/zoomKeys";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { SelectGroup } from "./SelectGroup";
@@ -31,7 +31,7 @@ import {
 } from "../store";
 import { useSelectionBand } from "./useSelectionBand";
 import { applyFilter, facets as facetsOf, isFiltering, sortEntries } from "../util/filter";
-import { formatSize, kindOf } from "../util/format";
+import { formatDuration, formatSize, kindOf } from "../util/format";
 import { cellValue, rawValue } from "../util/cellValue";
 import { flipRange, toggled } from "../util/checkSelect";
 import { columnDef, hideColumn, moveColumn, moveColumnTo, showColumn, widthOf, type ColumnDef } from "../util/columns";
@@ -193,19 +193,60 @@ export function FileView({ path }: { path: string }) {
           if (!alive || c.ticket !== ticket) return;
           if (c.restart) {
             seen = [...c.entries];
-          } else {
+          } else if (c.entries.length > 0) {
             seen.push(...c.entries);
+          }
+          const fromSystem = c.total > 0;
+          const total = fromSystem ? c.total : visit && visit.count > c.done ? visit.count : 0;
+          let foldersDone = 0;
+          let filesDone = 0;
+          for (const e of seen) {
+            if (e.isDir) foldersDone++;
+            else filesDone++;
+          }
+          if (c.entries.length === 0) {
+            if (!over && total > 0) {
+              setLoading(true);
+              useStore.setState({
+                loadingDir: {
+                  path,
+                  done: c.done,
+                  foldersDone,
+                  filesDone,
+                  total,
+                  totalFrom: fromSystem ? "system" : "last-visit",
+                  lastMs: visit?.ms,
+                  startedAt,
+                },
+              });
+            }
+            return;
           }
           // Batches are drawn at a steady pace, the latest one standing for those skipped, so a fast device cannot
           // keep a slow computer busy redrawing.
           pacer.push(() => {
             if (!alive || over) return;
             const t = performance.now();
+            let fCount = 0;
+            let fileCount = 0;
+            for (const e of seen) {
+              if (e.isDir) fCount++;
+              else fileCount++;
+            }
             setListing({ path, parent: parentPath(path), entries: [...seen], cached: false });
             setLoading(true);
-            const fromSystem = c.total > 0;
-            const total = fromSystem ? c.total : visit && visit.count > c.done ? visit.count : 0;
-            useStore.setState({ loadingDir: { path, done: c.done, total, totalFrom: total ? (fromSystem ? "system" : "last-visit") : undefined, lastMs: visit?.ms, startedAt } });
+            useStore.setState({
+              loadingDir: {
+                path,
+                done: c.done,
+                foldersDone: fCount,
+                filesDone: fileCount,
+                total,
+                totalFrom: total ? (fromSystem ? "system" : "last-visit") : undefined,
+                lastMs: visit?.ms,
+                startedAt,
+              },
+            });
             requestAnimationFrame(() => pacer.drew(performance.now() - t));
           });
         });
@@ -1508,8 +1549,22 @@ export function FileView({ path }: { path: string }) {
   const needsMobileConsent = isMobilePath(path) && !isMobileConsented(settings, path);
   const mobileRoot = mobileDeviceRoot(path);
 
+  const loadingDir = useStore((s) => (s.loadingDir?.path === path ? s.loadingDir : null));
+  const loadingBanner = loadingDir ? loadingNotice(loadingDir, Date.now(), formatDuration) : null;
+
   return (
     <div className="file-view" data-view={details ? "details" : "grid"} data-level={level} data-selecting={(mobile && selecting) || undefined}>
+      {loadingBanner && (
+        <div className="analysis-banner dir-loading-banner" role="status">
+          <div className="dir-loading-copy">
+            <strong>{loadingBanner.title}</strong>
+            <span>{loadingBanner.detail}</span>
+          </div>
+          <div className="loading-bar" data-indeterminate={loadingBanner.fraction == null ? "" : undefined} aria-hidden="true">
+            <i style={loadingBanner.fraction == null ? undefined : { width: `${Math.round(loadingBanner.fraction * 100)}%` }} />
+          </div>
+        </div>
+      )}
       {needsMobileConsent && mobileRoot && (
         <div className="analysis-banner" role="region" aria-label="Mobile device read and cache permission">
           <span>

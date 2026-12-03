@@ -380,6 +380,9 @@
 .analysis-banner[data-state="partial"] { border-color: var(--warning); }
 .partial-note { color: var(--warning); }
 .analysis-banner .loading-bar { width: 60px; flex: none; }
+.dir-loading-banner { justify-content: space-between; gap: 12px; }
+.dir-loading-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; }
+.dir-loading-banner .loading-bar { width: 110px; }
 
 /* Notice size */
 .notices[data-size="small"] { width: 240px; font-size: 11px; }

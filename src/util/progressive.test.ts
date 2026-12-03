@@ -14,11 +14,16 @@ describe("progressive loading notice", () => {
     expect(etaSeconds(p(10, 100), 100)).toBeNull();
   });
   it("words the notice", () => {
-    const n = loadingNotice(p(1000, 4000), 2000, (s) => `${s} sec`);
+    const n = loadingNotice({ ...p(1000, 4000), foldersDone: 20, filesDone: 980 }, 2000, (s) => `${s} sec`);
     expect(n.title).toMatch(/still loading/i);
-    expect(n.detail).toContain("1,000 of 4,000 items");
+    expect(n.detail).toContain("3,000 items left");
+    expect(n.detail).toContain("1,000 of 4,000");
+    expect(n.detail).toContain("20 folders, 980 files loaded");
     expect(n.detail).toContain("About 6 sec left.");
     expect(loadingNotice(p(5, 0), 2000, (s) => `${s}`).detail).toContain("5 items so far");
+    const pre = loadingNotice(p(0, 2500), 1000, (s) => `${s}`);
+    expect(pre.detail).toContain("2,500 items left to load");
+    expect(pre.fraction).toBe(0);
   });
 });
 
