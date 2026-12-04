@@ -650,7 +650,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .setup-step-count { flex: none; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .setup-progress { flex: 1; height: 4px; border-radius: 4px; background: var(--surface-active); overflow: hidden; }
 .setup-progress > span { display: block; height: 100%; background: var(--accent); border-radius: 4px; transition: width 0.3s ease; }
-.setup-view { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 8px 4px 16px; animation: setup-in 0.22s ease-out; }
+.setup-view { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 8px 18px 28px; animation: setup-in 0.22s ease-out; }
 .setup-stage { margin: auto; display: flex; flex-direction: column; gap: 14px; }
 @keyframes setup-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
 .setup h1 { margin: 0; font-size: clamp(32px, 4.4vw, 52px); line-height: 1.08; letter-spacing: -0.02em; font-weight: 700; }
@@ -693,8 +693,8 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .setup-stage[data-fill] { flex: 1; margin: 0 auto; min-height: 0; }
 .os-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-content: start; }
 .setup[data-mobile] .os-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-.os-grid .os-card { padding: 14px 16px; }
-.os-grid .os-preview { min-height: 120px; max-height: 170px; }
+.os-grid .os-card { padding: 16px 18px; }
+.os-grid .os-preview { min-height: clamp(165px, 24vh, 235px); }
 .setup-modes { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
 @media (max-width: 720px) { .os-grid { grid-template-columns: 1fr; } }
 .os-col { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
@@ -753,7 +753,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .mode-preview .pane[data-tone="light"] { background: #f6f6f6; } .mode-preview .pane[data-tone="light"] > b { background: #e6e6e6; } .mode-preview .pane[data-tone="light"] i { background: #d4d4d4; }
 
 /* Saving and privacy: big tiles that are switches. */
-.setup-tiles { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); grid-auto-rows: minmax(190px, 1fr); gap: 18px; }
+.setup-tiles { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); grid-auto-rows: minmax(156px, 1fr); gap: 18px; padding-bottom: 10px; }
 .setup-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 22px 24px 18px; text-align: left; border-radius: 20px; border: 2px solid var(--border); background: color-mix(in srgb, var(--surface-raised) 88%, transparent); transition: transform 0.12s, box-shadow 0.12s, border-color 0.12s; }
 .setup-tile:hover { transform: translateY(-2px); box-shadow: 0 12px 30px rgba(0,0,0,.22); }
 .setup-tile[data-on] { border-color: color-mix(in srgb, var(--accent) 80%, transparent); box-shadow: 0 0 0 1px var(--accent) inset, 0 12px 34px color-mix(in srgb, var(--accent) 18%, transparent); }
