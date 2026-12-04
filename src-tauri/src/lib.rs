@@ -165,6 +165,7 @@ pub fn run() {
                 index: RwLock::new(Arc::new(fast_core::indexset::IndexSet::default())),
                 index_status: Mutex::new(IndexStatus { state: "idle".into(), ..Default::default() }),
                 index_busy: AtomicBool::new(false),
+                stale_index_dirs: Mutex::new(Default::default()),
                 index_pending: Mutex::new(Default::default()),
                 index_wake: Default::default(),
                 search_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),

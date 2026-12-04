@@ -130,6 +130,8 @@ pub struct AppState {
     pub index: RwLock<Arc<IndexSet>>,
     pub index_status: Mutex<IndexStatus>,
     pub index_busy: AtomicBool,
+    /// Folders whose search-index children are temporarily stale after a local mutation until re-listed.
+    pub stale_index_dirs: Mutex<std::collections::HashSet<String>>,
     /// Folders that changed and whose index entries need re-reading, and when the last change came.
     pub index_pending: Mutex<(std::collections::HashSet<PathBuf>, Option<std::time::Instant>)>,
     pub index_wake: parking_lot::Condvar,

@@ -1,7 +1,7 @@
 // Details pane: everything the OS knows about the selection, plus folder
 // statistics and checksums computed on demand in the background.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Details, type FolderStats, type MultiStats } from "../api";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
@@ -15,9 +15,8 @@ import {
   useLive,
   type LiveFile,
 } from "../util/liveFiles";
-import { loadingNotice } from "../util/progressive";
 import { formatCount, formatDate, formatDuration, formatSize, kindOf, typeLabel } from "../util/format";
-import { baseName, isArchiveLoc, isRemote, maskAddresses, parentPath, parseLocation } from "../util/path";
+import { baseName, dirKey, isArchiveLoc, isRemote, maskAddresses, parentPath, parseLocation } from "../util/path";
 import { FileIcon, Icon } from "./Icons";
 import { Thumb } from "./Thumb";
 import { loadOpener, onOpenersForgotten, openerApplies, peekOpener, showOpener } from "../util/opener";
@@ -123,6 +122,17 @@ function MultiSummary({ paths }: { paths: string[] }) {
   const [nonce, setNonce] = useState(0);
   const [forceLive, setForceLive] = useState(false);
   const key = paths.join("\n");
+  const parentKeysKey = useMemo(
+    () => [...new Set(paths.map((p) => dirKey(parentPath(p) ?? "")).filter(Boolean))].sort().join("\n"),
+    [key],
+  );
+  const version = useStore((st) => {
+    if (!parentKeysKey) return 0;
+    let sum = 0;
+    for (const k of parentKeysKey.split("\n")) sum += st.dirVersion[k] ?? 0;
+    return sum;
+  });
+  const seenManualNonce = useRef(0);
   const settings = useStore((st) => st.settings);
   const liveOn = !!settings && adv<boolean>(settings, "live.enabled") && adv<boolean>(settings, "live.details");
   const autoMeasure = !!settings && adv<boolean>(settings, "cache.autoMeasureSelection") && adv<boolean>(settings, "files.folderSizes");
@@ -131,6 +141,9 @@ function MultiSummary({ paths }: { paths: string[] }) {
 
   useEffect(() => {
     setForceLive(false);
+    setNonce(0);
+    seenManualNonce.current = 0;
+    setRefreshing(false);
   }, [key]);
 
   useEffect(() => {
@@ -159,10 +172,12 @@ function MultiSummary({ paths }: { paths: string[] }) {
     }
 
     let alive = true;
+    const isManual = nonce > seenManualNonce.current;
+    seenManualNonce.current = nonce;
     const t = setTimeout(() => {
-      setRefreshing(forceLive || nonce > 0);
+      if (isManual) setRefreshing(true);
       void api
-        .multiSelectionStats(paths, autoMeasure || forceLive, forceLive)
+        .multiSelectionStats(paths, autoMeasure || forceLive, isManual && forceLive)
         .then((res) => {
           if (alive) {
             setMulti(res);
@@ -176,7 +191,7 @@ function MultiSummary({ paths }: { paths: string[] }) {
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, autoMeasure, hasRemote, nonce, forceLive]);
+  }, [key, autoMeasure, hasRemote, nonce, forceLive, version]);
 
   const title = (
     <div className="details-title">
@@ -404,26 +419,9 @@ function MultiSummary({ paths }: { paths: string[] }) {
   );
 }
 
-/** Says the folder is still being read, and when it should be done. */
-function LoadingNotice() {
-  const p = useStore((s) => s.loadingDir);
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!p) return;
-    const t = setInterval(() => !document.hidden && tick((n) => n + 1), 500);
-    return () => clearInterval(t);
-  }, [p]);
-  if (!p) return null;
-  const n = loadingNotice(p, Date.now(), formatDuration);
-  return (
-    <div className="loading-notice" role="status">
-      <strong>{n.title}</strong>
-      <span>{n.detail}</span>
-      <div className="loading-bar" data-indeterminate={n.fraction == null ? "" : undefined} aria-hidden="true">
-        <i style={n.fraction == null ? undefined : { width: `${Math.round(n.fraction * 100)}%` }} />
-      </div>
-    </div>
-  );
+/** True when an error means the inspected item no longer exists on disk or inside the archive/remote store. */
+function looksLikeRemovedError(msg: string): boolean {
+  return /\b(not found|no such file|cannot find|does not exist|enoent|os error 2\b|os error 3\b|path does not exist)\b/i.test(msg);
 }
 
 export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: boolean } = {}) {
@@ -433,15 +431,21 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const loc = parseLocation(location);
   // One selected item, or the folder being viewed when nothing is selected.
   const target = selection.length === 1 ? selection[0] : selection.length === 0 && loc.kind === "folder" ? loc.path : null;
+  const targetKey = target ? dirKey(target) : "";
+  const parentKey = target ? dirKey(parentPath(target) ?? "") : "";
 
-  // Refetch when the item's folder (or the folder itself) changes on disk.
-  const version = useStore((s) =>
-    target ? (s.dirVersion[target] ?? 0) + (s.dirVersion[parentPath(target) ?? ""] ?? 0) : 0,
-  );
+  // Refetch silently when the item's folder (or the folder itself) changes on disk.
+  const version = useStore((s) => (targetKey ? s.dirVersion[targetKey] ?? 0 : 0) + (parentKey ? s.dirVersion[parentKey] ?? 0 : 0));
   const [details, setDetails] = useState<Details | null>(null);
   const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [missingTarget, setMissingTarget] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  const [manualNonce, setManualNonce] = useState(0);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const seenManualNonce = useRef(0);
   const [stats, setStats] = useState<FolderStats | "loading" | null>(null);
+  const statsRef = useRef<FolderStats | "loading" | null>(null);
+  statsRef.current = stats;
   const [hash, setHash] = useState<string | "loading" | null>(null);
   const devices = useStore((s) => s.devices);
   const drives = useStore((s) => s.drives);
@@ -463,8 +467,12 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   useEffect(() => {
     setDetails(null);
     setDetailsError(null);
+    setMissingTarget(null);
     setStats(null);
     setHash(null);
+    setManualNonce(0);
+    seenManualNonce.current = 0;
+    setManualRefreshing(false);
   }, [target]);
 
   const settings = useStore((st) => st.settings);
@@ -475,6 +483,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const autoPath = details?.path;
   useEffect(() => {
     if (!autoSizes || !target || autoPath !== target || autoKind !== "folder" || isRemote(target) || isArchiveLoc(target)) return;
+    if (statsRef.current !== null) return;
     let alive = true;
     setStats("loading");
     api
@@ -506,28 +515,66 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     if (!target) return;
     if (targetDisconnected) {
       setDetailsError(attributeDeviceError("The device is disconnected.", [target], deviceSnap, "read details"));
+      setManualRefreshing(false);
       return;
     }
     let alive = true;
+    const isManual = manualNonce > seenManualNonce.current;
+    seenManualNonce.current = manualNonce;
     setDetailsError(null);
-    // Brief delay so arrowing quickly through a list does not stat every row.
+    if (isManual) setManualRefreshing(true);
+    // Brief delay on non-manual changes so arrowing quickly through a list does not stat every row.
+    const delay = isManual ? 0 : 60;
     const t = setTimeout(() => {
       api
         .getDetails(target)
-        .then((d) => alive && (setDetails(d), setDetailsError(null)))
+        .then((d) => {
+          if (!alive) return;
+          setDetails(d);
+          setDetailsError(null);
+          setMissingTarget(null);
+          if (d.kind === "folder" && !isRemote(d.path) && !isArchiveLoc(d.path) && (isManual || autoSizes || (statsRef.current && statsRef.current !== "loading"))) {
+            void api
+              .folderStats(d.path, !isManual && autoSizes, isManual)
+              .then((r) => {
+                if (alive) {
+                  setStats(r);
+                  if (isManual) setManualRefreshing(false);
+                }
+              })
+              .catch(() => {
+                if (alive && isManual) setManualRefreshing(false);
+              });
+          } else {
+            if (isManual) setManualRefreshing(false);
+          }
+        })
         .catch((e) => {
           if (!alive) return;
           const msg = String(e);
+          if (looksLikeRemovedError(msg)) {
+            setDetails(null);
+            setStats(null);
+            setHash(null);
+            setDetailsError(null);
+            setMissingTarget(target);
+            setManualRefreshing(false);
+            if (selection.length === 1 && dirKey(selection[0]) === dirKey(target)) {
+              useStore.getState().pruneSelection([target]);
+            }
+            return;
+          }
           if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
           setDetailsError(attributeDeviceError(msg, [target], deviceSnap, "read details"));
+          setManualRefreshing(false);
         });
-    }, 60);
+    }, delay);
     return () => {
       alive = false;
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target, version, retryTick, targetDisconnected?.root]);
+  }, [target, version, manualNonce, retryTick, targetDisconnected?.root]);
 
   if (selection.length > 1) {
     return (
@@ -541,12 +588,11 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
             </div>
           </div>
         )}
-        {!paths && <LoadingNotice />}
         <MultiSummary paths={selection} />
       </aside>
     );
   }
-  if (!target || !details || details.path !== target) {
+  if (!target || missingTarget === target || !details || dirKey(details.path) !== targetKey) {
     const disBanner = targetDisconnected ? disconnectedBannerCopy(targetDisconnected) : null;
     return (
       <aside className="details-pane" data-embedded={embedded || undefined}>
@@ -559,8 +605,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
             </div>
           </div>
         )}
-        {!paths && <LoadingNotice />}
-        {!target ? (
+        {!target || missingTarget === target ? (
           <p className="muted">Select a file or folder to see its details.</p>
         ) : detailsError ? (
           <div className="details-title">
@@ -601,12 +646,20 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
           </div>
         </div>
       )}
-      {!paths && <LoadingNotice />}
       <div className="details-preview">
         <Thumb path={d.path} name={d.name} isDir={isDir} modified={d.modified} size={160} iconSize={72} view="pane" />
       </div>
       <div className="details-title">
-        <strong>{d.name}</strong>
+        <div className="multi-head-row">
+          <strong>{d.name}</strong>
+          <button
+            className="link-button"
+            disabled={manualRefreshing}
+            onClick={() => setManualNonce((n) => n + 1)}
+          >
+            {manualRefreshing ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
         <span className="muted">{isDir ? "File folder" : typeLabel(d.name, false)}</span>
       </div>
 

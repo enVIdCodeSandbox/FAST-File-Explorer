@@ -6,7 +6,7 @@ import { commandsFor } from "../settings/keys";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type FileEntry } from "../api";
 import { deletePaths, openFile, useStore } from "../store";
-import { baseName, joinPath, parentPath } from "../util/path";
+import { baseName, dirKey, joinPath, parentPath } from "../util/path";
 import { formatDate, formatSize } from "../util/format";
 import { FileIcon, Icon } from "./Icons";
 import { Thumb } from "./Thumb";
@@ -36,8 +36,10 @@ export function ancestors(path: string): string[] {
 const byName = (a: FileEntry, b: FileEntry) => (a.isDir === b.isDir ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) : a.isDir ? -1 : 1);
 
 function useFolder(path: string | null) {
-  const version = useStore((s) => (path ? s.dirVersion[path] ?? 0 : 0));
-  const forceVersion = useStore((s) => (path ? s.dirForceVersion[path] ?? 0 : 0));
+  const key = path ? dirKey(path) : "";
+  const version = useStore((s) => (key ? s.dirVersion[key] ?? 0 : 0));
+  const forceVersion = useStore((s) => (key ? s.dirForceVersion[key] ?? 0 : 0));
+  const dirPatch = useStore((s) => (key ? s.dirPatch[key] : undefined));
   const hidden = useStore((s) => s.settings?.general.showHidden ?? false);
   const devices = useStore((s) => s.devices);
   const drives = useStore((s) => s.drives);
@@ -52,8 +54,8 @@ function useFolder(path: string | null) {
   useEffect(() => {
     if (!path) return;
     let alive = true;
-    const force = forceVersion > (seenForce.current[path] ?? 0);
-    seenForce.current[path] = forceVersion;
+    const force = forceVersion > (seenForce.current[key] ?? 0);
+    seenForce.current[key] = forceVersion;
     setError(null);
     api
       .listDir(path, undefined, force)
@@ -70,7 +72,12 @@ function useFolder(path: string | null) {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, version, hidden, dis?.root]);
+  }, [path, key, version, hidden, dis?.root]);
+
+  useEffect(() => {
+    if (!path || !dirPatch || dirKey(dirPatch.listing.path) !== key) return;
+    setEntries(dirPatch.listing.entries.filter((e) => hidden || !e.isHidden).sort(byName));
+  }, [dirPatch, path, key, hidden]);
   return { entries, error, loading: !!path && entries === null, disconnected: dis };
 }
 

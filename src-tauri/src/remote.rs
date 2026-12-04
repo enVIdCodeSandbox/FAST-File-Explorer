@@ -1618,6 +1618,7 @@ pub async fn archive_paste_start(app: AppHandle, state: State<'_, Shared>, sourc
                 }
             }
         }
+        out.local_dirs.extend(dest.archive.parent().map(Path::to_path_buf));
         out.result = dest.url();
         Ok(out)
     })
@@ -1639,22 +1640,29 @@ fn one_archive(st: &Shared, locs: &[String]) -> CmdResult<(PathBuf, Vec<String>)
 
 /// Delete items from inside an archive. This cannot be undone.
 #[tauri::command]
-pub async fn archive_delete(state: State<'_, Shared>, locs: Vec<String>) -> CmdResult<()> {
+pub async fn archive_delete(app: AppHandle, state: State<'_, Shared>, locs: Vec<String>) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
         let (archive, inners) = one_archive(&st, &locs)?;
-        fast_core::edit::delete(&archive, &inners, &std::sync::atomic::AtomicBool::new(false)).map_err(err)
+        fast_core::edit::delete(&archive, &inners, &std::sync::atomic::AtomicBool::new(false)).map_err(err)?;
+        if let Some(parent) = archive.parent() {
+            crate::commands::fs_changed(&app, &st, vec![parent.to_path_buf()]);
+        }
+        Ok(())
     })
     .await
 }
 
 /// Rename an item inside an archive. Returns its new location.
 #[tauri::command]
-pub async fn archive_rename(state: State<'_, Shared>, loc: String, new_name: String) -> CmdResult<String> {
+pub async fn archive_rename(app: AppHandle, state: State<'_, Shared>, loc: String, new_name: String) -> CmdResult<String> {
     let st = state.inner().clone();
     blocking(move || {
         let l = archive_loc(&st, &loc)?;
         let to = fast_core::edit::rename(&l.archive, &l.inner, &new_name, &std::sync::atomic::AtomicBool::new(false)).map_err(err)?;
+        if let Some(parent) = l.archive.parent() {
+            crate::commands::fs_changed(&app, &st, vec![parent.to_path_buf()]);
+        }
         Ok(fast_core::browse::loc_url(&l.archive, &to))
     })
     .await
@@ -1662,11 +1670,14 @@ pub async fn archive_rename(state: State<'_, Shared>, loc: String, new_name: Str
 
 /// Make a folder or an empty file inside an archive. Returns its location.
 #[tauri::command]
-pub async fn archive_create(state: State<'_, Shared>, dir: String, name: String, folder: bool) -> CmdResult<String> {
+pub async fn archive_create(app: AppHandle, state: State<'_, Shared>, dir: String, name: String, folder: bool) -> CmdResult<String> {
     let st = state.inner().clone();
     blocking(move || {
         let l = archive_loc(&st, &dir)?;
         let to = fast_core::edit::create(&l.archive, &l.inner, &name, folder, &std::sync::atomic::AtomicBool::new(false)).map_err(err)?;
+        if let Some(parent) = l.archive.parent() {
+            crate::commands::fs_changed(&app, &st, vec![parent.to_path_buf()]);
+        }
         Ok(fast_core::browse::loc_url(&l.archive, &to))
     })
     .await

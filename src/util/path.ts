@@ -149,7 +149,7 @@ export function rawRemoteLabel(url: string): string {
 }
 
 export function sepOf(path: string): string {
-  return path.includes("\\") || /^[A-Za-z]:/.test(path) ? "\\" : "/";
+  return path.includes("\\") || (/^[A-Za-z]:/.test(path) && !path.includes("/")) ? "\\" : "/";
 }
 
 export function joinPath(dir: string, name: string): string {
@@ -286,6 +286,17 @@ export function locationTitle(loc: string, thisPcLabel: string): string {
     default:
       return baseName(l.path);
   }
+}
+
+/** Canonical lookup key for directory change versions and patches across slash/case variations. */
+export function dirKey(path: string): string {
+  const p = path.trim();
+  if (!p) return "";
+  if (isRemote(p) || isArchiveLoc(p) || isAppLocation(p)) return p.replace(/\/+$/, "");
+  const slashed = p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalized = slashed === "" ? "/" : slashed;
+  if (/^[a-zA-Z]:($|\/)/.test(normalized) || normalized.startsWith("//")) return normalized.toLowerCase();
+  return normalized;
 }
 
 /** True when `path` is `dir` itself or lies anywhere beneath it. */

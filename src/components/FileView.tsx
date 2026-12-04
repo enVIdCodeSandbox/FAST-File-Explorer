@@ -46,7 +46,7 @@ import { MacAccessHelp } from "./MacAccess";
 import { grantMobileConsent, isMobileConsented, isMobilePath, mobileDeviceRoot } from "../util/mobileConsent";
 import { commandsFor, keyFor } from "../settings/keys";
 import { beginDrag, type DragPayload } from "../dnd";
-import { analyzeLocation, archiveUrl, insideArchive, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, baseName, joinPath, parentPath, remoteLabel, splitArchive } from "../util/path";
+import { analyzeLocation, archiveUrl, dirKey, insideArchive, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, baseName, joinPath, parentPath, remoteLabel, splitArchive } from "../util/path";
 import { classifyRemoteFile } from "../util/remoteFileKind";
 import { useTerminal } from "../terminal/state";
 import { takeSelection } from "../util/unload";
@@ -115,9 +115,10 @@ let listTickets = 0;
 export function FileView({ path }: { path: string }) {
   const settings = useStore((s) => s.settings)!;
   const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
-  const version = useStore((s) => s.dirVersion[path] ?? 0);
-  const forceVersion = useStore((s) => s.dirForceVersion[path] ?? 0);
-  const dirPatch = useStore((s) => s.dirPatch[path]);
+  const key = dirKey(path);
+  const version = useStore((s) => s.dirVersion[key] ?? 0);
+  const forceVersion = useStore((s) => s.dirForceVersion[key] ?? 0);
+  const dirPatch = useStore((s) => s.dirPatch[key]);
   const devices = useStore((s) => s.devices);
   const devicesLoaded = useStore((s) => s.devicesLoaded);
   const drivesLoaded = useStore((s) => s.drivesLoaded);
@@ -251,11 +252,11 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => {
     let alive = true;
     let off: (() => void) | undefined;
-    const forceRefresh = forceVersion > (seenForceRef.current[path] ?? 0);
-    seenForceRef.current[path] = forceVersion;
+    const forceRefresh = forceVersion > (seenForceRef.current[key] ?? 0);
+    seenForceRef.current[key] = forceVersion;
     const hiddenChanged = seenShowHiddenRef.current !== settings.general.showHidden;
     seenShowHiddenRef.current = settings.general.showHidden;
-    const isSameDirQuiet = listingRef.current?.path === path && !forceRefresh && !hiddenChanged;
+    const isSameDirQuiet = !!listingRef.current && dirKey(listingRef.current.path) === key && !hiddenChanged;
     const ticket = progressive && !isSameDirQuiet ? ++listTickets : undefined;
     setError(null);
     const startedAt = Date.now();
@@ -274,7 +275,7 @@ export function FileView({ path }: { path: string }) {
       // Quietly reconcile updated/added/removed files in the background without wiping columns, showing loading bars, or resetting interaction.
       void (async () => {
         try {
-          const l = await api.listDir(path, undefined, false);
+          const l = await api.listDir(path, undefined, forceRefresh);
           if (alive) {
             partialStreamRef.current = false;
             applyReconciledListing(l);
@@ -419,12 +420,12 @@ export function FileView({ path }: { path: string }) {
   // Apply background watcher & cache-revalidation pushes silently in-place without calling listDir again.
   const seenPatchSeqRef = useRef<Record<string, number>>({});
   useEffect(() => {
-    if (!dirPatch || dirPatch.listing.path !== path) return;
-    if ((seenPatchSeqRef.current[path] ?? 0) >= dirPatch.seq) return;
-    seenPatchSeqRef.current[path] = dirPatch.seq;
+    if (!dirPatch || dirKey(dirPatch.listing.path) !== key) return;
+    if ((seenPatchSeqRef.current[key] ?? 0) >= dirPatch.seq) return;
+    seenPatchSeqRef.current[key] = dirPatch.seq;
     partialStreamRef.current = false;
     applyReconciledListing(dirPatch.listing);
-  }, [dirPatch, path, applyReconciledListing]);
+  }, [dirPatch, key, applyReconciledListing]);
 
   const prevNavPath = useRef<string | null>(null);
   useEffect(() => {
@@ -451,7 +452,7 @@ export function FileView({ path }: { path: string }) {
   // Leaving the folder view (to Settings, another page) ends select mode.
   useEffect(() => () => useStore.setState({ selecting: false }), []);
 
-  const current = listing?.path === path ? listing : null;
+  const current = listing && dirKey(listing.path) === key ? listing : null;
 
   // ---- Folder sizes: measured in the background, shown as they arrive -----
   const wantSizes = adv<boolean>(settings, "files.folderSizes");
@@ -465,7 +466,7 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => {
     if (!wantSizes) return;
     const off = on("folder-size", (m) => {
-      if (m.dir !== path) return;
+      if (dirKey(m.dir) !== key) return;
       if (remember) rememberSize(m);
       setFolderSizes((prev) => ({ ...prev, [m.name]: m }));
     });

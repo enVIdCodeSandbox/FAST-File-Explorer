@@ -45,7 +45,8 @@ import { syncDetailsPane } from "./util/layout";
 import { orderRenames, type RenameInput, type RenamePlan } from "./util/batchRename";
 import { formatDate, formatDuration, formatSize, steadyFraction } from "./util/format";
 import { flushBoot, readBoot, writeBoot, type Boot } from "./util/bootCache";
-import { HOME, THIS_PC, trashLabel, splitArchive, baseName, insideArchive, isInside, isAppLocation, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, joinPath, parentPath, parseLocation } from "./util/path";
+import { HOME, THIS_PC, trashLabel, splitArchive, baseName, dirKey, insideArchive, isInside, isAppLocation, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, joinPath, parentPath, parseLocation } from "./util/path";
+import { patchListingAdd, patchListingRemove, patchListingRename } from "./util/listingPatch";
 import { classifyRemoteFile } from "./util/remoteFileKind";
 import { moveGroupBlock } from "./util/tabs";
 import { resetSize, zoomBy, type ZoomState } from "./util/viewZoom";
@@ -1363,9 +1364,10 @@ export const useStore = create<State>((set, get) => ({
     }
   },
   applyDirUpdate: (listing) => {
+    const key = dirKey(listing.path);
     const prev = get().dirPatch;
-    const seq = (prev[listing.path]?.seq ?? 0) + 1;
-    set({ dirPatch: { ...prev, [listing.path]: { listing, seq } } });
+    const seq = (prev[key]?.seq ?? 0) + 1;
+    set({ dirPatch: { ...prev, [key]: { listing, seq } } });
   },
 
   refreshTab: () => {
@@ -1381,7 +1383,9 @@ export const useStore = create<State>((set, get) => ({
   bumpDirs: (dirs, opts) => {
     const dirVersion = { ...get().dirVersion };
     const dirForceVersion = opts?.refresh ? { ...get().dirForceVersion } : get().dirForceVersion;
-    for (const d of dirs) {
+    for (const raw of dirs) {
+      const d = dirKey(raw);
+      if (!d) continue;
       dirVersion[d] = (dirVersion[d] ?? 0) + 1;
       if (opts?.refresh) dirForceVersion[d] = (dirForceVersion[d] ?? 0) + 1;
     }
@@ -1422,16 +1426,24 @@ export const useStore = create<State>((set, get) => ({
     }
     if (p.conflict && !detachedView && ownsJob(p.id)) void askAboutConflict(p.id, p.conflict, get().dialog == null);
     // A job that ended cleanly leaves at once (failures stay until dismissed); its last state is kept to look at again.
+    if (p.phase === "cancelled" || p.phase === "done" || p.phase === "failed") {
+      const spec = get().specs[p.id];
+      const touched = [
+        p.destDir,
+        ...(spec?.op === "move" ? spec.sources.map((x) => parentPath(x) ?? "") : []),
+      ].filter(Boolean);
+      if (touched.length) {
+        if (spec?.op === "move" && p.phase === "done") {
+          patchCachedDir((l) => patchListingRemove(l, spec.sources), touched);
+        }
+        get().bumpDirs(touched);
+      }
+      if (p.phase === "done" && spec?.op === "move") get().pruneSelection(spec.sources);
+    }
     if (p.phase === "cancelled" && p.errorCount === 0) get().finishJob("transfer", p);
     if (p.phase === "done" && p.errorCount === 0) {
       get().finishJob("transfer", p);
       const spec = get().specs[p.id];
-      if (spec?.op === "move") get().pruneSelection(spec.sources);
-      // Reload what the job touched, so the sort and filter apply to the finished result.
-      if (adv<boolean>(get().settings, "files.sortAfterJobs")) {
-        const touched = [p.destDir, ...(spec?.op === "move" ? spec.sources.map((x) => parentPath(x) ?? "") : [])].filter(Boolean);
-        get().bumpDirs(touched);
-      }
       // The window that started the job reports it; the transfers window only displays.
       if (detachedView) return;
       if (spec) {
@@ -1483,7 +1495,13 @@ export const useStore = create<State>((set, get) => ({
       const from = renameCopies.get(p.id);
       if (p.phase === "done" || p.phase === "cancelled" || p.phase === "failed") renameCopies.delete(p.id);
       if (p.phase === "done" && p.result) {
-        if (from) get().pushUndo({ kind: "rename", from, to: p.result });
+        if (from) {
+          const target = p.result;
+          replaceSelectionPath(from, target);
+          patchCachedDir((l) => patchListingRename(l, from, target), [parentPath(from) ?? "", parentPath(target) ?? ""]);
+          get().bumpDirs([parentPath(from) ?? "", parentPath(target) ?? ""].filter(Boolean));
+          get().pushUndo({ kind: "rename", from, to: target });
+        }
         get().notify("rename", `Renamed "${p.firstName}"`, `to "${baseName(p.result)}"`, { facts: [["Action", "Rename (by copying)"], ["From", p.firstName], ["To", baseName(p.result)], ["Location", parentPath(p.result) ?? ""]] });
       } else if (p.phase === "failed") get().notify("error", `Could not rename "${p.firstName}"`, p.errors[0]?.message ?? "");
       else if (p.phase === "cancelled") get().notify("info", "Rename cancelled", "The original was kept");
@@ -1496,7 +1514,7 @@ export const useStore = create<State>((set, get) => ({
       }
       return;
     }
-    if (p.phase === "done" || p.phase === "cancelled") {
+    if (p.phase === "done" || p.phase === "cancelled" || p.phase === "failed") {
       const what = p.selected === 1 && p.firstName ? `"${p.firstName}"` : `${p.selected} items`;
       const where = p.permanent ? "permanently" : `to the ${get().info?.os === "windows" ? "Recycle Bin" : "Trash"}`;
       const trashed = trashedBy.get(p.id);
@@ -1505,7 +1523,11 @@ export const useStore = create<State>((set, get) => ({
       deletedFrom.delete(p.id);
       inFlight.delete(`d${p.id}`);
       wake();
-      if (from && adv<boolean>(get().settings, "files.sortAfterJobs")) get().bumpDirs([...new Set(from.map((x) => parentPath(x) ?? "").filter(Boolean))]);
+      if (from?.length) {
+        const dirs = [...new Set(from.map((x) => parentPath(x) ?? "").filter(Boolean))];
+        if (p.phase === "done") patchCachedDir((l) => patchListingRemove(l, from), dirs);
+        if (dirs.length) get().bumpDirs(dirs);
+      }
       if (p.phase === "done" && p.errorCount === 0 && trashed) get().pushUndo({ kind: "trash", paths: trashed });
       if (p.phase === "done") {
         const gone = trashed ?? from;
@@ -1888,7 +1910,7 @@ export const useStore = create<State>((set, get) => ({
 
   trimMemory: (mode) => {
     const s = get();
-    const open = new Set(s.tabs.map((t) => t.location));
+    const open = new Set(s.tabs.map((t) => dirKey(t.location)));
     const nextDirVersion: Record<string, number> = {};
     for (const [k, v] of Object.entries(s.dirVersion)) {
       if (open.has(k)) nextDirVersion[k] = v;
@@ -2475,6 +2497,7 @@ export async function renamePath(path: string, newName: string): Promise<string 
   if (insideArchive(path)) {
     try {
       const made = await api.archiveRename(path, newName);
+      replaceSelectionPath(path, made);
       useStore.getState().notify("rename", `Renamed "${baseName(path)}"`, `to "${baseName(made)}"`, { facts: [["Action", "Rename"], ["From", baseName(path)], ["To", baseName(made)], ["Location", parentPath(made) ?? ""]] });
       refreshArchiveTabs();
       return made;
@@ -2486,8 +2509,9 @@ export async function renamePath(path: string, newName: string): Promise<string 
   if (isRemote(path)) {
     try {
       const made = await api.remoteRename(path, newName);
+      replaceSelectionPath(path, made);
       useStore.getState().notify("rename", `Renamed "${baseName(path)}"`, `to "${baseName(made)}"`, { facts: [["Action", "Rename"], ["From", baseName(path)], ["To", baseName(made)], ["Location", parentPath(made) ?? ""]] });
-      refreshRemoteTabs();
+      refreshRemoteTabs(true);
       return made;
     } catch (e) {
       showToast(friendlyRemoteError(e, [path], "rename item"));
@@ -2504,8 +2528,13 @@ export async function renamePath(path: string, newName: string): Promise<string 
       made = r.ok ? r.path : null;
     } else made = await api.renameItem(path, newName);
     if (made) {
-      pushUndo({ kind: "rename", from: path, to: made });
-      useStore.getState().notify("rename", `Renamed "${baseName(path)}"`, `to "${baseName(made)}"`, { facts: [["Action", "Rename"], ["From", baseName(path)], ["To", baseName(made)], ["Location", parentPath(made) ?? ""]] });
+      const target = made;
+      const dirs = [...new Set([parentPath(path) ?? "", parentPath(target) ?? ""].filter(Boolean))];
+      replaceSelectionPath(path, target);
+      patchCachedDir((l) => patchListingRename(l, path, target), dirs);
+      useStore.getState().bumpDirs(dirs);
+      pushUndo({ kind: "rename", from: path, to: target });
+      useStore.getState().notify("rename", `Renamed "${baseName(path)}"`, `to "${baseName(target)}"`, { facts: [["Action", "Rename"], ["From", baseName(path)], ["To", baseName(target)], ["Location", parentPath(target) ?? ""]] });
     }
     return made;
   } catch (e) {
@@ -2586,8 +2615,11 @@ export async function createPath(dir: string, name: string, folder: boolean): Pr
       made = r.ok ? r.path : null;
     } else made = await api.createItem(dir, name, folder);
     if (made) {
-      pushUndo({ kind: "create", path: made });
-      useStore.getState().notify("create", `Created ${folder ? "folder" : "file"} "${baseName(made)}"`, undefined, { facts: [["Action", "Create"], ["Name", baseName(made)], ["Location", parentPath(made) ?? ""]] });
+      const target = made;
+      patchCachedDir((l) => patchListingAdd(l, target, folder), [dir]);
+      useStore.getState().bumpDirs([dir]);
+      pushUndo({ kind: "create", path: target });
+      useStore.getState().notify("create", `Created ${folder ? "folder" : "file"} "${baseName(target)}"`, undefined, { facts: [["Action", "Create"], ["Name", baseName(target)], ["Location", parentPath(target) ?? ""]] });
     }
     return made;
   } catch (e) {
@@ -2611,34 +2643,81 @@ export function showPermissions(path: string): void {
 
 const ACTION_NAME = { rename: "rename", renameMany: "rename", create: "create", copy: "copy", move: "move", trash: "delete" } as const;
 
+/** Update cached `dirPatch` entries silently so open or recently updated folders reflect changes immediately. */
+function patchCachedDir(transform: (listing: Listing) => Listing, dirs: string[]): void {
+  const state = useStore.getState();
+  for (const d of dirs) {
+    const key = dirKey(d);
+    const existing = key ? state.dirPatch[key] : undefined;
+    if (!existing) continue;
+    const updated = transform(existing.listing);
+    if (updated !== existing.listing) state.applyDirUpdate(updated);
+  }
+}
+
+function replaceSelectionPath(oldPath: string, newPath: string): void {
+  renameSelectedPath(oldPath, newPath, parentPath, baseName);
+  const s = useStore.getState();
+  const continuous = s.settings?.advanced?.["files.selectionMode"] === "continuous";
+  if (continuous) {
+    useStore.setState({ selection: getAllSelectedPaths(joinPath) });
+    return;
+  }
+  const targetKey = dirKey(oldPath);
+  if (s.selection.some((p) => dirKey(p) === targetKey)) {
+    useStore.setState({ selection: s.selection.map((p) => (dirKey(p) === targetKey ? newPath : p)) });
+  }
+}
+
 /** Do the opposite of an action (`undo`), or do it again (`redo`). Throws when it cannot. */
 async function reverse(action: UndoAction, direction: "undo" | "redo"): Promise<void> {
   const undoing = direction === "undo";
+  const st = useStore.getState();
   switch (action.kind) {
-    case "rename":
-      await (undoing ? api.renameItem(action.to, baseName(action.from)) : api.renameItem(action.from, baseName(action.to)));
+    case "rename": {
+      const [from, to] = undoing ? [action.to, action.from] : [action.from, action.to];
+      await api.renameItem(from, baseName(to));
+      replaceSelectionPath(from, to);
+      const dirs = [parentOf(from), parentOf(to)];
+      patchCachedDir((l) => patchListingRename(l, from, to), dirs);
+      st.bumpDirs(dirs);
       break;
+    }
     case "renameMany": {
       const to = (p: { from: string; to: string }) => (undoing ? p : { from: p.to, to: p.from });
       const pairs = action.pairs.map(to);
       await applyRenames(parentOf(pairs[0].from), pairs.map((p) => ({ from: baseName(p.from), to: baseName(p.to), changed: true, problem: null })), false);
       break;
     }
-    case "create":
+    case "create": {
       await (undoing ? api.trashPaths([action.path]) : restoreFromTrash([action.path]));
+      if (undoing) st.pruneSelection([action.path]);
+      st.bumpDirs([parentOf(action.path)]);
       break;
-    case "copy":
+    }
+    case "copy": {
       await (undoing ? api.trashPaths(action.created) : restoreFromTrash(action.created));
+      if (undoing) st.pruneSelection(action.created);
+      st.bumpDirs([...new Set(action.created.map(parentOf))]);
       break;
-    case "trash":
+    }
+    case "trash": {
       await (undoing ? restoreFromTrash(action.paths) : api.trashPaths(action.paths));
+      if (!undoing) st.pruneSelection(action.paths);
+      st.bumpDirs([...new Set(action.paths.map(parentOf))]);
       break;
-    case "move":
+    }
+    case "move": {
       for (const p of action.pairs) {
         const [source, back] = undoing ? [p.to, p.from] : [p.from, p.to];
-        await api.transferStart({ sources: [source], destDir: parentOf(back), op: "move", conflict: "keepBoth" });
+        const destDir = parentOf(back);
+        const spec: TransferSpec = { sources: [source], destDir, op: "move", conflict: "keepBoth" };
+        const id = await api.transferStart(spec);
+        useStore.setState({ specs: { ...useStore.getState().specs, [id]: spec } });
+        st.bumpDirs([parentOf(source), destDir]);
       }
       break;
+    }
   }
 }
 
@@ -2670,13 +2749,8 @@ export async function applyRenames(dir: string, plans: RenamePlan[], remember = 
   }
   const pairs = [...done.entries()].filter(([from, to]) => finalName.get(from) === to).map(([from, to]) => ({ from: joinPath(dir, from), to: joinPath(dir, to) }));
   if (pairs.length) {
-    let renamed = false;
-    for (const pair of pairs) {
-      if (renameSelectedPath(pair.from, pair.to, parentPath, baseName)) renamed = true;
-    }
-    if (renamed && s.settings?.advanced?.["files.selectionMode"] === "continuous") {
-      s.setSelection(getAllSelectedPaths(joinPath));
-    }
+    for (const pair of pairs) replaceSelectionPath(pair.from, pair.to);
+    patchCachedDir((l) => pairs.reduce((acc, pair) => patchListingRename(acc, pair.from, pair.to), l), [dir]);
   }
   s.bumpDirs([dir]);
   if (failed) s.showToast(`${failed} item${failed === 1 ? "" : "s"} could not be renamed. ${firstError}`);
@@ -2751,6 +2825,8 @@ function archiveFinished(p: DeleteProgress) {
   if (p.action === "compress") s.notify("create", `Created "${baseName(p.result)}"`, files);
   else s.notify("create", `Extracted ${name}`, files);
   if (p.action === "compress" || !job?.here) s.pushUndo({ kind: "create", path: p.result });
+  const parent = parentPath(p.result);
+  s.bumpDirs([parent ?? "", ...(p.action === "extract" ? [p.result] : [])].filter(Boolean));
   s.setSelection([p.result]);
   job?.then?.(p.result);
 }

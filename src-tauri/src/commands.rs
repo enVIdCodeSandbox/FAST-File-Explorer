@@ -296,7 +296,10 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         }
         guard(&st, &path)?;
         if force_refresh {
+            let k = fast_core::foldercache::norm_key(&path);
+            st.stale_index_dirs.lock().insert(k);
             st.listings.lock().invalidate(Path::new(&path));
+            st.folder_sizes.lock().invalidate(Path::new(&path));
             if fast_core::remote::is_remote(&path) {
                 crate::remote::clear_idle_remote(&st, &path);
             }
@@ -323,7 +326,10 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                     hit = Some((disk_entries, fresh));
                 }
             }
-            if hit.is_none() && source_kind == fast_core::foldercache::SourceKind::Local {
+            if hit.is_none()
+                && source_kind == fast_core::foldercache::SourceKind::Local
+                && !st.stale_index_dirs.lock().contains(&fast_core::foldercache::norm_key(&path))
+            {
                 if let Some(idx_entries) = st.index.read().direct_children(Path::new(&path), show_hidden) {
                     let entries = Arc::new(idx_entries);
                     let prio = listing_priority(&st, &path, intensity, now_u64 as i64);
@@ -350,8 +356,11 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                             }
                             return;
                         };
-                        if entry::fingerprint(&fresh_vec) != entry::fingerprint(&shown) {
-                            let fresh_arc = Arc::new(fresh_vec);
+                        let fresh_arc = Arc::new(fresh_vec);
+                        if !is_remote_src {
+                            st2.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&path2));
+                        }
+                        if entry::fingerprint(&fresh_arc) != entry::fingerprint(&shown) {
                             let now2 = now_secs().max(0) as u64;
                             let prio = listing_priority(&st2, &path2, st2.budget.read().intensity, now2 as i64);
                             st2.listings.lock().put_with_priority(&path2, fresh_arc.clone(), show_hidden, source_kind, now2, true, prio);
@@ -402,6 +411,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             st.pools.active_io().install(|| entry::list_dir(&p, show_hidden)).map_err(err)?
         };
         let entries = Arc::new(entries);
+        st.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&path));
         if remember {
             let prio = listing_priority(&st, &path, st.budget.read().intensity, now_u64 as i64);
             st.listings.lock().put_with_priority(&path, entries.clone(), show_hidden, source_kind, now_u64, true, prio);
@@ -2309,6 +2319,7 @@ pub(crate) fn fs_watched(app: &AppHandle, st: &Shared, batch: fast_core::watch::
             }
             let same_names = same_membership(&prev, &fresh_vec);
             let dir_str = d.to_string_lossy().into_owned();
+            st2.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&dir_str));
             let (source_kind, source_allowed) = cache_source_allowed(&st2, &dir_str, &drives);
             let fresh_arc = Arc::new(fresh_vec);
             if meta_caching && source_allowed {
@@ -2338,16 +2349,93 @@ pub(crate) fn fs_watched(app: &AppHandle, st: &Shared, batch: fast_core::watch::
     });
 }
 
-pub(crate) fn fs_changed(app: &AppHandle, st: &Shared, dirs: Vec<PathBuf>) {
+pub(crate) fn invalidate_subtrees(st: &Shared, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
     {
         let mut cache = st.listings.lock();
-        for d in &dirs {
-            cache.invalidate(d);
+        let mut sizes = st.folder_sizes.lock();
+        let mut stale = st.stale_index_dirs.lock();
+        for p in paths {
+            cache.remove_under(p);
+            sizes.remove_under(p);
+            stale.insert(fast_core::foldercache::norm_key(&p.to_string_lossy()));
         }
     }
-    note_index_change(st, &dirs);
-    let dirs: Vec<String> = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
-    let _ = app.emit("fs-changed", dirs);
+}
+
+pub(crate) fn fs_changed(app: &AppHandle, st: &Shared, dirs: Vec<PathBuf>) {
+    let mut unique_dirs: Vec<PathBuf> = Vec::with_capacity(dirs.len());
+    let mut seen_keys = std::collections::HashSet::with_capacity(dirs.len());
+    for d in dirs {
+        let s = d.to_string_lossy();
+        if s.is_empty() {
+            continue;
+        }
+        let k = fast_core::foldercache::norm_key(&s);
+        if seen_keys.insert(k) {
+            unique_dirs.push(d);
+        }
+    }
+    if unique_dirs.is_empty() {
+        return;
+    }
+    {
+        let mut stale = st.stale_index_dirs.lock();
+        for k in &seen_keys {
+            stale.insert(k.clone());
+        }
+    }
+    {
+        let mut cache = st.listings.lock();
+        let mut sizes = st.folder_sizes.lock();
+        for d in &unique_dirs {
+            cache.invalidate(d);
+            sizes.invalidate(d);
+        }
+    }
+    note_index_change(st, &unique_dirs);
+    let dirs_str: Vec<String> = unique_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+    let _ = app.emit("fs-changed", dirs_str);
+
+    // Eagerly refresh both source & destination directory caches and push silent `dir-updated` events
+    // so open tabs/panes AND cached/unmounted folders have the new listing immediately.
+    let (app2, st2) = (app.clone(), st.clone());
+    st.pools.active_io().spawn(move || {
+        let show_hidden = st2.settings.read().general.show_hidden;
+        let meta_caching = st2.settings.read().performance.metadata_caching;
+        let drives = st2.drives.read().clone();
+        let now_s = now_secs();
+        let now_u64 = now_s.max(0) as u64;
+        let intensity = st2.budget.read().intensity;
+        for d in unique_dirs {
+            let dir_str = d.to_string_lossy().into_owned();
+            if fast_core::remote::is_remote(&dir_str) || fast_core::browse::is_loc(&dir_str) {
+                continue;
+            }
+            let Ok(fresh_vec) = entry::list_dir(&d, show_hidden) else {
+                continue;
+            };
+            st2.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&dir_str));
+            let fresh_arc = Arc::new(fresh_vec);
+            let (source_kind, source_allowed) = cache_source_allowed(&st2, &dir_str, &drives);
+            if meta_caching && source_allowed {
+                let prio = listing_priority(&st2, &dir_str, intensity, now_s);
+                st2.listings.lock().put_with_priority(
+                    &dir_str,
+                    fresh_arc.clone(),
+                    show_hidden,
+                    source_kind,
+                    now_u64,
+                    true,
+                    prio,
+                );
+                schedule_folder_cache_flush(&st2);
+            }
+            let _ = app2.emit("dir-updated", listing_str(&dir_str, fresh_arc, false));
+        }
+    });
 }
 
 /// Move items to the Trash right away and wait for it (Undo uses this; a
@@ -2358,6 +2446,7 @@ pub async fn trash_paths(app: AppHandle, state: State<'_, Shared>, paths: Vec<St
     blocking(move || {
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         platform::trash(&paths).map_err(err)?;
+        invalidate_subtrees(&st, &paths);
         fs_changed(&app, &st, ops::parents(&paths));
         Ok(())
     })
@@ -2676,6 +2765,12 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
     });
 
     let touched = Job::Transfer { spec: spec.clone() }.touched_dirs();
+    let move_sources: Vec<PathBuf> = if spec.op == fast_core::transfer::Op::Move {
+        spec.sources.clone()
+    } else {
+        Vec::new()
+    };
+    let dest_for_live = spec.dest_dir.clone();
     let st2 = st.clone();
     // The activity log follows the job from start to finish and flags it hung when nothing moves.
     let what = format!(
@@ -2687,12 +2782,23 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
     let first = spec.sources.first().map(|p| p.display().to_string()).unwrap_or_default();
     let span = fast_core::activity::begin("transfer", &format!("#{id} {what}"), &first, true);
     let watch = parking_lot::Mutex::new(TransferWatch { span: Some(span), seen: (0, 0, String::new(), 0), phase: None });
+    let live_dest_sync = parking_lot::Mutex::new((Instant::now(), 0u64, 0u64));
     let on_progress = move |p: Progress| {
         watch.lock().observe(&p);
         let finished = matches!(p.phase, Phase::Done | Phase::Cancelled | Phase::Failed);
+        if !finished && p.phase == Phase::Running {
+            let mut sync = live_dest_sync.lock();
+            if (p.files_done != sync.1 || p.bytes_done != sync.2) && sync.0.elapsed() >= std::time::Duration::from_millis(900) {
+                sync.0 = Instant::now();
+                sync.1 = p.files_done;
+                sync.2 = p.bytes_done;
+                fs_changed(&app, &st2, vec![dest_for_live.clone()]);
+            }
+        }
         if finished {
             st2.transfers.lock().remove(&p.id);
             remember_transfer(&st2, &p);
+            invalidate_subtrees(&st2, &move_sources);
             fs_changed(&app, &st2, touched.clone());
         }
         let _ = app.emit("transfer-progress", p);
@@ -2928,6 +3034,7 @@ pub async fn delete_start(
                 }
             }
             st.deletes.lock().remove(&id);
+            invalidate_subtrees(&st, &paths);
             fs_changed(&app, &st, ops::parents(&paths));
         })
         .map_err(err)?;
@@ -3045,6 +3152,7 @@ pub async fn rename_item(app: AppHandle, state: State<'_, Shared>, path: String,
             Err(e) if entry::rename_could_copy(&p, &e) => return Err(format!("rename-refused:{e}")),
             Err(e) => return Err(err(e)),
         };
+        invalidate_subtrees(&st, std::slice::from_ref(&p));
         fs_changed(&app, &st, ops::parents(&[p]));
         Ok(target.to_string_lossy().into_owned())
     })
@@ -3110,6 +3218,7 @@ pub fn rename_by_copy(app: AppHandle, state: State<'_, Shared>, path: String, ne
                 Ok(None) => emit(ops::DeletePhase::Cancelled, 0, 0, None, ""),
                 Err(e) => emit(ops::DeletePhase::Failed, 0, 0, Some(&err(e)), ""),
             }
+            invalidate_subtrees(&st, std::slice::from_ref(&source));
             fs_changed(&app, &st, ops::parents(&[source]));
             st.deletes.lock().remove(&id);
         })

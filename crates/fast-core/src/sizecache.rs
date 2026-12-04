@@ -71,6 +71,17 @@ impl SizeCache {
         }
     }
 
+    pub fn invalidate(&mut self, path: &Path) {
+        let exact = key(path);
+        let removed_exact = self.map.remove(&exact).is_some();
+        let norm = crate::foldercache::norm_key(&exact);
+        let before = self.map.len();
+        self.map.retain(|k, _| crate::foldercache::norm_key(k) != norm);
+        if removed_exact || self.map.len() < before {
+            self.dirty = true;
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }
