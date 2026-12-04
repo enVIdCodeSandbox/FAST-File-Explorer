@@ -1651,6 +1651,9 @@ export function MaintenancePanel() {
         <button className="secondary" onClick={() => setRaw(raw == null ? JSON.stringify(settings, null, 2) : null)}>
           {raw == null ? "Edit settings as text…" : "Close the text editor"}
         </button>
+        <button className="secondary" onClick={() => useStore.getState().openSetup()}>
+          Open setup wizard…
+        </button>
         <button className="secondary" onClick={() => void api.configFolder().then((p) => { if (p) return api.openItem(p); }).catch((e) => showToast(String(e)))}>
           Open the settings folder
         </button>

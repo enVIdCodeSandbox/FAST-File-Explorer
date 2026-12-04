@@ -164,6 +164,14 @@ function ControlFor({ def }: { def: SettingDef }) {
       return <MacAccessPanel />;
     case "defaultFm":
       return <DefaultFileManagerPanel />;
+    case "setupWizard":
+      return (
+        <div className="button-row">
+          <button className="secondary" onClick={() => useStore.getState().openSetup()}>
+            {t("Open setup wizard…")}
+          </button>
+        </div>
+      );
     case "updates":
       return <UpdatesPanel />;
     case "icons":

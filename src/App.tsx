@@ -98,6 +98,7 @@ function AppInner() {
   const location = useStore((s) => s.tabs.find((t) => t.id === s.activeTab)?.location);
   const activeTab = useStore((s) => s.activeTab);
   const settingsOpen = useStore((s) => s.settingsOpen);
+  const setupOpen = useStore((s) => s.setupOpen);
   const metricsOpen = useStore((s) => s.metricsOpen);
   const tasksOpen = useStore((s) => s.tasksOpen);
   const settings = useStore((s) => s.settings);
@@ -337,6 +338,7 @@ function AppInner() {
         } else if (kind === "settings") useStore.setState({ settingsOpen: true });
         else if (kind === "transfers") useStore.setState({ transfersOpen: true });
       }),
+      on("open-setup", () => useStore.getState().openSetup()),
       // A tab was dragged here from another window: slot it in under the pointer.
       on("tab-drop", ({ location, x }) => {
         const slots = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab[data-tab-id]")];
@@ -518,7 +520,7 @@ function AppInner() {
             <PickBar />
             <Transfers />
             <Notices />
-            {settings && !settings.setupDone && <Part><Setup /></Part>}
+            {settings && (!settings.setupDone || setupOpen) && <Part><Setup /></Part>}
             {settingsOpen && <Part><SettingsView /></Part>}
             {metricsOpen && <Part><MetricsModal /></Part>}
             <PropertiesDialog />
@@ -613,7 +615,7 @@ function AppInner() {
       />
       <Transfers />
       <Notices />
-      {settings && !settings.setupDone && <Part><Setup /></Part>}
+      {settings && (!settings.setupDone || setupOpen) && <Part><Setup /></Part>}
       {filterAnchor && <FilterPanel anchor={filterAnchor} onClose={() => setFilterAnchor(null)} />}
       {settingsOpen && <Part><SettingsView /></Part>}
       {metricsOpen && <Part><MetricsModal /></Part>}

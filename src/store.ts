@@ -3,6 +3,7 @@
 import { isTooBig, stageRemote } from "./util/stageRemote";
 import { isMobileOs, openOutside } from "./util/native";
 import { create } from "zustand";
+import { emit } from "@tauri-apps/api/event";
 import {
   api,
   onJobClaimed,
@@ -257,6 +258,9 @@ interface State {
   isSecondary: boolean;
   /** Open Settings: in its own window if it is detached, otherwise in this one. */
   openSettings: () => void;
+  setupOpen: boolean;
+  openSetup: () => void;
+  closeSetup: () => void;
   metricsOpen: boolean;
   openMetrics: () => void;
   closeMetrics: () => void;
@@ -713,6 +717,15 @@ export const useStore = create<State>((set, get) => ({
     if (get().detached.settings) void api.openSettingsWindow().catch(() => {});
     else set({ settingsOpen: true });
   },
+  setupOpen: false,
+  openSetup: () => {
+    if ((window as unknown as { __VIEW__?: string }).__VIEW__ === "settings") {
+      void emit("open-setup").catch(() => {});
+    } else {
+      set({ setupOpen: true, settingsOpen: false });
+    }
+  },
+  closeSetup: () => set({ setupOpen: false }),
   metricsOpen: false,
   openMetrics: () => set({ metricsOpen: true }),
   closeMetrics: () => set({ metricsOpen: false }),

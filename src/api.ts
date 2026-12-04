@@ -1446,6 +1446,7 @@ export interface BackendEvents {
   "search-hits": { id: number; hits: Hit[]; scanned: number; done: boolean };
   detached: { kind: "settings" | "transfers" | string; open: boolean };
   reattach: { kind: "settings" | "transfers" | string; payload?: unknown };
+  "open-setup": undefined;
   "tab-drop": { location: string; x: number; y: number };
   /** Another window is dragging a tab over this one (x is null once it leaves). */
   "tab-hover": { x: number | null; w: number };

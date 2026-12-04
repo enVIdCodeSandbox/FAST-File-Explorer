@@ -6,7 +6,7 @@
 
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Settings } from "../api";
+import { api, type DefaultFmStatus, type Settings } from "../api";
 import { adv } from "../settings/advanced";
 import {
   UI_PRESETS,
@@ -28,6 +28,7 @@ import { THEMES } from "../util/themes";
 import { CaptionStrip } from "./Chrome";
 import { PerfSlider } from "./PerfSlider";
 import { deviceMaker, useMobile } from "../util/device";
+import { isMobileOs, openAppDefaults } from "../util/native";
 
 const systemDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
 
@@ -77,13 +78,15 @@ const OS_CARDS: { id: Platform; name: string; tagline: string }[] = [
   { id: "apple", name: "Apple", tagline: "Like Files on an iPhone" },
 ];
 
-const STEPS = ["Welcome", "Interface", "Colors", "Performance", "Saving", "Privacy", "Updates", "Review"] as const;
+const STEPS = ["Welcome", "Interface", "Colors", "Performance", "Default app", "Saving", "Privacy", "Updates", "Review"] as const;
+
+const SYSTEM_FM: Record<string, string> = { windows: "File Explorer", macos: "Finder", linux: "the system's file manager" };
 
 export function Setup() {
   const t = useT();
   const settings = useStore((s) => s.settings)!;
   const info = useStore((s) => s.info);
-  const { updateSettings } = useStore.getState();
+  const { updateSettings, closeSetup, showToast } = useStore.getState();
   const hw = info?.system;
   const mobile = useMobile();
   const maker = useMemo(deviceMaker, []);
@@ -98,19 +101,34 @@ export function Setup() {
   const [step, setStep] = useState(0);
   const original = useRef<Settings | null>(null);
   if (!original.current) original.current = structuredClone(settings);
+  const initialSetupDone = useRef(settings.setupDone);
   const last = step === STEPS.length - 1;
   const [perfPick, setPerfPick] = useState<number | null>(null);
-  // The interface style for the operating system the app runs on starts selected, and
-  // "match my system" is the recommended color choice. Done once, as soon as the OS is known.
+  const [fmStatus, setFmStatus] = useState<DefaultFmStatus | null>(null);
+  const [wantDefaultFm, setWantDefaultFm] = useState<boolean | null>(null);
+
+  // Only apply recommended first-run UI look automatically on initial setup, not when reopened from Settings.
   const autoUi = useRef(false);
   useEffect(() => {
-    if (!info || autoUi.current) return;
+    if (!info || autoUi.current || initialSetupDone.current) return;
     autoUi.current = true;
     updateSettings((s) => {
       applyUiPreset(s, UI_PRESETS.find((p) => p.id === mine)!, systemDark());
       s.appearance.theme = "system";
     });
   }, [info]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const os = info?.os ?? "";
+    if (!os || isMobileOs(os)) return;
+    void api
+      .defaultFmStatus()
+      .then((status) => {
+        setFmStatus(status);
+        setWantDefaultFm((cur) => (cur === null ? status.active : cur));
+      })
+      .catch(() => setFmStatus(null));
+  }, [info?.os]);
 
   // The same sentences, saying "device" where a phone or tablet is meant.
   const w = (text: string) => (mobile ? text.replace(/your computer/g, "your device").replace(/computer/g, "device").replace(/Computer/g, "Device") : text);
@@ -162,7 +180,20 @@ export function Setup() {
       if (keep === "system") s.appearance.theme = "system";
     });
 
-  const confirm = () =>
+  const osName = info?.os ?? "";
+  const systemFm = SYSTEM_FM[osName] ?? "the system's file manager";
+
+  const confirm = () => {
+    if (fmStatus?.supported && wantDefaultFm !== null && wantDefaultFm !== fmStatus.active) {
+      const target = wantDefaultFm;
+      void api
+        .defaultFmSet(target)
+        .then((next) => {
+          if (target && !next.active) showToast("The system did not take the change. Nothing was altered.");
+          else showToast(target ? "Folders now open here." : `Folders open in ${systemFm} again.`);
+        })
+        .catch((e) => showToast(String(e)));
+    }
     updateSettings((s) => {
       if (!pickedUi) {
         const keep = s.appearance.theme;
@@ -172,7 +203,9 @@ export function Setup() {
       if (pickedIdx < 0 || perfPick != null) applyPatch(s, perf.patch);
       s.setupDone = true;
     });
-  const skip = () =>
+    closeSetup();
+  };
+  const skip = () => {
     updateSettings((s) => {
       // Put everything back as it was, then just remember that setup was shown.
       const was = structuredClone(original.current!);
@@ -181,6 +214,8 @@ export function Setup() {
       if (language !== undefined) s.advanced = { ...s.advanced, "ui.language": language };
       s.setupDone = true;
     });
+    closeSetup();
+  };
 
   const yes = (v: boolean) => (v ? t("On") : t("Off"));
   const rec = ` ${t("(recommended)")}`;
@@ -188,6 +223,17 @@ export function Setup() {
     [t("Interface style"), `${ui.name}${pickedUi ? "" : rec}`, pickedUi ? "" : t("Layout, icons, colors and shortcuts like {name}", { name: ui.name })],
     [t("Colors"), mode === "system" ? t("Match my system") : mode === "dark" ? t("Dark") : t("Light"), THEMES.find((th) => th.id === theme)?.name ?? ""],
     [t("Performance"), `${perf.name}${pickedIdx >= 0 || perfPick != null ? "" : rec}`, perf.recommendedFor],
+    [
+      t("Default file manager"),
+      fmStatus?.supported
+        ? wantDefaultFm
+          ? t("Set as default")
+          : t(`Keep ${systemFm}`)
+        : osName === "android" || osName === "ios"
+          ? t("Chosen by your device")
+          : t("Keep system default"),
+      t("Optional — change anytime in Settings > General > Default file manager"),
+    ],
     [t("Folder sizes"), yes(adv(settings, "files.sizeCache")), ""],
     [t("Thumbnails"), yes(adv(settings, "cache.thumbnails")), ""],
     [t(w("This computer's details")), yes(adv(settings, "cache.hardware")), ""],
@@ -221,7 +267,7 @@ export function Setup() {
             ))}
           </ol>
           <button className="link-button" onClick={skip}>
-            {t("Skip setup")}
+            {initialSetupDone.current ? t("Cancel") : t("Skip setup")}
           </button>
         </div>
         <div className="setup-progress" aria-hidden="true">
@@ -229,7 +275,7 @@ export function Setup() {
         </div>
 
         <div className="setup-view" key={STEPS[step]}>
-          <div className="setup-stage" data-hero={step === 0 || undefined} data-fill={(step >= 1 && step <= 6) || undefined}>
+          <div className="setup-stage" data-hero={step === 0 || undefined} data-fill={(step >= 1 && step <= 7) || undefined}>
             {step === 0 && (
               <div className="setup-hero">
                 <h1>{t("Welcome to FAST File Explorer")}</h1>
@@ -321,6 +367,86 @@ export function Setup() {
             )}
             {step === 4 && (
               <>
+                <h2>{t("Default file manager (optional)")}</h2>
+                <p className="lead">
+                  {`This is completely optional. You can keep using ${systemFm}, or let folders opened from other apps, the desktop and shortcuts open in FAST File Explorer instead.`}
+                </p>
+                {osName === "android" ? (
+                  <div className="setup-default-note">
+                    <p className="muted">
+                      Android has no setting that names one file manager. Instead, the app is offered whenever another app opens a folder or taps &ldquo;Open downloads&rdquo; — choose FAST File Explorer there and tap &ldquo;Always&rdquo;.
+                    </p>
+                    <div className="button-row">
+                      <button className="secondary" onClick={() => void (openAppDefaults() || showToast("This device has no such page."))}>
+                        Open this app&apos;s &ldquo;Open by default&rdquo; page
+                      </button>
+                    </div>
+                  </div>
+                ) : osName === "ios" ? (
+                  <div className="setup-default-note">
+                    <p className="muted">
+                      iPhone and iPad do not let any app replace Files. FAST File Explorer still appears under Share &gt; &ldquo;Open in&rdquo; and inside the Files app.
+                    </p>
+                  </div>
+                ) : !fmStatus ? (
+                  <p className="muted">Checking system file manager settings…</p>
+                ) : !fmStatus.supported ? (
+                  <div className="setup-default-note">
+                    <p className="muted">{fmStatus.detail}</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="setup-default-grid" role="radiogroup" aria-label={t("Default file manager")}>
+                      <button
+                        type="button"
+                        className="setup-default-card"
+                        role="radio"
+                        aria-checked={wantDefaultFm === false}
+                        data-on={wantDefaultFm === false || undefined}
+                        onClick={() => setWantDefaultFm(false)}
+                      >
+                        <div className="setup-default-head">
+                          <span className="tile-icon">{ICONS.folder}</span>
+                          <span className="pill setup-pill-opt">Optional · Keep current</span>
+                        </div>
+                        <strong>{`Keep ${systemFm}`}</strong>
+                        <span className="muted">{`No system settings will be changed. Folders opened from outside the app keep opening in ${systemFm}.`}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="setup-default-card"
+                        role="radio"
+                        aria-checked={wantDefaultFm === true}
+                        data-on={wantDefaultFm === true || undefined}
+                        onClick={() => setWantDefaultFm(true)}
+                      >
+                        <div className="setup-default-head">
+                          <span className="tile-icon">{ICONS.shield}</span>
+                          <span className="pill setup-pill-opt">Optional · Reversible anytime</span>
+                        </div>
+                        <strong>Make this the default file manager</strong>
+                        <span className="muted">{`Folders and drives opened from other apps, the desktop and shortcuts open here instead of in ${systemFm}.`}</span>
+                      </button>
+                    </div>
+                    {fmStatus.limits.length > 0 && (
+                      <div className="setup-limits muted">
+                        <strong>{`What stays with ${systemFm}:`}</strong>
+                        <ul className="default-fm-limits">
+                          {fmStatus.limits.map((l) => (
+                            <li key={l}>{l}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                )}
+                <p className="setup-note" role="note">
+                  <strong>Where to change this in the future:</strong> Go to <strong>Settings → General → Default file manager</strong> (press <strong>Ctrl+,</strong>) to switch it on or give folders back to {systemFm} at any time.
+                </p>
+              </>
+            )}
+            {step === 5 && (
+              <>
                 <h2>{t("What may it remember?")}</h2>
                 <p className="lead">{t(w("Remembering makes things faster. It is all saved on this computer only. Turn off anything you do not want kept."))}</p>
                 <div className="setup-tiles">
@@ -343,7 +469,7 @@ export function Setup() {
                 </div>
               </>
             )}
-            {step === 5 && (
+            {step === 6 && (
               <>
                 <h2>{t("Privacy")}</h2>
                 <div className="privacy-grid">
@@ -364,7 +490,7 @@ export function Setup() {
                 <p className="muted">{t("Tip: lock a folder or drive later by right-clicking it and choosing “Lock with passcode…”.")}</p>
               </>
             )}
-            {step === 6 && (
+            {step === 7 && (
               <>
                 <h2>{t("Updates")}</h2>
                 {mobile ? (
@@ -383,7 +509,7 @@ export function Setup() {
                 )}
               </>
             )}
-            {step === 7 && (
+            {step === 8 && (
               <>
                 <h2>{t("Here is what you chose")}</h2>
                 <dl className="setup-summary">
