@@ -220,7 +220,7 @@ p { margin: 0 0 8px; }
 input[type="number"] { width: 90px; }
 input[type="color"] { width: 44px; height: 30px; padding: 2px; background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-small); }
 .switch { width: 40px; height: 20px; border-radius: 10px; border: 1px solid var(--text-muted); position: relative; flex: none; }
-.switch span { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-muted); transition: transform 0.12s; }
+.switch span { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-muted); transition: transform var(--anim-fast, 0.12s) var(--anim-spring, ease-out); }
 .switch[data-on] { background: var(--accent); border-color: var(--accent); }
 .switch[data-on] span { transform: translateX(20px); background: var(--accent-text); }
 @media (prefers-reduced-motion: reduce) { .switch span { transition: none; } }

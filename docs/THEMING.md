@@ -134,3 +134,39 @@ blocks remote resources), but it can hide the interface. To recover, open
 `win11-dark`, `win11-light`, `mac-dark`, `mac-light`, `adwaita-dark` and `adwaita-light` are ordinary themes (see `tokens.css`), and the icon style `fluent` draws toolbar and menu glyphs from Microsoft's open-source Fluent UI System Icons (MIT). `scripts/gen-fluent-icons.mjs` regenerates `src/components/fluentIcons.ts` from the npm package `@fluentui/svg-icons`. No Windows, macOS or GNOME image or font file is used: the colors are written out as variables and the fonts are whatever the system provides.
 
 The **Interface style** presets (`src/settings/presets.ts`) combine one of these themes with a layout, corner roundness, icon style, menu style, window-button side (`ui.windowControlsSide`) and keyboard shortcuts.
+
+## UI Animations & Custom Animation CSS (Settings > Appearance / Themes)
+
+UI animations (`ui.animations`) default to **Off** on Windows presets (`windows`, `windows10`, `winxp`, `win95`) and **On** on macOS and Linux presets (`mac-glass`, `macos`, `mac-classic`, `linux`, `kde`, `xfce`). Every built-in transition and `@keyframes` animation uses GPU-composited properties (`transform` and `opacity` only) and pauses automatically when the window is in the background (`:root[data-background]`).
+
+### Performance-tier scaling (`data-anim-tier`)
+
+When **Animation style and smoothness** (`ui.animationLevel`) is set to `auto`, the active performance tier drives the root `data-anim-tier` attribute and CSS tokens:
+
+| Tier | Performance presets (`budget.intensity`) | `--anim-fast` / `--anim-mid` / `--anim-slow` | `--anim-ease` / `--anim-spring` |
+| --- | --- | --- | --- |
+| `rough` | Barebones, Feather (`<= 20`) | `70ms` / `110ms` / `140ms` | `steps(2, end)` / `steps(3, end)` |
+| `balanced` | Reduced, Acceptable (`21..45`) | `90ms` / `140ms` / `180ms` | smooth ease |
+| `smooth` | Average .. Performance (`46..80`) | `110ms` / `170ms` / `220ms` | fluid ease / soft spring |
+| `expressive` | Power .. God-like (`81..100`) | `120ms` / `190ms` / `260ms` | fast ease / spring overshoot |
+
+### Custom UI animations in Settings > Appearance or Themes
+
+The **Custom UI animations (CSS)** editor (`advanced["ui.customAnimations"]`) injects CSS after built-in animations whenever `:root[data-motion="on"]`. Stick to `transform` and `opacity` inside custom rules so scrolling and directory changes remain zero-reflow:
+
+```css
+:root[data-motion="on"] {
+  --anim-mid: 180ms;
+  --anim-spring: cubic-bezier(0.2, 0.9, 0.2, 1.15);
+}
+
+@keyframes my-menu-pop {
+  from { opacity: 0; transform: scale(0.96) translateY(-4px); }
+  to   { opacity: 1; transform: none; }
+}
+
+:root[data-motion="on"] .context-menu,
+:root[data-motion="on"] .popout-panel {
+  animation: my-menu-pop var(--anim-fast) var(--anim-spring);
+}
+```

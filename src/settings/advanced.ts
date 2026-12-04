@@ -11,6 +11,7 @@ export type AdvControl =
   | { type: "select"; options: { value: string; label: string }[] }
   | { type: "color" }
   | { type: "text"; placeholder?: string }
+  | { type: "css"; placeholder?: string }
   | { type: "fontFamily"; fixedWidth?: boolean }
   | { type: "methods" };
 
@@ -39,6 +40,10 @@ const text = (def: string, key: string, group: string, label: string, placeholde
 
 const col = (def: string, key: string, group: string, label: string, description?: string): AdvDef => ({
   key, group, label, description, control: { type: "color" }, default: def,
+});
+
+const css = (def: string, key: string, group: string, label: string, placeholder?: string, description?: string): AdvDef => ({
+  key, group, label, description, control: { type: "css", placeholder }, default: def,
 });
 
 export const ADVANCED_GROUPS = ["Privacy and caches", "Interface", "Files and lists", "Tabs", "Transfers", "Copy window", "Search", "Notifications", "Navigation pane", "Speed and memory", "Thumbnails", "Tasks", "Terminal panel", "Logs"] as const;
@@ -111,7 +116,22 @@ export const ADVANCED: AdvDef[] = [
   ], "How the same parts are arranged. The interface style sets this for you. The three phone arrangements are used by the phone layout."),
   sel("auto", "ui.phoneLayout", "Interface", "Phone layout", [["auto", "Automatic (on phones and tablets)"], ["on", "Always"], ["off", "Never"]], "The touch layout: one column, a bar along the bottom, press and hold to select. \"Always\" shows it on a computer too, which is a quick way to see it; make the window narrow."),
   sel("slider", "ui.perfPresetView", "Interface", "Performance presets are shown as", [["slider", "A slider"], ["cards", "Cards"]], "Settings > Presets and profiles has a button for this too."),
-  yn(true, "ui.animations", "Interface", "Animations", "Turn off for instant, motion-free changes."),
+  yn(true, "ui.animations", "Interface", "UI animations", "Enable lightweight, GPU-composited animations for tabs, menus, dialogs, sidebar, navigation and rows. Windows presets start with this off; macOS and Linux presets start with it on."),
+  sel("auto", "ui.animationLevel", "Interface", "Animation style and smoothness", [
+    ["auto", "Follow performance tier (Recommended)"],
+    ["rough", "Rough (minimal frames, lightest)"],
+    ["balanced", "Balanced (crisp ease)"],
+    ["smooth", "Smooth (fluid ease)"],
+    ["expressive", "Expressive (spring curves)"],
+  ], "Scales animation frame curves and durations with your active performance tier (Barebones uses quick stepped frames; higher tiers unlock smoother fluid or spring curves) while staying lightweight."),
+  css(
+    "",
+    "ui.customAnimations",
+    "Interface",
+    "Custom UI animations (CSS)",
+    ":root[data-motion=\"on\"] {\n  --anim-mid: 180ms;\n  --anim-spring: cubic-bezier(0.2, 0.9, 0.2, 1.15);\n}\n\n@keyframes my-menu-pop {\n  from { opacity: 0; transform: scale(0.96) translateY(-4px); }\n  to   { opacity: 1; transform: none; }\n}\n\n:root[data-motion=\"on\"] .context-menu {\n  animation: my-menu-pop var(--anim-fast) var(--anim-spring);\n}",
+    "Write custom CSS @keyframes, --anim-* variables, or selector rules applied on top of built-in animations when UI animations are enabled (see docs/THEMING.md).",
+  ),
   num(100, "ui.scale", "Interface", "App zoom", 50, 200, "%", "Scales the entire app up or down in percentages relative to normal size (100%).", 5),
   num(16, "ui.iconSize", "Interface", "Interface icon size", 12, 32, "px", "Size of icons in the ribbon, toolbars, tabs, navigation pane and compact file rows.", 2),
   num(100, "ui.topBarScale", "Interface", "Top bar zoom", 75, 160, "%", "Scales the top bars (tabs, toolbar, ribbon and icons). You can also hover the top bar and use Ctrl + scroll or Ctrl + / -.", 5),

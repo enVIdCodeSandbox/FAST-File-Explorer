@@ -132,7 +132,9 @@
 :root[data-dimhidden="on"] .file-row[data-hidden] .file-name, :root[data-dimhidden="on"] .file-tile[data-hidden] .file-name { opacity: 0.6; }
 :root[data-statusbar="off"] .status-bar { display: none; }
 :root[data-focus="off"] :focus-visible { outline: none; }
-:root[data-motion="off"] * { transition: none !important; animation: none !important; }
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after { transition: none !important; animation: none !important; }
 :root[data-scrollbars="thin"] ::-webkit-scrollbar { width: 8px; height: 8px; }
 :root[data-scrollbars="hidden"] ::-webkit-scrollbar-thumb { background-color: transparent; }
 :root[data-scrollbars="hidden"] *:hover::-webkit-scrollbar-thumb { background-color: var(--border-strong); }
@@ -322,7 +324,7 @@
 .notice-detail .percent { font-size: 16px; }
 .notice-detail .transfer-facts { grid-template-columns: 90px 1fr; }
 .notice-names { margin: 0; padding-left: 16px; font-size: var(--font-size-small); display: flex; flex-direction: column; gap: 2px; }
-.notice-popup { animation: notice-in 0.16s ease-out; }
+.notice-popup { animation: notice-in var(--anim-fast, 0.14s) var(--anim-spring, ease-out); }
 @keyframes notice-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .notice-list { width: 100%; max-height: 50vh; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
 .notice-list .notice { box-shadow: none; background: var(--surface); }
@@ -650,7 +652,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .setup-step-count { flex: none; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .setup-progress { flex: 1; height: 4px; border-radius: 4px; background: var(--surface-active); overflow: hidden; }
 .setup-progress > span { display: block; height: 100%; background: var(--accent); border-radius: 4px; transition: width 0.3s ease; }
-.setup-view { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 8px 18px 28px; animation: setup-in 0.22s ease-out; }
+.setup-view { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 8px 18px 28px; animation: setup-in var(--anim-mid, 0.2s) var(--anim-ease, ease-out); }
 .setup-stage { margin: auto; display: flex; flex-direction: column; gap: 14px; }
 @keyframes setup-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
 .setup h1 { margin: 0; font-size: clamp(32px, 4.4vw, 52px); line-height: 1.08; letter-spacing: -0.02em; font-weight: 700; }
@@ -2010,14 +2012,158 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   font-size: 10px;
 }
 
-/* Disable expensive compositor blurs and animations on Barebones/Feather tiers. */
+/* Disable expensive compositor blurs on Barebones/Feather tiers (animations scale via data-anim-tier). */
 :root[data-low-fx] *,
 :root[data-low-fx] *::before,
 :root[data-low-fx] *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  transition-duration: 0s !important;
-  animation-duration: 0s !important;
+}
+
+/* ---- Lightweight GPU-composited UI animations (transform & opacity only) --- */
+@keyframes fe-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fe-menu-in {
+  from { opacity: 0; transform: scale(0.96) translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-modal-in {
+  from { opacity: 0; transform: scale(0.97) translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-toast-in {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to { opacity: 1; transform: translateX(-50%); }
+}
+@keyframes fe-slide-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-page-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-tab-in {
+  from { opacity: 0.7; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-pill-in {
+  from { opacity: 0.35; transform: scaleY(0.3); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+
+:root[data-background] *,
+:root[data-background] *::before,
+:root[data-background] *::after {
+  animation-play-state: paused !important;
+}
+
+:root[data-motion="on"] .context-menu,
+:root[data-motion="on"] .popout-panel,
+:root[data-motion="on"] .filter-panel,
+:root[data-motion="on"] .search-history,
+:root[data-motion="on"] .notice-list {
+  transform-origin: top center;
+  animation: fe-menu-in var(--anim-fast, 110ms) var(--anim-spring, ease-out);
+}
+
+:root[data-motion="on"] .modal-backdrop {
+  animation: fe-fade-in var(--anim-fast, 110ms) var(--anim-ease, ease-out);
+}
+
+:root[data-motion="on"] .dialog,
+:root[data-motion="on"] .settings,
+:root[data-motion="on"] .metrics-modal {
+  animation: fe-modal-in var(--anim-mid, 170ms) var(--anim-spring, ease-out);
+}
+
+:root[data-motion="on"] .toast {
+  animation: fe-toast-in var(--anim-mid, 170ms) var(--anim-spring, ease-out);
+}
+
+:root[data-motion="on"] .transfer-card {
+  animation: fe-slide-up var(--anim-mid, 170ms) var(--anim-spring, ease-out);
+}
+
+:root[data-motion="on"] .page,
+:root[data-motion="on"] .details-pane,
+:root[data-motion="on"] .settings-scroll {
+  animation: fe-page-in var(--anim-mid, 170ms) var(--anim-ease, ease-out);
+}
+
+:root[data-motion="on"] .tab {
+  animation: fe-tab-in var(--anim-fast, 110ms) var(--anim-ease, ease-out);
+  transition: transform var(--anim-fast, 110ms) var(--anim-spring, ease-out), opacity var(--anim-fast, 110ms) var(--anim-ease, ease-out);
+}
+:root[data-motion="on"] .tab-close,
+:root[data-motion="on"] .search-history-x,
+:root[data-motion="on"] .row-check {
+  transition: opacity var(--anim-fast, 110ms) var(--anim-ease, ease-out);
+}
+
+:root[data-motion="on"] .side-fold {
+  transition: transform var(--anim-fast, 110ms) var(--anim-spring, ease-out);
+}
+:root[data-motion="on"] .side-item[data-active]::before {
+  transform-origin: center;
+  animation: fe-pill-in var(--anim-fast, 110ms) var(--anim-spring, ease-out);
+}
+
+:root[data-motion="on"] .toolbar button,
+:root[data-motion="on"] .command-bar .cmd,
+:root[data-motion="on"] .breadcrumbs .crumb,
+:root[data-motion="on"] .side-item,
+:root[data-motion="on"] .tab-new,
+:root[data-motion="on"] .tab-group-chip,
+:root[data-motion="on"] .menu-item,
+:root[data-motion="on"] .chip,
+:root[data-motion="on"] .primary,
+:root[data-motion="on"] .secondary,
+:root[data-motion="on"] .drive-card,
+:root[data-motion="on"] .file-tile {
+  transition: transform var(--anim-fast, 110ms) var(--anim-spring, ease-out), opacity var(--anim-fast, 110ms) var(--anim-ease, ease-out);
+}
+
+:root[data-motion="on"] .toolbar button:active:not(:disabled),
+:root[data-motion="on"] .command-bar .cmd:active:not(:disabled),
+:root[data-motion="on"] .breadcrumbs .crumb:active:not(:disabled),
+:root[data-motion="on"] .side-item:active,
+:root[data-motion="on"] .tab:active,
+:root[data-motion="on"] .tab-new:active,
+:root[data-motion="on"] .chip:active,
+:root[data-motion="on"] .primary:active:not(:disabled),
+:root[data-motion="on"] .secondary:active:not(:disabled),
+:root[data-motion="on"] .file-tile:active {
+  transform: scale(0.97);
+}
+
+/* Rough tier (Barebones / Feather): strip decorative entrance slides on dense views, keep ultra-light stepped responsiveness. */
+:root[data-motion="on"][data-anim-tier="rough"] .page,
+:root[data-motion="on"][data-anim-tier="rough"] .details-pane,
+:root[data-motion="on"][data-anim-tier="rough"] .settings-scroll {
+  animation-name: fe-fade-in;
+}
+
+/* Expressive macOS & Linux desktop polish (spring lift + Finder/Adwaita tactile feedback). */
+:root[data-motion="on"]:is([data-chrome="macos"], [data-chrome="mac-glass"], [data-chrome="mac-classic"], [data-chrome="linux"], [data-chrome="kde"], [data-chrome="xfce"]) .tab[data-active] {
+  transform: translateY(-0.5px);
+}
+:root[data-motion="on"]:is([data-chrome="macos"], [data-chrome="mac-glass"], [data-chrome="mac-classic"], [data-chrome="linux"], [data-chrome="kde"], [data-chrome="xfce"]) .drive-card:hover {
+  transform: translateY(-1px);
+}
+:root[data-motion="on"]:is([data-chrome="macos"], [data-chrome="mac-glass"], [data-chrome="mac-classic"], [data-chrome="linux"], [data-chrome="kde"], [data-chrome="xfce"]) .notice-badge {
+  animation: fe-modal-in var(--anim-fast, 110ms) var(--anim-spring, ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-motion="on"] *,
+  :root[data-motion="on"] *::before,
+  :root[data-motion="on"] *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }
 
 .storage-row-tools {

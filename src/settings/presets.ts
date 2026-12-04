@@ -52,7 +52,6 @@ interface Level {
   thumbs: boolean;
   thumbPx: number;
   overscan: number;
-  animations: boolean;
   folderSizes: boolean;
   sizeCache: boolean;
   thumbDiskMb: number;
@@ -85,16 +84,16 @@ interface Level {
 const LEVELS: Level[] = [
   {
     id: "barebones", name: "Barebones", threads: 1, cacheMb: 8, index: false, allDrives: false, listings: false, prefetch: false,
-    thumbs: false, thumbPx: 48, overscan: 2, animations: false, folderSizes: false, sizeCache: false, thumbDiskMb: 8, keepUsage: false,
+    thumbs: false, thumbPx: 48, overscan: 2, folderSizes: false, sizeCache: false, thumbDiskMb: 8, keepUsage: false,
     keepHardware: false, batterySaver: true, compactIdle: true,
-    description: "Does the minimum: one worker thread, software rendering, almost no caching, no search index, no thumbnails, no folder sizes, no animation and nothing saved to disk. Search scans the folder you are in.",
+    description: "Does the minimum: one worker thread, software rendering, almost no caching, no search index, no thumbnails, no folder sizes, stepped lightest animations when enabled, and nothing saved to disk. Search scans the folder you are in.",
     recommendedFor: "Very old or very small devices: a Raspberry Pi Zero, a PC with 2 GB of memory or less, a thin client, or a remote desktop session over a slow link.",
     minRamGb: 0, minCores: 1, cpu: 5, memory: 1,
     renderBackend: "software", hwAccel: false, gpuRaster: false, zeroCopy: false, vsync: true, procPriority: "low", loadRefresh: "gentle", prefetchMs: 250, thumbMs: 250, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 16,
   },
   {
     id: "feather", name: "Feather", threads: 1, cacheMb: 16, index: false, allDrives: false, listings: true, prefetch: false,
-    thumbs: false, thumbPx: 48, overscan: 3, animations: false, folderSizes: false, sizeCache: true, thumbDiskMb: 16, keepUsage: false,
+    thumbs: false, thumbPx: 48, overscan: 3, folderSizes: false, sizeCache: true, thumbDiskMb: 16, keepUsage: false,
     keepHardware: true, batterySaver: true, compactIdle: true,
     description: "Very light. Remembers a few folder listings, still no index or thumbnails, and keeps its work on one thread.",
     recommendedFor: "Old netbooks, single-board computers such as a Raspberry Pi 3, and budget tablets with 2 to 3 GB of memory.",
@@ -103,7 +102,7 @@ const LEVELS: Level[] = [
   },
   {
     id: "reduced", name: "Reduced", threads: 2, cacheMb: 48, index: false, allDrives: false, listings: true, prefetch: false,
-    thumbs: true, thumbPx: 64, overscan: 4, animations: false, folderSizes: true, sizeCache: true, thumbDiskMb: 32, keepUsage: true,
+    thumbs: true, thumbPx: 64, overscan: 4, folderSizes: true, sizeCache: true, thumbDiskMb: 32, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: true,
     description: "Light. Small thumbnails and folder sizes come back, but there is still no background indexing, so nothing works while you are idle.",
     recommendedFor: "Older laptops and desktops with 3 to 4 GB of memory and two cores, or any machine you want kept quiet.",
@@ -112,7 +111,7 @@ const LEVELS: Level[] = [
   },
   {
     id: "acceptable", name: "Acceptable", threads: 2, cacheMb: 128, index: true, allDrives: false, listings: true, prefetch: false,
-    thumbs: true, thumbPx: 64, overscan: 6, animations: false, folderSizes: true, sizeCache: true, thumbDiskMb: 64, keepUsage: true,
+    thumbs: true, thumbPx: 64, overscan: 6, folderSizes: true, sizeCache: true, thumbDiskMb: 64, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: true,
     description: "Search becomes instant: your home folder is indexed in the background, using two threads. No preloading yet.",
     recommendedFor: "Basic laptops and mini PCs with 4 GB of memory, such as entry-level Chromebooks running Linux or older Celeron and Atom machines.",
@@ -121,16 +120,16 @@ const LEVELS: Level[] = [
   },
   {
     id: "average", name: "Average", threads: 4, cacheMb: 256, index: true, allDrives: false, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 96, overscan: 8, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 128, keepUsage: true,
+    thumbs: true, thumbPx: 96, overscan: 8, folderSizes: true, sizeCache: true, thumbDiskMb: 128, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: false,
-    description: "A sensible middle: four threads, a 256 MB cache, preloading of folders you are likely to open, and animations back on.",
+    description: "A sensible middle: four threads, a 256 MB cache, preloading of folders you are likely to open, and smooth animations when enabled.",
     recommendedFor: "Typical office laptops and older desktops with 4 to 8 GB of memory and four cores.",
     minRamGb: 6, minCores: 4, cpu: 50, memory: 10,
     renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: true, vsync: true, procPriority: "normal", loadRefresh: "normal", prefetchMs: 70, thumbMs: 90, thumbQuality: "normal", prewarmImages: "off", maxImageMb: 64,
   },
   {
     id: "satisfactory", name: "Satisfactory", threads: 4, cacheMb: 384, index: true, allDrives: false, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 96, overscan: 10, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 192, keepUsage: true,
+    thumbs: true, thumbPx: 96, overscan: 10, folderSizes: true, sizeCache: true, thumbDiskMb: 192, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: false,
     description: "Like Average with a larger cache and a longer list of remembered folders, so going back and forth stays instant.",
     recommendedFor: "Mainstream laptops with 8 GB of memory, such as a 2018 to 2021 ultrabook.",
@@ -139,7 +138,7 @@ const LEVELS: Level[] = [
   },
   {
     id: "decent", name: "Decent", threads: 6, cacheMb: 512, index: true, allDrives: true, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 128, overscan: 12, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 256, keepUsage: true,
+    thumbs: true, thumbPx: 128, overscan: 12, folderSizes: true, sizeCache: true, thumbDiskMb: 256, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: false,
     description: "Indexes every local drive, uses six threads and makes sharper thumbnails with GPU rasterization.",
     recommendedFor: "Good laptops and desktops with 8 to 16 GB of memory and six cores, and people who keep files on several drives.",
@@ -148,7 +147,7 @@ const LEVELS: Level[] = [
   },
   {
     id: "performance", name: "Performance", threads: 8, cacheMb: 1024, index: true, allDrives: true, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 128, overscan: 16, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 512, keepUsage: true,
+    thumbs: true, thumbPx: 128, overscan: 16, folderSizes: true, sizeCache: true, thumbDiskMb: 512, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: false,
     description: "Built for speed on capable hardware: eight threads, a 1 GB cache, GPU zero-copy textures, and generous preloading.",
     recommendedFor: "Modern laptops and desktops with 16 GB of memory and eight cores, such as a recent Core i7 or Ryzen 7.",
@@ -157,7 +156,7 @@ const LEVELS: Level[] = [
   },
   {
     id: "power", name: "Power", threads: 12, cacheMb: 2048, index: true, allDrives: true, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 160, overscan: 20, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 1024, keepUsage: true,
+    thumbs: true, thumbPx: 160, overscan: 20, folderSizes: true, sizeCache: true, thumbDiskMb: 1024, keepUsage: true,
     keepHardware: true, batterySaver: false, compactIdle: false,
     description: "Heavy use of the machine: twelve threads, a 2 GB cache, high scheduling priority, pre-decoded galleries, and no battery slowdown.",
     recommendedFor: "Workstations and gaming desktops with 16 to 32 GB of memory and twelve or more threads.",
@@ -166,7 +165,7 @@ const LEVELS: Level[] = [
   },
   {
     id: "excelling", name: "Excelling", threads: 16, cacheMb: 3072, index: true, allDrives: true, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 192, overscan: 30, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 2048, keepUsage: true,
+    thumbs: true, thumbPx: 192, overscan: 30, folderSizes: true, sizeCache: true, thumbDiskMb: 2048, keepUsage: true,
     keepHardware: true, batterySaver: false, compactIdle: false,
     description: "Sixteen threads, a 3 GB cache, native GPU acceleration and aggressive preloading so huge folders open without a pause.",
     recommendedFor: "High-end desktops and mobile workstations with 32 GB of memory, such as a Ryzen 9 or Core i9.",
@@ -175,7 +174,7 @@ const LEVELS: Level[] = [
   },
   {
     id: "exceptional", name: "Exceptional", threads: 24, cacheMb: 4096, index: true, allDrives: true, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 224, overscan: 48, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 4096, keepUsage: true,
+    thumbs: true, thumbPx: 224, overscan: 48, folderSizes: true, sizeCache: true, thumbDiskMb: 4096, keepUsage: true,
     keepHardware: true, batterySaver: false, compactIdle: false,
     description: "Twenty-four threads, a 4 GB cache, uncapped VSync and full-folder pre-decoding. Uses CPU, GPU and memory freely to avoid waiting.",
     recommendedFor: "Workstations and servers with 48 GB of memory or more and 24 or more threads, for people who handle huge folders all day.",
@@ -184,7 +183,7 @@ const LEVELS: Level[] = [
   },
   {
     id: "godlike", name: "God-like", threads: 0, cacheMb: 0, index: true, allDrives: true, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 256, overscan: 80, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 0, keepUsage: true,
+    thumbs: true, thumbPx: 256, overscan: 80, folderSizes: true, sizeCache: true, thumbDiskMb: 0, keepUsage: true,
     keepHardware: true, batterySaver: false, compactIdle: false,
     description: "Everything unlocked at maximum capacity: all CPU cores for I/O and thumbnail decoding, zero settle delays, uncapped frame pacing, high OS priority, GPU rasterization with zero-copy textures, and massive pre-rendering buffers.",
     recommendedFor: "Top-end workstations, render machines and servers with 64 GB of memory or more and 32 or more threads. Not for laptops on battery.",
@@ -237,7 +236,6 @@ function perfPatch(l: Level): Patch {
     "advanced.perf.prefetchDelayMs": l.prefetchMs ?? 70,
     "advanced.perf.thumbDelayMs": l.thumbMs ?? 90,
     "advanced.perf.loadRefresh": l.loadRefresh ?? "auto",
-    "advanced.ui.animations": l.animations,
     "advanced.files.folderSizes": l.folderSizes,
     "advanced.files.sizeCache": l.sizeCache,
     // Every level that has thumbnails has them for pictures, documents and videos. How much
@@ -288,31 +286,31 @@ export const PERF_PRESETS: PerfPreset[] = LEVELS.map(presetOf);
 const MOBILE_LEVELS: Level[] = [
   {
     id: "m-essential", name: "Essential", threads: 1, cacheMb: 8, index: false, allDrives: false, listings: false, prefetch: false,
-    thumbs: false, thumbPx: 48, overscan: 2, animations: false, folderSizes: false, sizeCache: false, thumbDiskMb: 0, keepUsage: false,
+    thumbs: false, thumbPx: 48, overscan: 2, folderSizes: false, sizeCache: false, thumbDiskMb: 0, keepUsage: false,
     keepHardware: false, batterySaver: true, compactIdle: true,
-    description: "The least it can do: one worker thread, nothing kept in memory or on storage, no thumbnails, no folder sizes, no search index and no animation. Search looks through the folder you are in.",
+    description: "The least it can do: one worker thread, nothing kept in memory or on storage, no thumbnails, no folder sizes and no search index. Search looks through the folder you are in.",
     recommendedFor: "Phones with 2 GB of memory or less: Android Go phones, phones from before about 2018, and very old tablets.",
     minRamGb: 0, minCores: 1, cpu: 8, memory: 2,
   },
   {
     id: "m-light", name: "Light", threads: 1, cacheMb: 16, index: false, allDrives: false, listings: true, prefetch: false,
-    thumbs: true, thumbPx: 48, overscan: 3, animations: false, folderSizes: false, sizeCache: false, thumbDiskMb: 16, keepUsage: false,
+    thumbs: true, thumbPx: 48, overscan: 3, folderSizes: false, sizeCache: false, thumbDiskMb: 16, keepUsage: false,
     keepHardware: true, batterySaver: true, compactIdle: true,
-    description: "Still one thread. Remembers the last few folders so going back is instant, and shows small thumbnails. No folder sizes, search index or animation.",
+    description: "Still one thread. Remembers the last few folders so going back is instant, and shows small thumbnails. No folder sizes or search index.",
     recommendedFor: "Phones with 3 GB of memory: entry-level phones and older tablets.",
     minRamGb: 3, minCores: 4, cpu: 10, memory: 2,
   },
   {
     id: "m-balanced", name: "Balanced", threads: 2, cacheMb: 32, index: false, allDrives: false, listings: true, prefetch: false,
-    thumbs: true, thumbPx: 64, overscan: 4, animations: true, folderSizes: false, sizeCache: true, thumbDiskMb: 48, keepUsage: true,
+    thumbs: true, thumbPx: 64, overscan: 4, folderSizes: false, sizeCache: true, thumbDiskMb: 48, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: true,
-    description: "Two threads and a 32 MB cache. Thumbnails are kept on storage so picture folders open quickly, and animations are on. Folder sizes are shown only where they were measured before.",
+    description: "Two threads and a 32 MB cache. Thumbnails are kept on storage so picture folders open quickly. Folder sizes are shown only where they were measured before.",
     recommendedFor: "Phones with 4 GB of memory: most budget phones of the last few years.",
     minRamGb: 4, minCores: 6, cpu: 15, memory: 3,
   },
   {
     id: "m-smooth", name: "Smooth", threads: 2, cacheMb: 64, index: false, allDrives: false, listings: true, prefetch: false,
-    thumbs: true, thumbPx: 96, overscan: 6, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 96, keepUsage: true,
+    thumbs: true, thumbPx: 96, overscan: 6, folderSizes: true, sizeCache: true, thumbDiskMb: 96, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: true,
     description: "Sharper thumbnails and folder sizes measured in the background, still on two threads. No search index, so nothing runs while the app is idle.",
     recommendedFor: "Phones with 6 GB of memory: mid-range phones and most tablets.",
@@ -320,7 +318,7 @@ const MOBILE_LEVELS: Level[] = [
   },
   {
     id: "m-fast", name: "Fast", threads: 3, cacheMb: 96, index: true, allDrives: false, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 128, overscan: 8, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 160, keepUsage: true,
+    thumbs: true, thumbPx: 128, overscan: 8, folderSizes: true, sizeCache: true, thumbDiskMb: 160, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: true,
     description: "Search becomes instant: built-in storage is indexed in the background on three threads, and folders you are likely to open next are prepared early.",
     recommendedFor: "Phones with 8 GB of memory: flagship phones of the last few years and good tablets.",
@@ -328,7 +326,7 @@ const MOBILE_LEVELS: Level[] = [
   },
   {
     id: "m-max", name: "Maximum", threads: 4, cacheMb: 160, index: true, allDrives: true, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 160, overscan: 10, animations: true, folderSizes: true, sizeCache: true, thumbDiskMb: 256, keepUsage: true,
+    thumbs: true, thumbPx: 160, overscan: 10, folderSizes: true, sizeCache: true, thumbDiskMb: 256, keepUsage: true,
     keepHardware: true, batterySaver: true, compactIdle: true,
     description: "The most a phone should give one app: four threads, a 160 MB cache, large thumbnails and an index of the memory card as well. It still slows down on battery and gives memory back in the background.",
     recommendedFor: "Phones and tablets with 12 GB of memory or more: current flagships, foldables and large tablets.",
@@ -466,6 +464,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("modern"),
       "advanced.ui.chrome": "windows",
+      "advanced.ui.animations": false,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "comfortable",
@@ -493,6 +492,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("classic"),
       "advanced.ui.chrome": "windows10",
+      "advanced.ui.animations": false,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 20,
       "appearance.density": "compact",
@@ -520,6 +520,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("classic"),
       "advanced.ui.chrome": "winxp",
+      "advanced.ui.animations": false,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 18,
       "appearance.density": "compact",
@@ -547,6 +548,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("classic"),
       "advanced.ui.chrome": "win95",
+      "advanced.ui.animations": false,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "compact",
@@ -580,6 +582,7 @@ export const UI_PRESETS: UiPreset[] = [
         details: { ...layoutOf("modern").details, dock: "hidden" },
       },
       "advanced.ui.chrome": "mac-glass",
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "comfortable",
@@ -613,6 +616,7 @@ export const UI_PRESETS: UiPreset[] = [
         details: { ...layoutOf("modern").details, dock: "hidden" },
       },
       "advanced.ui.chrome": "macos",
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "comfortable",
@@ -646,6 +650,7 @@ export const UI_PRESETS: UiPreset[] = [
         details: { ...layoutOf("modern").details, dock: "hidden" },
       },
       "advanced.ui.chrome": "mac-classic",
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "compact",
@@ -679,6 +684,7 @@ export const UI_PRESETS: UiPreset[] = [
         details: { ...layoutOf("modern").details, dock: "hidden" },
       },
       "advanced.ui.chrome": "linux",
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": false,
       "advanced.ui.iconSize": 16,
       "appearance.density": "comfortable",
@@ -706,6 +712,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("modern"),
       "advanced.ui.chrome": "kde",
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "compact",
@@ -733,6 +740,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("classic"),
       "advanced.ui.chrome": "xfce",
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "compact",

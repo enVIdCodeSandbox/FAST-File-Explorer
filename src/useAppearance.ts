@@ -9,6 +9,7 @@ import { useStore } from "./store";
 import { configureSort } from "./util/filter";
 import { configureFormat } from "./util/format";
 import { resolveTheme } from "./util/themes";
+import { resolveAnimationConfig } from "./util/animations";
 import { FONT_AREAS, cssFamily, fontStack, importedFamily } from "./util/fontAreas";
 
 /** Built-in font choices: a name for Settings and the CSS font stack. */
@@ -51,6 +52,7 @@ async function loadFont(file: string): Promise<string | null> {
 
 export function useAppearance() {
   const settings = useStore((s) => s.settings);
+  const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
   const appearance = settings?.appearance;
 
   // Theme, accent, density and the person's custom CSS.
@@ -179,7 +181,15 @@ export function useAppearance() {
     const root = document.documentElement;
     const flag = (name: string, on: boolean) => (on ? root.setAttribute(name, "") : root.removeAttribute(name));
     root.dataset.chrome = adv<string>(settings, "ui.chrome");
-    root.dataset.motion = adv<boolean>(settings, "ui.animations") ? "on" : "off";
+    const anim = resolveAnimationConfig(
+      adv<boolean>(settings, "ui.animations"),
+      adv<string>(settings, "ui.animationLevel"),
+      budgetIntensity,
+    );
+    root.dataset.motion = anim.motion;
+    root.dataset.animTier = anim.tier;
+    for (const [prop, val] of Object.entries(anim.vars)) root.style.setProperty(prop, val);
+    sheet("user-animations-css").textContent = anim.motion === "on" ? adv<string>(settings, "ui.customAnimations") : "";
     root.dataset.gpu = settings.performance.hardwareAcceleration && settings.performance.renderBackend !== "software" ? "on" : "off";
     root.dataset.gpuTier = settings.performance.maxCacheMb === 0 && settings.performance.maxThreads === 0 && settings.performance.priority === "manual" ? "max" : settings.performance.maxCacheMb >= 2048 ? "high" : settings.performance.maxCacheMb >= 256 ? "mid" : "low";
     flag("data-zebra", adv<boolean>(settings, "ui.zebra"));
@@ -207,7 +217,7 @@ export function useAppearance() {
     document.body.style.zoom = "";
     configureFormat({ units: adv<"decimal" | "binary" | "windows">(settings, "files.sizeUnits"), dates: adv<string>(settings, "files.dateFormat"), clock: adv<string>(settings, "files.clock") });
     configureSort({ natural: adv<boolean>(settings, "files.naturalSort"), caseSensitive: adv<boolean>(settings, "files.caseSensitive") });
-  }, [settings]);
+  }, [settings, budgetIntensity]);
 }
 
 function isLight(hex: string): boolean {

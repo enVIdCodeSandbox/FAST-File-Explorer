@@ -12,7 +12,7 @@ export type Control =
   | { type: "number"; min: number; max: number; step?: number; unit?: string }
   | { type: "text"; placeholder?: string; secret?: boolean }
   | { type: "color" }
-  | { type: "css" }
+  | { type: "css"; placeholder?: string }
   | { type: "menuItems" }
   | { type: "themes" }
   | { type: "font" }
@@ -286,9 +286,10 @@ const SHOWN_IN_GENERAL = ["files.singleClickFolders", "files.checkboxes", "files
 const SHOWN_IN_FOLDER_VIEWS = ["files.scope.sort", "files.scope.filter", "files.scope.columns", "files.scope.view", "files.sortKey", "files.sortAsc", "files.rememberSort", "files.keepFilter"];
 const SHOWN_IN_PERFORMANCE = ["perf.uiUnload", "perf.shellMenuCache", "perf.shellMenuPrefetch", "perf.loadRefresh", "perf.compactWhenIdle", "perf.thumbDelayMs", "perf.overscanRows"];
 const sectionOf = (d: (typeof ADVANCED)[number]) =>
-  SHOWN_IN_PERFORMANCE.includes(d.key) ? "Performance" : SHOWN_IN_GENERAL.includes(d.key) ? "General" : SHOWN_IN_FOLDER_VIEWS.includes(d.key) ? "Folder views" : d.group === "Terminal panel" ? "Terminal" : d.group === "Logs" ? "Logs" : d.key.startsWith("cache.") ? "Storage" : d.key.startsWith("locks.") ? "Privacy and locks" : d.group === "Notifications" || d.group === "Navigation pane" || d.group === "General" || d.group === "Thumbnails" ? d.group : ["tabs.width", "tabs.minWidth", "tabs.height", "ui.scale", "ui.iconSize", "ui.topBarScale"].includes(d.key) ? "Appearance" : "Advanced";
+  SHOWN_IN_PERFORMANCE.includes(d.key) ? "Performance" : SHOWN_IN_GENERAL.includes(d.key) ? "General" : SHOWN_IN_FOLDER_VIEWS.includes(d.key) ? "Folder views" : d.group === "Terminal panel" ? "Terminal" : d.group === "Logs" ? "Logs" : d.key.startsWith("cache.") ? "Storage" : d.key.startsWith("locks.") ? "Privacy and locks" : d.group === "Notifications" || d.group === "Navigation pane" || d.group === "General" || d.group === "Thumbnails" ? d.group : ["tabs.width", "tabs.minWidth", "tabs.height", "ui.scale", "ui.iconSize", "ui.topBarScale", "ui.animations", "ui.animationLevel", "ui.customAnimations"].includes(d.key) ? "Appearance" : "Advanced";
 
 const alsoInOf = (key: string): string[] | undefined => {
+  if (["ui.animations", "ui.animationLevel", "ui.customAnimations"].includes(key)) return ["Themes"];
   if (key.startsWith("cache.")) return ["Performance"];
   if (["thumbs.parallel", "thumbs.priority", "thumbs.quality"].includes(key)) return ["Performance"];
   if (["perf.thumbDelayMs", "perf.overscanRows"].includes(key)) return ["Thumbnails", "Folder views"];

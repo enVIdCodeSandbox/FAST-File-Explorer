@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import type { Settings } from "../api";
+import { adv } from "../settings/advanced";
+import { applyPatch, applyUiPreset, PERF_PRESETS, UI_PRESETS } from "../settings/presets";
+import { SETTINGS } from "../settings/schema";
+import { resolveAnimationConfig, resolveAnimationTier } from "./animations";
+
+const emptySettings = () => ({
+  general: {},
+  performance: {},
+  appearance: {
+    theme: "dark",
+    accent: "#4cc2ff",
+    density: "comfortable",
+    viewLevel: 0,
+    customCss: "",
+    layout: {},
+    style: {},
+    showDetailsPane: false,
+  },
+  privacy: {},
+  locks: { pins: {} },
+  updates: {},
+  keys: {},
+  advanced: {},
+  profiles: [],
+  setupDone: true,
+}) as unknown as Settings;
+
+describe("resolveAnimationTier", () => {
+  it("maps performance intensity ranges to rough, balanced, smooth, and expressive", () => {
+    expect(resolveAnimationTier("auto", 0)).toBe("rough");
+    expect(resolveAnimationTier("auto", 20)).toBe("rough");
+    expect(resolveAnimationTier("auto", 21)).toBe("balanced");
+    expect(resolveAnimationTier("auto", 45)).toBe("balanced");
+    expect(resolveAnimationTier("auto", 46)).toBe("smooth");
+    expect(resolveAnimationTier("auto", 80)).toBe("smooth");
+    expect(resolveAnimationTier("auto", 81)).toBe("expressive");
+    expect(resolveAnimationTier("auto", 100)).toBe("expressive");
+  });
+
+  it("honors explicit animation level overrides", () => {
+    expect(resolveAnimationTier("rough", 100)).toBe("rough");
+    expect(resolveAnimationTier("expressive", 5)).toBe("expressive");
+  });
+});
+
+describe("resolveAnimationConfig", () => {
+  it("uses lightweight stepped easing for rough tier and spring easing for expressive tier", () => {
+    const rough = resolveAnimationConfig(true, "auto", 10);
+    expect(rough.motion).toBe("on");
+    expect(rough.tier).toBe("rough");
+    expect(rough.vars["--anim-ease"]).toBe("steps(2, end)");
+    expect(rough.vars["--anim-fast"]).toBe("70ms");
+
+    const god = resolveAnimationConfig(true, "auto", 100);
+    expect(god.motion).toBe("on");
+    expect(god.tier).toBe("expressive");
+    expect(god.vars["--anim-spring"]).toContain("cubic-bezier");
+  });
+
+  it("zeroes durations when animations are turned off", () => {
+    const off = resolveAnimationConfig(false, "auto", 100);
+    expect(off.motion).toBe("off");
+    expect(off.vars["--anim-fast"]).toBe("0ms");
+    expect(off.vars["--anim-mid"]).toBe("0ms");
+    expect(off.vars["--anim-slow"]).toBe("0ms");
+  });
+});
+
+describe("animation settings & OS presets", () => {
+  it("exposes UI animation controls in both Appearance and Themes", () => {
+    for (const key of ["advanced.ui.animations", "advanced.ui.animationLevel", "advanced.ui.customAnimations"]) {
+      const def = SETTINGS.find((s) => s.key === key);
+      expect(def, key).toBeDefined();
+      expect(def!.section).toBe("Appearance");
+      expect(def!.alsoIn).toContain("Themes");
+    }
+  });
+
+  it("disables UI animations on Windows presets and enables them on Mac/Linux presets", () => {
+    for (const id of ["windows", "windows10", "winxp", "win95"]) {
+      const s = emptySettings();
+      const preset = UI_PRESETS.find((p) => p.id === id)!;
+      applyUiPreset(s, preset, true);
+      expect(adv<boolean>(s, "ui.animations"), id).toBe(false);
+    }
+    for (const id of ["mac-glass", "macos", "mac-classic", "linux", "kde", "xfce"]) {
+      const s = emptySettings();
+      const preset = UI_PRESETS.find((p) => p.id === id)!;
+      applyUiPreset(s, preset, true);
+      expect(adv<boolean>(s, "ui.animations"), id).toBe(true);
+    }
+  });
+
+  it("keeps OS animation preference intact when switching performance tiers", () => {
+    const barebones = PERF_PRESETS.find((p) => p.id === "barebones")!;
+    const godlike = PERF_PRESETS.find((p) => p.id === "godlike")!;
+
+    const mac = emptySettings();
+    applyUiPreset(mac, UI_PRESETS.find((p) => p.id === "macos")!, true);
+    applyPatch(mac, barebones.patch);
+    expect(adv<boolean>(mac, "ui.animations")).toBe(true);
+
+    const win = emptySettings();
+    applyUiPreset(win, UI_PRESETS.find((p) => p.id === "windows")!, true);
+    applyPatch(win, godlike.patch);
+    expect(adv<boolean>(win, "ui.animations")).toBe(false);
+  });
+});

@@ -130,7 +130,7 @@ function ControlFor({ def }: { def: SettingDef }) {
           aria-label={def.label}
           spellCheck={false}
           value={draft}
-          placeholder={":root {\n  --accent: #ff8a3d;\n  --radius: 4px;\n}\n\n.file-row[data-kind=\"folder\"] .file-name {\n  font-weight: 600;\n}"}
+          placeholder={c.placeholder ?? ":root {\n  --accent: #ff8a3d;\n  --radius: 4px;\n}\n\n.file-row[data-kind=\"folder\"] .file-name {\n  font-weight: 600;\n}"}
           onChange={(e) => setLater(e.target.value)}
         />
       );
