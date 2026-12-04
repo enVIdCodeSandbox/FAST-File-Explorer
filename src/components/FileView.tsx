@@ -179,6 +179,7 @@ export function FileView({ path }: { path: string }) {
   const clearAllSelections = useCallback(() => {
     useStore.getState().clearAllSelection();
     setSelState({ dir: path, names: EMPTY_SEL });
+    setFocusName(null);
     lastSet.current = EMPTY_SEL;
     base.current = new Set();
   }, [path]);
@@ -1158,6 +1159,7 @@ export function FileView({ path }: { path: string }) {
   const lastSet = useRef<Set<string> | null>(null); // the selection this logic last produced
   const commit = (next: Set<string>) => {
     lastSet.current = next;
+    if (next.size === 0) setFocusName(null);
     setSelected(next);
   };
 
@@ -1173,7 +1175,6 @@ export function FileView({ path }: { path: string }) {
     onLast: (i) => {
       cursor.current = i;
       anchor.current = i;
-      setFocusName(entries[i]?.name ?? null);
     },
   });
 
@@ -1184,7 +1185,7 @@ export function FileView({ path }: { path: string }) {
     const entry = entries[i];
     if (!entry) return;
     cursor.current = i;
-    setFocusName(entry.name);
+    setFocusName(fromKeyboard ? entry.name : null);
     const ctrl = e.ctrlKey || e.metaKey;
     // If the selection was changed some other way (select all, a rubber band), what is selected now is the base.
     if (selected !== lastSet.current) base.current = new Set(selected);
@@ -1323,6 +1324,7 @@ export function FileView({ path }: { path: string }) {
     else if (is("clearSelection")) {
       if (continuousSelect) clearAllSelections();
       else setSelected(new Set());
+      setFocusName(null);
       setFindText("");
     } else if (typeFind && e.key.length === 1 && !mod && !e.altKey) typeInto(e.key);
     else if (e.key.length === 1 && !mod && !e.altKey) {
@@ -1511,7 +1513,7 @@ export function FileView({ path }: { path: string }) {
       if (plain && singleOpen(e)) {
         // A click that opens the item does not also alter the selection.
         cursor.current = i;
-        setFocusName(e.name);
+        setFocusName(null);
       } else if (plain && !checks && selected.has(e.name) && (continuousSelect || (selected.size > 1 && adv<boolean>(settings, "files.keepSelectionOnDrag")))) {
         if (continuousSelect) {
           preClickSnapRef.current = { dir: path, name: e.name, names: new Set(selected), anchor: anchor.current, at: Date.now() };
@@ -1520,7 +1522,7 @@ export function FileView({ path }: { path: string }) {
           collapseOnClick.current = i;
         }
         cursor.current = i;
-        setFocusName(e.name);
+        setFocusName(null);
       } else if (ev.button === 0) {
         if (plain && !checks && continuousSelect) {
           preClickSnapRef.current = { dir: path, name: e.name, names: new Set(selected), anchor: anchor.current, at: Date.now() };
@@ -1885,6 +1887,7 @@ export function FileView({ path }: { path: string }) {
         tabIndex={0}
         onScroll={onListScroll}
         onKeyDown={onKeyDown}
+        onBlur={() => setFocusName(null)}
         // Typing goes to the folder only while it has the focus, so a click on it must give it.
         onMouseDownCapture={() => !mobile && scroller.current?.focus({ preventScroll: true })}
         onMouseDown={mobile ? undefined : startBand}
