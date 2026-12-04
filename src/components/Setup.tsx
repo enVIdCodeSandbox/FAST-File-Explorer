@@ -270,8 +270,11 @@ export function Setup() {
             {initialSetupDone.current ? t("Cancel") : t("Skip setup")}
           </button>
         </div>
-        <div className="setup-progress" aria-hidden="true">
-          <span style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} />
+        <div className="setup-progress-row">
+          <span className="setup-step-count muted">{`Step ${step + 1} of ${STEPS.length}`}</span>
+          <div className="setup-progress" aria-hidden="true">
+            <span style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} />
+          </div>
         </div>
 
         <div className="setup-view" key={STEPS[step]}>
@@ -292,11 +295,25 @@ export function Setup() {
                   </select>
                 </label>
                 {hw && (
-                  <div className="setup-hw" aria-label="This computer">
-                    <div><b>{hw.cpus}</b><span>{t("processor threads")}</span></div>
-                    <div><b>{ram}</b><span>{t("memory")}</span></div>
-                    <div><b>{hw.batteryPercent != null ? t("Yes") : t("No")}</b><span>{t("battery")}</span></div>
-                    <div style={{ flex: 1, minWidth: 220, justifyContent: "center" }}><span>{t(w("The recommendations on the next views are based on this computer."))}</span></div>
+                  <>
+                    <div className="setup-hw" aria-label="This computer">
+                      <div><b>{hw.cpus}</b><span>{t("processor threads")}</span></div>
+                      <div><b>{ram}</b><span>{t("memory")}</span></div>
+                      <div><b>{hw.batteryPercent != null ? t("Yes") : t("No")}</b><span>{t("battery")}</span></div>
+                      <div className="setup-values-box">
+                        <b>Open Source, Local, Free</b>
+                        <span>No accounts, no cloud, no tracking.</span>
+                      </div>
+                    </div>
+                    <p className="setup-hw-note">{t(w("The recommendations on the next views are based on this computer."))}</p>
+                  </>
+                )}
+                {!hw && (
+                  <div className="setup-hw">
+                    <div className="setup-values-box">
+                      <b>Open Source, Local, Free</b>
+                      <span>No accounts, no cloud, no tracking.</span>
+                    </div>
                   </div>
                 )}
               </div>

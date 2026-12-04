@@ -462,6 +462,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 /* Settings: a long choice list must not squeeze the explanation beside it. */
 .setting select { max-width: 280px; }
 .setting > :first-child { min-width: 0; flex: 1 1 auto; }
+.setting-action-btn { flex: none; white-space: nowrap; }
 
 .empty-state span { font-size: var(--font-size-small); opacity: 0.85; }
 .storage-table th, .storage-table td:not(:first-child) { white-space: nowrap; }
@@ -637,7 +638,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
               radial-gradient(900px 600px at 100% 110%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%), var(--bg); }
 .setup-backdrop .caption-strip { background: transparent; flex: none; }
 .setup { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; padding: 0 clamp(20px, 5vw, 72px) 20px; }
-.setup-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0 18px; }
+.setup-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0 10px; }
 .setup-steps { display: flex; gap: 6px; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; }
 .setup-steps button { display: flex; align-items: center; gap: 8px; padding: 5px 14px 5px 5px; border-radius: 999px; color: var(--text-muted); font-size: 13px; transition: background 0.15s, color 0.15s; }
 .setup-steps button:hover { background: var(--surface-hover); color: var(--text); }
@@ -645,8 +646,10 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .setup-dot { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface-active); font-size: 12px; font-weight: 600; }
 .setup-steps li[data-state="current"] .setup-dot { background: var(--accent); color: var(--accent-text); }
 .setup-steps li[data-state="done"] .setup-dot { background: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--text); }
-.setup-progress { height: 3px; border-radius: 3px; background: var(--surface-active); overflow: hidden; margin-bottom: 8px; }
-.setup-progress > span { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.3s ease; }
+.setup-progress-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.setup-step-count { flex: none; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.setup-progress { flex: 1; height: 4px; border-radius: 4px; background: var(--surface-active); overflow: hidden; }
+.setup-progress > span { display: block; height: 100%; background: var(--accent); border-radius: 4px; transition: width 0.3s ease; }
 .setup-view { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 8px 4px 16px; animation: setup-in 0.22s ease-out; }
 .setup-stage { margin: auto; display: flex; flex-direction: column; gap: 14px; }
 @keyframes setup-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
@@ -657,8 +660,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .setup-hero { align-items: flex-start; }
 .setup-hw { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
 .setup-hw > div { display: flex; flex-direction: column; gap: 2px; min-width: 150px; padding: 14px 18px; background: color-mix(in srgb, var(--surface-raised) 80%, transparent); border: 1px solid var(--border); border-radius: 14px; backdrop-filter: blur(6px); }
+.setup-hw > div.setup-values-box { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, var(--surface-raised)); }
+.setup-hw > div.setup-values-box b { font-size: 20px; }
 .setup-hw b { font-size: 24px; letter-spacing: -0.01em; }
 .setup-hw span { font-size: 12px; color: var(--text-muted); }
+.setup-hw-note { margin: 10px 0 0; font-size: 15px; line-height: 1.45; color: var(--text-muted); }
 .setup footer { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; }
 .setup-note { margin: 0; padding: 10px 14px; background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-radius: 12px; }
 .setup-buttons { display: flex; align-items: center; gap: 10px; }
@@ -685,7 +691,12 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 /* Shared: a "Recommended" tab sits above the recommended card of a row. */
 .setup-stage { width: min(1440px, 100%); }
 .setup-stage[data-fill] { flex: 1; margin: 0 auto; min-height: 0; }
-.os-grid, .setup-modes { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.os-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-content: start; }
+.setup[data-mobile] .os-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.os-grid .os-card { padding: 14px 16px; }
+.os-grid .os-preview { min-height: 120px; max-height: 170px; }
+.setup-modes { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+@media (max-width: 720px) { .os-grid { grid-template-columns: 1fr; } }
 .os-col { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .os-rec { align-self: center; padding: 4px 16px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 13px; font-weight: 700; visibility: hidden; position: relative; }
 .os-rec[data-show] { visibility: visible; }

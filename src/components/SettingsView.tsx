@@ -166,11 +166,9 @@ function ControlFor({ def }: { def: SettingDef }) {
       return <DefaultFileManagerPanel />;
     case "setupWizard":
       return (
-        <div className="button-row">
-          <button className="secondary" onClick={() => useStore.getState().openSetup()}>
-            {t("Open setup wizard…")}
-          </button>
-        </div>
+        <button type="button" className="secondary setting-action-btn" onClick={() => useStore.getState().openSetup()}>
+          {t("Open setup wizard…")}
+        </button>
       );
     case "updates":
       return <UpdatesPanel />;
