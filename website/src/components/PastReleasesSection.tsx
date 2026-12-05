@@ -1,10 +1,25 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Download, Search } from "lucide-react";
+import { ChevronDown, Download, ExternalLink, FileText, Search } from "lucide-react";
 import type { NormalizedRelease } from "@/lib/releases-shared";
 import { fetchReleasesClient } from "@/lib/releases-client";
+import { SITE } from "@/lib/site";
 import { triggerDirectDownload } from "./DirectDownloadButton";
+
+function extractChangelogUrl(
+  release: NormalizedRelease,
+  previousTag?: string
+): string {
+  if (release.body) {
+    const match = release.body.match(/https:\/\/github\.com\/[^\s)\]]+\/compare\/[^\s)\]]+/i);
+    if (match) return match[0];
+  }
+  if (previousTag) {
+    return `${SITE.githubUrl}/compare/${encodeURIComponent(previousTag)}...${encodeURIComponent(release.tagName)}`;
+  }
+  return `${SITE.githubUrl}/releases/tag/${encodeURIComponent(release.tagName)}`;
+}
 
 export function PastReleasesSection({
   initialReleases,
@@ -13,6 +28,7 @@ export function PastReleasesSection({
 }) {
   const [releases, setReleases] = useState<NormalizedRelease[]>(initialReleases);
   const [query, setQuery] = useState("");
+  const [openIds, setOpenIds] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
     let alive = true;
@@ -37,6 +53,10 @@ export function PastReleasesSection({
     );
   }, [releases, query]);
 
+  const toggle = (id: number) => {
+    setOpenIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
   if (releases.length === 0) return null;
 
   return (
@@ -48,7 +68,7 @@ export function PastReleasesSection({
             All Past Releases ({releases.length})
           </h2>
           <p className="mt-1 text-sm text-muted">
-            Every published version of FAST File Explorer with direct download links for all available builds.
+            Click any version below to expand its direct downloads, release link, and changelog.
           </p>
         </div>
 
@@ -65,48 +85,101 @@ export function PastReleasesSection({
         </div>
       </div>
 
-      <div className="mt-6 space-y-3">
-        {filtered.map((rel, idx) => (
-          <div key={rel.id} className="fast-card p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-              <div className="flex items-center gap-2.5">
-                <span className="font-display text-base font-bold text-ink-strong">
-                  {rel.name || rel.tagName}
-                </span>
-                <span className="rounded bg-bg-sunken px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">
-                  {rel.tagName}
-                </span>
-                {idx === 0 && !query && (
-                  <span className="rounded bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-accent-ink">
-                    Latest
-                  </span>
-                )}
-              </div>
-              <span className="font-mono text-xs text-muted">
-                {rel.publishedAt.slice(0, 10)} ({rel.publishedRelative}) • {rel.assets.length} files
-              </span>
-            </div>
+      <div className="mt-6 divide-y divide-line overflow-hidden rounded-xl border border-line bg-bg-raised">
+        {filtered.map((rel, idx) => {
+          const isOpen = !!openIds[rel.id];
+          const fullIdx = releases.findIndex((r) => r.id === rel.id);
+          const prevTag = fullIdx >= 0 ? releases[fullIdx + 1]?.tagName : undefined;
+          const changelogUrl = extractChangelogUrl(rel, prevTag);
 
-            <div className="mt-3 flex flex-wrap gap-2">
-              {rel.assets.map((asset) => (
-                <button
-                  key={asset.id}
-                  type="button"
-                  onClick={() => triggerDirectDownload(asset)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink transition-colors hover:border-accent hover:bg-accent-soft"
-                  title={`Download ${asset.name} (${asset.sizeFormatted})`}
-                >
-                  <Download className="h-3 w-3 text-accent-ink" aria-hidden="true" />
-                  <span>{asset.packageType}</span>
-                  <span className="text-faint">{asset.sizeFormatted}</span>
-                </button>
-              ))}
+          return (
+            <div key={rel.id}>
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => toggle(rel.id)}
+                className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-bg-sunken/70"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="truncate font-display text-sm font-bold text-ink-strong sm:text-base">
+                    {rel.name || rel.tagName}
+                  </span>
+                  <span className="shrink-0 rounded bg-bg-sunken px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">
+                    {rel.tagName}
+                  </span>
+                  {idx === 0 && !query && (
+                    <span className="shrink-0 rounded bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-accent-ink">
+                      Latest
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-3">
+                  <span className="hidden font-mono text-xs text-muted sm:inline">
+                    {rel.publishedAt.slice(0, 10)} ({rel.publishedRelative})
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 text-muted transition-transform ${
+                      isOpen ? "rotate-180" : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                </div>
+              </button>
+
+              {/* Only rendered in the DOM when clicked/expanded */}
+              {isOpen && (
+                <div className="border-t border-line bg-bg-sunken/40 px-5 py-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                    <span className="font-mono text-xs text-muted">
+                      Published {rel.publishedAt.slice(0, 10)} • {rel.assets.length} builds
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={rel.htmlUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-bg px-2.5 py-1 font-mono text-[11px] font-semibold text-ink transition-colors hover:border-accent hover:text-accent-ink"
+                      >
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        <span>Release Link</span>
+                      </a>
+                      <a
+                        href={changelogUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-bg px-2.5 py-1 font-mono text-[11px] font-semibold text-ink transition-colors hover:border-accent hover:text-accent-ink"
+                      >
+                        <FileText className="h-3 w-3" aria-hidden="true" />
+                        <span>Changelog</span>
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {rel.assets.map((asset) => (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() => triggerDirectDownload(asset)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-line bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink transition-colors hover:border-accent hover:bg-accent-soft"
+                        title={`Download ${asset.name} (${asset.sizeFormatted})`}
+                      >
+                        <Download className="h-3 w-3 text-accent-ink" aria-hidden="true" />
+                        <span>{asset.packageType}</span>
+                        <span className="text-faint">{asset.sizeFormatted}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        ))}
+          );
+        })}
 
         {filtered.length === 0 && (
-          <div className="fast-card p-6 text-center text-sm text-muted">
+          <div className="p-6 text-center text-sm text-muted">
             No releases match &ldquo;{query}&rdquo;.
           </div>
         )}
