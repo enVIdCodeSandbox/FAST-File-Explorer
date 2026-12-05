@@ -1,0 +1,736 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  Check,
+  Copy,
+  Download,
+  Laptop,
+  Monitor,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  Terminal,
+} from "lucide-react";
+import type { ArchId, NormalizedRelease, PlatformId, ReleaseAsset } from "@/lib/releases-shared";
+import { fetchReleasesClient } from "@/lib/releases-client";
+import { triggerDirectDownload } from "./DirectDownloadButton";
+
+interface DetectedDevice {
+  platform: PlatformId;
+  arch: ArchId;
+  displayName: string;
+  guidance: string;
+}
+
+const OS_OPTIONS: { id: PlatformId; label: string }[] = [
+  { id: "windows", label: "Windows" },
+  { id: "macos", label: "macOS (Apple Silicon & Intel)" },
+  { id: "linux", label: "Linux" },
+  { id: "android", label: "Android" },
+  { id: "ios", label: "iPhone / iPad (iOS)" },
+];
+
+function archOptionsFor(platform: PlatformId): { id: ArchId; label: string }[] {
+  switch (platform) {
+    case "windows":
+      return [
+        { id: "x64", label: "x86-64 (64-bit — Most PCs)" },
+        { id: "arm64", label: "ARM64 (Snapdragon / Surface)" },
+      ];
+    case "macos":
+      return [{ id: "universal", label: "Apple Silicon (M1–M4) & Intel (Universal)" }];
+    case "linux":
+      return [
+        { id: "x64", label: "x86-64 (64-bit PC)" },
+        { id: "arm64", label: "ARM64 (aarch64)" },
+      ];
+    case "android":
+      return [{ id: "universal", label: "All Android devices (7.0+)" }];
+    case "ios":
+      return [{ id: "arm64", label: "iPhone / iPad (ARM64)" }];
+    default:
+      return [{ id: "x64", label: "Standard" }];
+  }
+}
+
+function defaultArchFor(platform: PlatformId): ArchId {
+  return archOptionsFor(platform)[0].id;
+}
+
+function guidanceFor(platform: PlatformId, arch: ArchId): { displayName: string; guidance: string } {
+  if (platform === "windows") {
+    return arch === "arm64"
+      ? {
+          displayName: "Windows (ARM64)",
+          guidance: "Recommended for Snapdragon and Windows on ARM laptops.",
+        }
+      : {
+          displayName: "Windows (x86-64)",
+          guidance: "Standard 64-bit Windows installer — recommended for most PCs.",
+        };
+  }
+  if (platform === "macos") {
+    return {
+      displayName: "macOS (Apple Silicon & Intel)",
+      guidance: "Universal disk image — works natively on both M-series and Intel Macs.",
+    };
+  }
+  if (platform === "linux") {
+    return arch === "arm64"
+      ? {
+          displayName: "Linux (ARM64)",
+          guidance: "Portable AppImage or native .deb / .rpm for ARM64 Linux systems.",
+        }
+      : {
+          displayName: "Linux (x86-64)",
+          guidance: "Portable AppImage runs on any distro; .deb and .rpm also available below.",
+        };
+  }
+  if (platform === "android") {
+    return {
+      displayName: "Android",
+      guidance: "Direct APK package for Android 7.0 and newer.",
+    };
+  }
+  return {
+    displayName: "iOS / iPadOS",
+    guidance: "Unsigned IPA package for sideloading with AltStore or Sideloadly.",
+  };
+}
+
+async function detectVisitorDevice(): Promise<DetectedDevice> {
+  if (typeof window === "undefined") {
+    return {
+      platform: "windows",
+      arch: "x64",
+      ...guidanceFor("windows", "x64"),
+    };
+  }
+
+  const nav = window.navigator as Navigator & {
+    userAgentData?: {
+      platform?: string;
+      getHighEntropyValues?: (hints: string[]) => Promise<{
+        architecture?: string;
+        platform?: string;
+      }>;
+    };
+  };
+
+  const ua = (nav.userAgent || "").toLowerCase();
+  let plat = (nav.userAgentData?.platform || nav.platform || "").toLowerCase();
+  let archHint = "";
+
+  if (nav.userAgentData?.getHighEntropyValues) {
+    try {
+      const high = await nav.userAgentData.getHighEntropyValues(["architecture", "platform"]);
+      if (high.architecture) archHint = high.architecture.toLowerCase();
+      if (high.platform) plat = high.platform.toLowerCase();
+    } catch {
+      // ignore if permission/API unavailable
+    }
+  }
+
+  const isArm =
+    archHint.includes("arm") ||
+    ua.includes("arm64") ||
+    ua.includes("aarch64");
+
+  let platform: PlatformId = "windows";
+  let arch: ArchId = isArm ? "arm64" : "x64";
+
+  if (ua.includes("android")) {
+    platform = "android";
+    arch = "universal";
+  } else if (/iphone|ipad|ipod/.test(ua)) {
+    platform = "ios";
+    arch = "arm64";
+  } else if (plat.includes("mac") || ua.includes("mac os")) {
+    platform = "macos";
+    arch = "universal";
+  } else if (plat.includes("linux") || ua.includes("linux")) {
+    platform = "linux";
+    arch = isArm ? "arm64" : "x64";
+  }
+
+  return {
+    platform,
+    arch,
+    ...guidanceFor(platform, arch),
+  };
+}
+
+function PlatformIcon({ platform, className = "h-4 w-4" }: { platform: PlatformId; className?: string }) {
+  switch (platform) {
+    case "windows":
+      return <Monitor className={className} aria-hidden="true" />;
+    case "macos":
+      return <Laptop className={className} aria-hidden="true" />;
+    case "linux":
+      return <Terminal className={className} aria-hidden="true" />;
+    case "android":
+    case "ios":
+      return <Smartphone className={className} aria-hidden="true" />;
+    default:
+      return <Download className={className} aria-hidden="true" />;
+  }
+}
+
+export function ReleaseMatrix({
+  initialReleases,
+}: {
+  initialReleases: NormalizedRelease[];
+}) {
+  const [releases, setReleases] = useState<NormalizedRelease[]>(initialReleases);
+  const [selectedTag, setSelectedTag] = useState<string>(initialReleases[0]?.tagName || "");
+  const [detected, setDetected] = useState<DetectedDevice>({
+    platform: "windows",
+    arch: "x64",
+    ...guidanceFor("windows", "x64"),
+  });
+
+  // Guided dropdown state
+  const [pickerOs, setPickerOs] = useState<PlatformId>("windows");
+  const [pickerArch, setPickerArch] = useState<ArchId>("x64");
+  const [pickerAssetName, setPickerAssetName] = useState<string>("");
+
+  const [refreshing, setRefreshing] = useState(false);
+  const [copiedSha, setCopiedSha] = useState<string | null>(null);
+  const [activeDownload, setActiveDownload] = useState<string | null>(null);
+  const [showAllChecksums, setShowAllChecksums] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void detectVisitorDevice().then((dev) => {
+      if (!alive) return;
+      setDetected(dev);
+      setPickerOs(dev.platform);
+      setPickerArch(dev.arch);
+    });
+    // Always sync live releases in browser so static GitHub Pages stays up to date
+    void fetchReleasesClient(100)
+      .then((live) => {
+        if (!alive || live.length === 0) return;
+        setReleases(live);
+        setSelectedTag((prev) =>
+          prev && live.some((r) => r.tagName === prev) ? prev : live[0].tagName
+        );
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const latestRelease = releases.find((r) => !r.prerelease) ?? releases[0] ?? null;
+  const activeRelease = releases.find((r) => r.tagName === selectedTag) ?? latestRelease;
+
+  // Recommended asset for the visitor's scanned device
+  const recommendedAsset = useMemo(() => {
+    if (!latestRelease) return null;
+    const byPlatform = latestRelease.assets.filter((a) => a.platform === detected.platform);
+    if (byPlatform.length === 0) return latestRelease.assets[0] ?? null;
+    if (detected.platform === "windows") {
+      return (
+        byPlatform.find((a) => a.arch === detected.arch && a.name.endsWith(".exe")) ??
+        byPlatform.find((a) => a.name.endsWith(".exe")) ??
+        byPlatform[0]
+      );
+    }
+    if (detected.platform === "linux") {
+      return (
+        byPlatform.find((a) => a.arch === detected.arch && a.name.endsWith(".AppImage")) ??
+        byPlatform.find((a) => a.arch === detected.arch) ??
+        byPlatform[0]
+      );
+    }
+    return byPlatform[0];
+  }, [latestRelease, detected]);
+
+  // Assets matching the guided dropdowns
+  const pickerMatchingAssets = useMemo(() => {
+    if (!activeRelease) return [];
+    const byOs = activeRelease.assets.filter((a) => a.platform === pickerOs);
+    const byArch = byOs.filter((a) => a.arch === pickerArch);
+    return byArch.length > 0 ? byArch : byOs;
+  }, [activeRelease, pickerOs, pickerArch]);
+
+  const pickerSelectedAsset = useMemo(() => {
+    if (pickerMatchingAssets.length === 0) return null;
+    return (
+      pickerMatchingAssets.find((a) => a.name === pickerAssetName) ??
+      pickerMatchingAssets.find((a) => a.isPrimaryForPlatform) ??
+      pickerMatchingAssets[0]
+    );
+  }, [pickerMatchingAssets, pickerAssetName]);
+
+  const handleOsChange = (nextOs: PlatformId) => {
+    setPickerOs(nextOs);
+    setPickerArch(defaultArchFor(nextOs));
+    setPickerAssetName("");
+  };
+
+  const handleArchChange = (nextArch: ArchId) => {
+    setPickerArch(nextArch);
+    setPickerAssetName("");
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const live = await fetchReleasesClient(100);
+      if (live.length > 0) {
+        setReleases(live);
+        if (!live.some((r) => r.tagName === selectedTag)) {
+          setSelectedTag(live[0].tagName);
+        }
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleAssetDownload = (asset: ReleaseAsset | null) => {
+    if (!asset) return;
+    triggerDirectDownload(asset);
+    setActiveDownload(asset.name);
+    setTimeout(() => setActiveDownload(null), 3500);
+  };
+
+  const handleCopySha = async (sha: string) => {
+    try {
+      await navigator.clipboard.writeText(sha);
+      setCopiedSha(sha);
+      setTimeout(() => setCopiedSha(null), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  if (!activeRelease) {
+    return (
+      <div className="fast-card p-8 text-center">
+        <p className="hud-label text-danger">Release Feed Unavailable</p>
+        <p className="mt-2 text-sm text-muted">
+          Could not reach GitHub Releases right now. Try syncing again.
+        </p>
+        <button type="button" onClick={handleRefresh} className="fast-btn mt-4">
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>Retry Sync</span>
+        </button>
+      </div>
+    );
+  }
+
+  // Group assets for quick dedicated buttons
+  const winAssets = activeRelease.assets.filter((a) => a.platform === "windows");
+  const macAssets = activeRelease.assets.filter((a) => a.platform === "macos");
+  const linuxAssets = activeRelease.assets.filter((a) => a.platform === "linux");
+  const mobileAssets = activeRelease.assets.filter(
+    (a) => a.platform === "android" || a.platform === "ios"
+  );
+
+  return (
+    <div className="space-y-8">
+      {/* 1. RECOMMENDED FOR YOUR DEVICE BANNER */}
+      {latestRelease && recommendedAsset && (
+        <div className="relative overflow-hidden rounded-xl border border-accent/40 bg-bg-raised p-6 shadow-lg sm:p-8">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full blur-3xl"
+            style={{ background: "radial-gradient(closest-side, var(--accent-soft), transparent)" }}
+          />
+          <div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
+            <div className="space-y-2">
+              <div className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-ink">
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Recommended for Your Device</span>
+              </div>
+              <h2 className="font-display text-2xl font-bold tracking-tight text-ink-strong sm:text-3xl">
+                {detected.displayName}
+              </h2>
+              <p className="max-w-xl text-sm text-muted">
+                {detected.guidance}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 font-mono text-xs text-muted">
+                <span>
+                  Version: <strong className="text-ink-strong">{latestRelease.tagName}</strong>
+                </span>
+                <span>•</span>
+                <span>{recommendedAsset.packageType}</span>
+                <span>•</span>
+                <span>{recommendedAsset.sizeFormatted}</span>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-col items-stretch gap-2 sm:items-end">
+              <button
+                type="button"
+                onClick={() => handleAssetDownload(recommendedAsset)}
+                className="inline-flex h-12 items-center justify-center gap-2.5 rounded-lg bg-invert-bg px-6 text-sm font-semibold text-invert-fg shadow-sm transition-opacity hover:opacity-90"
+              >
+                {activeDownload === recommendedAsset.name ? (
+                  <>
+                    <Check className="h-4 w-4" />
+                    <span>Starting Download…</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-4 w-4" />
+                    <span>Download for {detected.displayName}</span>
+                  </>
+                )}
+              </button>
+              <span className="inline-flex items-center justify-center gap-1.5 font-mono text-[11px] text-accent-ink sm:justify-end">
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Direct download ({recommendedAsset.name})
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. GUIDED DEVICE SELECTOR (DROPDOWNS) */}
+      <div className="fast-card p-6">
+        <div className="flex flex-col justify-between gap-2 border-b border-line pb-4 sm:flex-row sm:items-center">
+          <div>
+            <h2 className="font-display text-xl font-bold text-ink-strong">
+              Choose Your Device &amp; Installer
+            </h2>
+            <p className="text-xs text-muted">
+              Downloading for a different computer or phone? Pick your system, chip, and installer format below.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Select release version"
+              value={activeRelease.tagName}
+              onChange={(e) => setSelectedTag(e.target.value)}
+              className="rounded-lg border border-line-strong bg-bg px-3 py-1.5 font-mono text-xs font-semibold text-ink-strong outline-none focus:border-accent"
+            >
+              {releases.map((r, i) => (
+                <option key={r.id} value={r.tagName}>
+                  {r.tagName} {i === 0 ? "(Latest)" : ""} — {r.publishedRelative}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              title="Check GitHub for newer releases"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-bg px-3 py-1.5 font-mono text-xs font-semibold text-ink transition-colors hover:border-accent hover:bg-accent-soft disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              <span>{refreshing ? "Syncing" : "Sync"}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-12 md:items-end">
+          <div className="md:col-span-3">
+            <label htmlFor="os-select" className="hud-label block text-faint">
+              1. Operating System
+            </label>
+            <select
+              id="os-select"
+              value={pickerOs}
+              onChange={(e) => handleOsChange(e.target.value as PlatformId)}
+              className="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none focus:border-accent"
+            >
+              {OS_OPTIONS.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-3">
+            <label htmlFor="arch-select" className="hud-label block text-faint">
+              2. Processor / Chip
+            </label>
+            <select
+              id="arch-select"
+              value={pickerArch}
+              onChange={(e) => handleArchChange(e.target.value as ArchId)}
+              className="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none focus:border-accent"
+            >
+              {archOptionsFor(pickerOs).map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-3">
+            <label htmlFor="pkg-select" className="hud-label block text-faint">
+              3. Installer Type
+            </label>
+            <select
+              id="pkg-select"
+              value={pickerSelectedAsset?.name || ""}
+              onChange={(e) => setPickerAssetName(e.target.value)}
+              className="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none focus:border-accent"
+            >
+              {pickerMatchingAssets.map((a) => (
+                <option key={a.id} value={a.name}>
+                  {a.packageType} ({a.sizeFormatted})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-3">
+            <button
+              type="button"
+              disabled={!pickerSelectedAsset}
+              onClick={() => handleAssetDownload(pickerSelectedAsset)}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-invert-bg px-4 text-sm font-semibold text-invert-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              {pickerSelectedAsset && activeDownload === pickerSelectedAsset.name ? (
+                <>
+                  <Check className="h-4 w-4" />
+                  <span>Starting…</span>
+                </>
+              ) : (
+                <>
+                  <Download className="h-4 w-4" />
+                  <span>Download</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. DEDICATED ONE-CLICK PLATFORM BUTTONS */}
+      <div>
+        <h2 className="font-display text-xl font-bold text-ink-strong">
+          Quick Download by Platform ({activeRelease.tagName})
+        </h2>
+        <p className="mt-1 text-sm text-muted">
+          Click any button below to start downloading directly.
+        </p>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+          {/* Windows */}
+          <div id="windows" className="fast-card p-6">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+                <Monitor className="h-4 w-4" />
+              </span>
+              <div>
+                <h3 className="font-display text-lg font-bold text-ink-strong">Windows</h3>
+                <p className="text-xs text-muted">Windows 10 &amp; 11 (x86-64 and ARM64)</p>
+              </div>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              {winAssets.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => handleAssetDownload(a)}
+                  className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    a.arch === "x64" && a.name.endsWith(".exe")
+                      ? "border-transparent bg-invert-bg text-invert-fg hover:opacity-90"
+                      : "border-line-strong bg-bg text-ink hover:border-accent hover:bg-accent-soft"
+                  }`}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>
+                    Windows {a.arch === "arm64" ? "ARM64" : "x86-64"}{" "}
+                    ({a.name.endsWith(".msi") ? ".msi" : ".exe"})
+                  </span>
+                  <span className="opacity-70">{a.sizeFormatted}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* macOS */}
+          <div id="macos" className="fast-card p-6">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+                <Laptop className="h-4 w-4" />
+              </span>
+              <div>
+                <h3 className="font-display text-lg font-bold text-ink-strong">macOS</h3>
+                <p className="text-xs text-muted">Apple Silicon (M1–M4) &amp; Intel Macs</p>
+              </div>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              {macAssets.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => handleAssetDownload(a)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-invert-bg px-4 py-2 text-xs font-semibold text-invert-fg transition-opacity hover:opacity-90"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>macOS Intel &amp; Apple Silicon (.dmg)</span>
+                  <span className="opacity-75">{a.sizeFormatted}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Linux */}
+          <div id="linux" className="fast-card p-6">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+                <Terminal className="h-4 w-4" />
+              </span>
+              <div>
+                <h3 className="font-display text-lg font-bold text-ink-strong">Linux</h3>
+                <p className="text-xs text-muted">AppImage, Ubuntu/Debian (.deb), Fedora/RHEL (.rpm)</p>
+              </div>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              {linuxAssets.map((a) => {
+                const ext = a.name.endsWith(".AppImage")
+                  ? "AppImage"
+                  : a.name.endsWith(".deb")
+                    ? ".deb"
+                    : ".rpm";
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => handleAssetDownload(a)}
+                    className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                      a.arch === "x64" && a.name.endsWith(".AppImage")
+                        ? "border-transparent bg-invert-bg text-invert-fg hover:opacity-90"
+                        : "border-line-strong bg-bg text-ink hover:border-accent hover:bg-accent-soft"
+                    }`}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>
+                      Linux {a.arch === "arm64" ? "ARM64" : "x86-64"} ({ext})
+                    </span>
+                    <span className="opacity-70">{a.sizeFormatted}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Mobile */}
+          <div id="mobile" className="fast-card p-6">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+                <Smartphone className="h-4 w-4" />
+              </span>
+              <div>
+                <h3 className="font-display text-lg font-bold text-ink-strong">Phones &amp; Tablets</h3>
+                <p className="text-xs text-muted">Android 7+ APK and unsigned iOS/iPadOS IPA</p>
+              </div>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              {mobileAssets.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => handleAssetDownload(a)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-bg px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-accent hover:bg-accent-soft"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{a.platform === "android" ? "Android (.apk)" : "iOS Unsigned (.ipa)"}</span>
+                  <span className="opacity-70">{a.sizeFormatted}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. EXPANDABLE CHECKSUMS & RELEASE NOTES */}
+      <div className="fast-card overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAllChecksums((v) => !v)}
+          className="flex w-full items-center justify-between bg-bg-sunken/70 px-5 py-3.5 text-left transition-colors hover:bg-bg-sunken"
+        >
+          <span className="text-xs font-semibold text-ink-strong">
+            SHA-256 Checksums &amp; File Details ({activeRelease.assets.length} files for{" "}
+            {activeRelease.tagName})
+          </span>
+          <span className="font-mono text-xs text-accent-ink">
+            {showAllChecksums ? "Hide" : "Show"}
+          </span>
+        </button>
+
+        {showAllChecksums && (
+          <div className="divide-y divide-line">
+            {activeRelease.assets.map((asset) => (
+              <div
+                key={asset.id}
+                className="flex flex-col justify-between gap-3 px-5 py-3.5 sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <PlatformIcon platform={asset.platform} className="h-3.5 w-3.5 text-accent-ink" />
+                    <span className="font-mono text-xs font-semibold text-ink-strong">
+                      {asset.name}
+                    </span>
+                    <span className="text-xs text-muted">({asset.sizeFormatted})</span>
+                  </div>
+                  {asset.sha256 && (
+                    <p className="mt-1 truncate font-mono text-[11px] text-faint">
+                      SHA-256: {asset.sha256}
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {asset.sha256 && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopySha(asset.sha256!)}
+                      className="inline-flex items-center gap-1 rounded border border-line px-2.5 py-1 font-mono text-[10px] font-semibold text-muted hover:text-ink-strong"
+                    >
+                      {copiedSha === asset.sha256 ? (
+                        <>
+                          <Check className="h-3 w-3 text-success" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copy SHA-256</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleAssetDownload(asset)}
+                    className="inline-flex items-center gap-1.5 rounded bg-invert-bg px-3 py-1 font-mono text-[11px] font-semibold text-invert-fg hover:opacity-90"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Download</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {activeRelease.body && (
+        <div className="fast-card overflow-hidden">
+          <div className="border-b border-line bg-bg-sunken/70 px-5 py-3">
+            <span className="hud-label text-ink-strong">
+              Release Notes — {activeRelease.tagName}
+            </span>
+          </div>
+          <div className="p-5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted">
+            {activeRelease.body}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

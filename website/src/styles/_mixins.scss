@@ -1,0 +1,43 @@
+@mixin hud-label($size: 11px) {
+  font-family: var(--font-mono);
+  font-size: $size;
+  line-height: 1.25;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+@mixin glass-panel {
+  background-color: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+@mixin invert-action {
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+
+  &:hover {
+    background-color: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--ink-strong);
+  }
+}
+
+@mixin fast-scrollbar {
+  &::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: var(--bg-sunken);
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+    border-radius: 4px;
+
+    &:hover {
+      background: var(--muted);
+    }
+  }
+}

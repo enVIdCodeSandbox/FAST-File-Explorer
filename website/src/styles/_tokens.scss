@@ -1,0 +1,65 @@
+// Authentic FAST File Explorer Glass Light & Glass Dark color tokens
+$light-theme: (
+  color-scheme: light,
+  --bg: #f4f6f9,
+  --bg-raised: #ffffff,
+  --bg-sunken: #eaeef4,
+  --ink: #141821,
+  --ink-strong: #090b10,
+  --muted: #556070,
+  --faint: #7c8798,
+  --line: rgba(15, 23, 42, 0.1),
+  --line-strong: rgba(15, 23, 42, 0.22),
+  --accent: #0067c0,
+  --accent-ink: #0058a8,
+  --accent-soft: rgba(0, 103, 192, 0.1),
+  --invert-bg: #141821,
+  --invert-fg: #ffffff,
+  --danger: #c42b1c,
+  --success: #15803d,
+  --warning: #b45309,
+  --grid-dot: rgba(15, 23, 42, 0.08)
+);
+
+$dark-theme: (
+  color-scheme: dark,
+  --bg: #14171c,
+  --bg-raised: #1c2028,
+  --bg-sunken: #101217,
+  --ink: #eef2f6,
+  --ink-strong: #ffffff,
+  --muted: #98a4b3,
+  --faint: #677385,
+  --line: rgba(255, 255, 255, 0.09),
+  --line-strong: rgba(255, 255, 255, 0.2),
+  --accent: #4cc2ff,
+  --accent-ink: #6bd0ff,
+  --accent-soft: rgba(76, 194, 255, 0.12),
+  --invert-bg: #4cc2ff,
+  --invert-fg: #04131f,
+  --danger: #ff6b6b,
+  --success: #4ade80,
+  --warning: #ffb347,
+  --grid-dot: rgba(255, 255, 255, 0.07)
+);
+
+@mixin emit-theme($tokens) {
+  @each $key, $val in $tokens {
+    #{$key}: #{$val};
+  }
+}
+
+:root,
+:root[data-theme="dark"] {
+  @include emit-theme($dark-theme);
+}
+
+:root[data-theme="light"] {
+  @include emit-theme($light-theme);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    @include emit-theme($light-theme);
+  }
+}
