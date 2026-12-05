@@ -9,10 +9,11 @@
     "postbuild": "node scripts/copy-standalone.mjs",
     "start": "node .next/standalone/server.js",
     "typecheck": "tsc --noEmit",
-    "lint": "next lint"
+    "lint": "next lint",
+    "ncu": "npx npm-check-updates -u && npm install"
   },
   "dependencies": {
-    "lucide-react": "^1.87.0",
+    "lucide-react": "^1.88.0",
     "next": "^16.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
