@@ -88,7 +88,7 @@ export default async function RootLayout({
     name: SITE.name,
     applicationCategory: "UtilitiesApplication",
     operatingSystem: "Windows, macOS, Linux, Android, iOS",
-    softwareVersion: latest?.version || "39.17",
+    softwareVersion: latest?.version || "40.1",
     description: SITE.description,
     url: SITE.url,
     downloadUrl: absoluteUrl("/downloads"),

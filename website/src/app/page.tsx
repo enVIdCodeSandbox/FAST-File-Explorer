@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { fetchReleases } from "@/lib/releases";
 import { ExplorerShowcase } from "@/components/ExplorerShowcase";
+import { LiveVersionBadge } from "@/components/LiveVersionBadge";
 
 const EVERYDAY_FEATURES = [
   {
@@ -141,11 +142,7 @@ export default async function HomePage() {
               <span className="text-xs font-medium text-muted">
                 Free &amp; Open Source • Windows, macOS, Linux &amp; Mobile
               </span>
-              {latest && (
-                <span className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-ink">
-                  {latest.tagName}
-                </span>
-              )}
+              <LiveVersionBadge fallbackTag={latest?.tagName ?? null} />
             </div>
 
             <h1 className="font-display text-4xl font-extrabold tracking-tight text-ink-strong sm:text-6xl md:text-[62px] md:leading-[1.06]">
