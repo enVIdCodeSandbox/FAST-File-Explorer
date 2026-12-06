@@ -341,15 +341,16 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             }
             if let Some((entries, fresh)) = hit {
                 let is_remote_src = fast_core::remote::is_remote(&path);
-                // Revalidate in background unless it's a fresh remote/mobile cache hit within TTL.
-                if !is_remote_src || !fresh {
+                let skip_reval = source_kind != fast_core::foldercache::SourceKind::Local && fresh;
+                // Revalidate in background unless it's a fresh network/remote/mobile cache hit within TTL.
+                if !skip_reval {
                     let (st2, path2, shown) = (st.clone(), path.clone(), entries.clone());
                     st.pools.background_io().spawn(move || {
                         let fresh_res: Option<Vec<FileEntry>> = if is_remote_src {
                             crate::remote::list(&st2, &path2).ok().map(|l| (*l.entries).clone())
                         } else {
                             let p2 = PathBuf::from(&path2);
-                            st2.pools.active_io().install(|| entry::list_dir(&p2, show_hidden)).ok()
+                            entry::list_dir(&p2, show_hidden).ok()
                         };
                         let Some(fresh_vec) = fresh_res else {
                             if !is_remote_src {
@@ -400,16 +401,12 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                 (b.dir_batch_max, b.io_threads)
             };
             let par_threshold = if io_threads >= 8 { 128 } else { 512 };
-            st.pools
-                .active_io()
-                .install(|| {
-                    entry::list_dir_streaming_with(&p, show_hidden, &cancel, batch_max, par_threshold, &mut |e, pr| {
-                        emit_chunk(&at, e.to_vec(), pr)
-                    })
-                })
-                .map_err(err)?
+            entry::list_dir_streaming_with(&p, show_hidden, &cancel, batch_max, par_threshold, &mut |e, pr| {
+                emit_chunk(&at, e.to_vec(), pr)
+            })
+            .map_err(err)?
         } else {
-            st.pools.active_io().install(|| entry::list_dir(&p, show_hidden)).map_err(err)?
+            entry::list_dir(&p, show_hidden).map_err(err)?
         };
         let entries = Arc::new(entries);
         st.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&path));
@@ -650,6 +647,7 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
     let time_cap = std::time::Duration::from_millis(if intensity >= 75 { 140 } else { 70 });
     let started = std::time::Instant::now();
     let now = now_secs();
+    let drives = st.drives.read().clone();
     let mut warmed_bytes = 0usize;
     let mut flushed_any = false;
 
@@ -666,14 +664,19 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
             break;
         }
         let p = PathBuf::from(&path);
-        if st.listings.lock().contains(&p) || cache_off(st, &p) || on_network(st, &p) || !bg_ok(st, &p) {
+        let (src_kind, src_allowed) = cache_source_allowed(st, &path, &drives);
+        if st.listings.lock().contains(&p)
+            || !src_allowed
+            || matches!(src_kind, fast_core::foldercache::SourceKind::Server | fast_core::foldercache::SourceKind::Mobile)
+            || !bg_ok(st, &p)
+        {
             continue;
         }
         // Check the in-memory search index or Tier 2 disk cache first for minimal disk I/O.
         let indexed = st.index.read().direct_children(&p, show_hidden);
         let entries = match indexed {
             Some(v) => Ok(v),
-            None => st.pools.background_io().install(|| entry::list_dir(&p, show_hidden)),
+            None => entry::list_dir(&p, show_hidden),
         };
         if let Ok(entries) = entries {
             if entries.len() <= spec_max_entries {
@@ -688,7 +691,7 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
                     &path_str,
                     Arc::new(entries),
                     show_hidden,
-                    fast_core::foldercache::SourceKind::Local,
+                    src_kind,
                     now.max(0) as u64,
                     disk_on,
                     prio,
@@ -747,18 +750,39 @@ pub async fn list_dir_frontier_warm(state: State<'_, Shared>, path: String, max_
         }
 
         let intensity = st.budget.read().intensity;
+        let ttl_secs = advanced_u64(&st, "cache.tempTtlSecs", 600);
+        let disk_enabled = advanced_bool(&st, "cache.persistentListings", true);
+        let drives = st.drives.read().clone();
         let started = Instant::now();
         let mut out: Vec<Listing> = Vec::with_capacity(targets.len());
+        let mut bg_network_warm: Vec<String> = Vec::new();
         for t in targets {
             if started.elapsed() > std::time::Duration::from_millis(25) {
                 break;
             }
             let ts = t.to_string_lossy().into_owned();
-            if guard(&st, &ts).is_err() || cache_off(&st, &t) || on_network(&st, &t) {
+            let (src_kind, src_allowed) = cache_source_allowed(&st, &ts, &drives);
+            if guard(&st, &ts).is_err() || !src_allowed {
                 continue;
             }
             if let Some((ram, _)) = st.listings.lock().get_ram(&t, show_hidden, now_u64) {
                 out.push(listing_str(&ts, ram, true));
+                continue;
+            }
+            if disk_enabled {
+                if let Some((disk_entries, src, saved_at, _)) =
+                    fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &ts, show_hidden, ttl_secs, now_u64)
+                {
+                    let prio = listing_priority(&st, &ts, intensity, now_u64 as i64);
+                    st.listings.lock().put_with_priority(&ts, disk_entries.clone(), show_hidden, src, saved_at, false, prio);
+                    out.push(listing_str(&ts, disk_entries, true));
+                    continue;
+                }
+            }
+            if src_kind == fast_core::foldercache::SourceKind::Network {
+                if bg_network_warm.len() < 4 {
+                    bg_network_warm.push(ts);
+                }
                 continue;
             }
             if let Some(idx_entries) = st.index.read().direct_children(&t, show_hidden) {
@@ -792,6 +816,13 @@ pub async fn list_dir_frontier_warm(state: State<'_, Shared>, path: String, max_
                     out.push(listing_str(&ts, entries, true));
                 }
             }
+        }
+        if !bg_network_warm.is_empty() {
+            let st2 = st.clone();
+            let gen = VISIT_GEN.load(Ordering::Relaxed);
+            st.pools.background_io().spawn(move || {
+                prefetch_frontier(&st2, bg_network_warm, Some(gen));
+            });
         }
         Ok(out)
     })
@@ -1041,11 +1072,12 @@ pub async fn get_permissions(state: State<'_, Shared>, path: String) -> CmdResul
 pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<bool>, force_live: Option<bool>) -> CmdResult<FolderStats> {
     let st = state.inner().clone();
     blocking(move || {
-        // Measured by itself (not because the person pressed the button): never inside a place macOS would ask about.
-        if auto.unwrap_or(false) && !bg_ok(&st, Path::new(&path)) {
-            return Err("Not measured automatically: this folder is one macOS asks permission for.".to_string());
-        }
         let target = Path::new(&path);
+        // Never auto-walk recursive subtrees over network shares (can freeze multi-TB shares & saturate I/O)
+        // or protected macOS locations unless the user explicitly clicked Calculate/Refresh.
+        if auto.unwrap_or(false) && (!bg_ok(&st, target) || on_network(&st, target)) {
+            return Err("Not measured automatically on network or protected locations.".to_string());
+        }
         let now_u64 = now_secs().max(0) as u64;
         if !force_live.unwrap_or(false) {
             if let Some(cached) = st.folder_stats_cache.lock().get(target, now_u64, 180) {
@@ -1059,8 +1091,15 @@ pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<b
                 return Ok(indexed);
             }
         }
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut slot = st.stats_cancel.lock();
+            slot.store(true, Ordering::Relaxed);
+            *slot = cancel.clone();
+        }
         let threads = st.budget.read().index_threads;
-        let stats = st.pools.active_io().install(|| details::folder_stats(target, threads, None));
+        // Run recursive folder stats on background_io so multi-folder scans never starve interactive `list_dir`.
+        let stats = st.pools.background_io().install(|| details::folder_stats(target, threads, Some(&cancel)));
         if stats.complete && !cache_off(&st, target) {
             st.folder_stats_cache.lock().put(target, stats.clone(), now_u64);
             st.folder_sizes.lock().put(target, stats.total_bytes, stats.files, now_u64);

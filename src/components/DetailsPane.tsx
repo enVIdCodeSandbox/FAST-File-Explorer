@@ -440,6 +440,13 @@ function memoPut<V>(map: Map<string, V>, key: string, val: V): void {
   }
 }
 
+function isNetworkTarget(target: string | null, drives: Drive[], d?: Details | null): boolean {
+  if (!target) return false;
+  if (target.startsWith("\\\\") || target.startsWith("//")) return true;
+  if (d?.volume?.media === "network") return true;
+  return matchVolume(target, drives)?.media === "network";
+}
+
 function matchVolume(target: string, drives: Drive[]): Drive | null {
   const tk = dirKey(target);
   let best: Drive | null = null;
@@ -621,9 +628,9 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const autoSizes = !!settings && adv<boolean>(settings, "files.folderSizes");
   const autoKind = details?.kind;
   const autoPath = details?.path;
-  // Handle enabling "Show folder sizes" while already viewing an unmeasured folder.
+  // Handle enabling "Show folder sizes" while already viewing an unmeasured local folder.
   useEffect(() => {
-    if (!autoSizes || !target || autoPath !== target || autoKind !== "folder" || isRemote(target) || isArchiveLoc(target)) return;
+    if (!autoSizes || !target || autoPath !== target || autoKind !== "folder" || isRemote(target) || isArchiveLoc(target) || isNetworkTarget(target, drives, details)) return;
     if (stats !== null || statsInFlightFor.current === targetKey) return;
     let alive = true;
     statsInFlightFor.current = targetKey;
@@ -719,13 +726,15 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
         });
     };
 
+    const knownNetwork = isNetworkTarget(target, drives, memoD?.data ?? seed);
+
     const t = setTimeout(() => {
       let statsStartedInParallel = false;
       if (
         knownKind === "folder" &&
         !isRemote(target) &&
         !isArchiveLoc(target) &&
-        (isManual || autoSizes || !!memoS)
+        (isManual || (!knownNetwork && autoSizes) || !!memoS)
       ) {
         statsStartedInParallel = true;
         launchStats(target);
@@ -739,12 +748,13 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
           setDetailsState({ key: targetKey, data: d });
           setDetailsError(null);
           setMissingTarget(null);
+          const resolvedNetwork = isNetworkTarget(d.path, drives, d);
           if (
             !statsStartedInParallel &&
             d.kind === "folder" &&
             !isRemote(d.path) &&
             !isArchiveLoc(d.path) &&
-            (isManual || autoSizes || !!memoS)
+            (isManual || (!resolvedNetwork && autoSizes) || !!memoS)
           ) {
             launchStats(d.path);
           } else if (!statsStartedInParallel && isManual) {

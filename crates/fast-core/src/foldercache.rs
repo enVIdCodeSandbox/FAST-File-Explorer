@@ -650,6 +650,7 @@ mod tests {
         assert_eq!(source_kind("mtp://Phone/DCIM", &drives), SourceKind::Mobile);
         assert_eq!(source_kind("sftp://h/a", &drives), SourceKind::Server);
         assert_eq!(source_kind("\\\\nas\\share", &drives), SourceKind::Network);
+        assert_eq!(source_kind("Z:\\", &drives), SourceKind::Network);
         assert_eq!(source_kind("Z:\\movies", &drives), SourceKind::Network);
         assert_eq!(source_kind("C:\\Users", &drives), SourceKind::Local);
 
@@ -657,10 +658,15 @@ mod tests {
         let disk_dir = dir.path().join("listings");
         let mut fc = FolderCache::new(8, 300, Some(disk_dir.clone()), true, 64);
         let e = Arc::new(vec![mk_entry("x", 1)]);
+        fc.put_with("Z:\\", e.clone(), false, SourceKind::Network, 10, true);
         fc.put_with("/keep/a", e.clone(), false, SourceKind::Local, 10, true);
         fc.put_with("/drop/sub", e, false, SourceKind::Local, 10, true);
         let dirty = fc.take_dirty(10);
         flush_items_to_disk(&disk_dir, &dirty, 64 * 1024 * 1024).unwrap();
+        let (net_disk, net_src, _, net_fresh) = read_disk_entry(&disk_dir, "Z:\\", false, 300, 10).unwrap();
+        assert_eq!(net_src, SourceKind::Network);
+        assert!(net_fresh);
+        assert_eq!(net_disk.len(), 1);
         let gone = fc.remove_under(Path::new("/drop"));
         assert_eq!(gone, 1);
         assert!(read_disk_entry(&disk_dir, "/drop/sub", false, 300, 10).is_none());
