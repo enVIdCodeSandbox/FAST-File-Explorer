@@ -159,6 +159,42 @@ export function dropThumbCache(): void {
   failed.clear();
 }
 
+const normDir = (p: string) => p.replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
+
+/** Directory layer distance of a file's parent folder from `activeDir` (`null` if unrelated branch). */
+export function thumbDirDepth(filePath: string, activeDir: string): number | null {
+  const normFile = filePath.replace(/\\/g, "/");
+  const slash = normFile.lastIndexOf("/");
+  const parent = slash > 0 ? normFile.slice(0, slash).toLowerCase() : "";
+  const root = normDir(activeDir);
+  if (!parent || !root) return null;
+  if (parent === root) return 0;
+  if (parent.startsWith(`${root}/`)) {
+    const rel = parent.slice(root.length + 1);
+    return rel ? rel.split("/").filter(Boolean).length : 0;
+  }
+  if (root.startsWith(`${parent}/`)) {
+    const rel = root.slice(parent.length + 1);
+    return rel ? rel.split("/").filter(Boolean).length : 0;
+  }
+  return null;
+}
+
+/** Smart caching eviction: keep off-screen decoded thumbnails only up to `maxDepth` layers from `activeDir`. */
+export function pruneThumbsOutsideFrontier(activeDir: string, maxDepth: number): void {
+  if (!activeDir) return;
+  const depthCap = Math.max(0, Math.round(maxDepth));
+  for (const k of [...cache.keys()]) {
+    if (showing.has(k)) continue;
+    const sep = k.indexOf("|");
+    const filePath = sep > 0 ? k.slice(0, sep) : k;
+    const d = thumbDirDepth(filePath, activeDir);
+    if (d === null || d > depthCap) {
+      removeCacheKey(k);
+    }
+  }
+}
+
 export function noteThumbFailure(key: string): void {
   failed.set(key, Date.now());
   if (failed.size > MAX_FAILED) {

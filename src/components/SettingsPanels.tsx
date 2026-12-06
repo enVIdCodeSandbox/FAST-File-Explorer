@@ -1879,3 +1879,81 @@ export function DefaultFileManagerPanel() {
     </div>
   );
 }
+
+/** Pick specific folders whose thumbnails can be scraped quietly in the background. */
+export function ThumbBgDirsPanel() {
+  const settings = useStore((s) => s.settings)!;
+  const { updateSettings } = useStore.getState();
+  const [draft, setDraft] = useState("");
+  const raw = settings.advanced["thumbs.bgCacheDirs"];
+  const dirs: string[] = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+  const detached = (window as unknown as { __VIEW__?: string }).__VIEW__ === "settings";
+
+  const saveDirs = (next: string[]) =>
+    updateSettings((s) => {
+      if (next.length) s.advanced = { ...s.advanced, "thumbs.bgCacheDirs": next };
+      else {
+        const copy = { ...s.advanced };
+        delete copy["thumbs.bgCacheDirs"];
+        s.advanced = copy;
+      }
+    });
+
+  const addDir = (p: string) => {
+    const clean = p.trim();
+    if (!clean) return;
+    if (dirs.some((d) => samePlace(d, clean))) return;
+    saveDirs([...dirs, clean]);
+    setDraft("");
+  };
+
+  const browse = async () => {
+    if (detached) {
+      const r = await openDialog({ directory: true, multiple: false, title: "Choose folder for background thumbnails" });
+      if (typeof r === "string") addDir(r);
+      return;
+    }
+    const r = await pickFolder("Choose folder for background thumbnails", draft.trim() || undefined);
+    if (r) addDir(r);
+  };
+
+  return (
+    <div className="thumb-bg-dirs">
+      <div className="loc-pick">
+        <button type="button" className="secondary" onClick={() => void browse()}>
+          Choose folder…
+        </button>
+        <input
+          className="text-input"
+          value={draft}
+          placeholder="…or paste a folder path"
+          spellCheck={false}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addDir(draft);
+            }
+          }}
+        />
+        <button type="button" className="secondary" disabled={!draft.trim()} onClick={() => addDir(draft)}>
+          Add
+        </button>
+      </div>
+      {dirs.length > 0 ? (
+        <ul className="loc-rules" aria-label="Folders selected for background thumbnail scraping">
+          {dirs.map((d) => (
+            <li key={d}>
+              <code title={d}>{d}</code>
+              <button type="button" className="secondary" onClick={() => saveDirs(dirs.filter((x) => x !== d))}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">No specific folders added yet.</p>
+      )}
+    </div>
+  );
+}

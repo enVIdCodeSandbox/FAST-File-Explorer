@@ -24,7 +24,7 @@ import { PerfPresetsPanel, ProfilesPanel, ResourcesPanel, UiPresetsPanel } from 
 import { shouldShowBatteryWarning, useBatteryStatus } from "../util/battery";
 import { ActivityLogPanel } from "./ActivityLogPanel";
 import { MetricsSettingsSection } from "./Metrics";
-import { FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, StoragePanel, ThemeGallery } from "./SettingsPanels";
+import { FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, StoragePanel, ThemeGallery, ThumbBgDirsPanel } from "./SettingsPanels";
 
 function CacheEverythingWarning({ enabled }: { enabled: boolean }) {
   const [est, setEst] = useState<IndexMemoryEstimate | null>(null);
@@ -202,6 +202,8 @@ function ControlFor({ def }: { def: SettingDef }) {
       return <TransferMethodsPanel />;
     case "metrics":
       return <MetricsSettingsSection />;
+    case "thumbBgDirs":
+      return <ThumbBgDirsPanel />;
     case "menuItems": {
       const hidden = new Set(value as string[]);
       return (
@@ -407,7 +409,7 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
             <section key={name}>
               <h3>{t(name)}</h3>
               {defs.map((d) => {
-                const wide = ["css", "menuItems", "themes", "imports", "layout", "storage", "activityLog", "perfPresets", "uiPresets", "profiles", "resources", "locks", "deleteGuard", "macAccess", "methods", "metrics", "icons", "fontAreas"].includes(d.control.type);
+                const wide = ["css", "menuItems", "themes", "imports", "layout", "storage", "activityLog", "perfPresets", "uiPresets", "profiles", "resources", "locks", "deleteGuard", "macAccess", "methods", "metrics", "icons", "fontAreas", "thumbBgDirs"].includes(d.control.type);
                 const lockable = PRESET_CONTROLLED_KEYS.has(d.key);
                 const locked = lockable && !!settings && isSettingLocked(settings, d.key);
                 return (

@@ -181,6 +181,9 @@ pub struct AppState {
     pub thumb_gens: Mutex<HashMap<String, u64>>,
     /// Bumped each time a folder asks for its videos to be prepared; older runs stop.
     pub prewarm_generation: std::sync::atomic::AtomicU64,
+    /// Wake signal for the low-priority background thumbnail scraper.
+    pub thumb_bg_wake: Arc<tokio::sync::Notify>,
+    pub thumb_bg_gen: std::sync::atomic::AtomicU64,
     pub started: std::time::Instant,
     /// Lock-free timestamps of recent writes per cache bucket so Storage live monitoring only scans active caches.
     pub cache_activity: CacheActivity,

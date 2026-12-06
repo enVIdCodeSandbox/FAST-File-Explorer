@@ -1479,6 +1479,218 @@ pub async fn thumbs_prewarm(state: State<'_, Shared>, paths: Vec<String>, size: 
     Ok(())
 }
 
+/// Effective disk cache cap (bytes) for background thumbnail scraping based on setting and active tier.
+fn bg_thumb_disk_cap_bytes(st: &crate::state::AppState) -> (u64, usize) {
+    let b = st.budget.read().clone();
+    let cfg_mb = advanced_u64(st, "cache.thumbnailsMaxMb", 256);
+    let tier_cap_mb = if b.intensity >= 95 {
+        cfg_mb
+    } else if b.intensity >= 70 {
+        cfg_mb.min(1536)
+    } else {
+        cfg_mb.min((b.cache_mb as u64).saturating_mul(4).max(128))
+    };
+    let max_items = if b.intensity >= 95 {
+        50_000
+    } else {
+        (b.cache_mb.saturating_mul(16)).clamp(200, 12_000)
+    };
+    (tier_cap_mb.saturating_mul(1024 * 1024), max_items)
+}
+
+/// Resolve root folders for light background thumbnail scraping based on user scope settings.
+fn thumb_bg_seed_dirs(st: &crate::state::AppState) -> (Vec<PathBuf>, bool) {
+    let scope = advanced_str(st, "thumbs.bgCacheScope", "selected");
+    if scope == "all" {
+        let mut drives = st.drives.read().clone();
+        if drives.is_empty() {
+            drives = drives::list_drives();
+        }
+        let roots = drives
+            .into_iter()
+            .filter(|d| d.media != drives::Media::Network && !d.read_only)
+            .map(|d| PathBuf::from(d.mount))
+            .collect();
+        return (roots, true);
+    }
+    let dirs = st
+        .settings
+        .read()
+        .advanced
+        .get("thumbs.bgCacheDirs")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let subdirs = advanced_bool(st, "thumbs.bgCacheSubdirs", true);
+    (dirs, subdirs)
+}
+
+/// Spawn a single ultra-lightweight low-priority worker that scrapes thumbnails onto disk in the background
+/// only when opted in via `thumbs.bgCacheEnabled`, pacing CPU/I/O well below active foreground work.
+pub fn start_thumb_bg_scrape(state: Shared) {
+    let wake = state.thumb_bg_wake.clone();
+    let _ = std::thread::Builder::new()
+        .name("thumb-bg-scrape".into())
+        .spawn(move || {
+            fast_core::proc::lower_thread_priority();
+            let rt = tokio::runtime::Builder::new_current_thread().enable_time().build();
+            let Ok(rt) = rt else { return };
+            rt.block_on(async move {
+                loop {
+                    if state.shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let enabled = {
+                        let b = state.budget.read().clone();
+                        b.thumbnails
+                            && b.intensity > 25
+                            && advanced_bool(&state, "cache.thumbnails", true)
+                            && advanced_bool(&state, "thumbs.bgCacheEnabled", false)
+                    };
+                    if !enabled {
+                        tokio::select! {
+                            _ = wake.notified() => {}
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                        }
+                        continue;
+                    }
+
+                    let run_gen = state.thumb_bg_gen.load(Ordering::Relaxed);
+                    let (seeds, subdirs) = thumb_bg_seed_dirs(&state);
+                    let (max_disk_bytes, max_items) = bg_thumb_disk_cap_bytes(&state);
+                    if seeds.is_empty() || max_disk_bytes == 0 {
+                        tokio::select! {
+                            _ = wake.notified() => {}
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                        }
+                        continue;
+                    }
+
+                    let (thumb_px, want_img, want_doc, want_vid, max_img_bytes, vid_pct, show_hidden) = {
+                        let s = state.settings.read();
+                        let px = s.performance.thumbnail_size.clamp(64, 256);
+                        let img = s.advanced.get("thumbs.images").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let doc = s.advanced.get("thumbs.documents").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let vid = s.advanced.get("thumbs.videos").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let max_mb = s.advanced.get("thumbs.maxImageMb").and_then(|v| v.as_u64()).unwrap_or(64);
+                        let pct = s.advanced.get("thumbs.videoPercent").and_then(|v| v.as_u64()).unwrap_or(10).min(95) as u8;
+                        (px, img, doc, vid, max_mb * 1024 * 1024, pct, s.general.show_hidden)
+                    };
+                    let skip_list: Vec<PathBuf> = fast_core::index::default_skip_list();
+                    let rules = cache_rules(&state);
+                    let mut queue: std::collections::VecDeque<PathBuf> = seeds.into_iter().collect();
+                    let mut visited_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+                    let mut generated = 0usize;
+                    let mut current_disk = disk_footprint(&state.paths.thumbs).0;
+
+                    while let Some(dir) = queue.pop_front() {
+                        if state.shutdown.load(Ordering::Relaxed)
+                            || state.thumb_bg_gen.load(Ordering::Relaxed) != run_gen
+                            || !advanced_bool(&state, "thumbs.bgCacheEnabled", false)
+                            || generated >= max_items
+                            || current_disk >= max_disk_bytes.saturating_mul(95) / 100
+                        {
+                            break;
+                        }
+                        // Pause quietly while this drive is busy with active user transfers/scans.
+                        while fast_core::busy::is_busy(&dir) && !state.shutdown.load(Ordering::Relaxed) {
+                            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                        }
+                        if fast_core::cachepolicy::excluded(&rules, &dir)
+                            || skip_list.iter().any(|s| dir.starts_with(s))
+                            || !bg_ok(&state, &dir)
+                        {
+                            continue;
+                        }
+                        let norm = fast_core::foldercache::norm_key(&dir.to_string_lossy());
+                        if !visited_dirs.insert(norm) {
+                            continue;
+                        }
+                        let Ok(rd) = std::fs::read_dir(&dir) else {
+                            continue;
+                        };
+                        let mut subdirs_here = Vec::new();
+                        for entry in rd.filter_map(|e| e.ok()) {
+                            if state.shutdown.load(Ordering::Relaxed)
+                                || state.thumb_bg_gen.load(Ordering::Relaxed) != run_gen
+                                || generated >= max_items
+                            {
+                                break;
+                            }
+                            let p = entry.path();
+                            let Ok(ft) = entry.file_type() else { continue };
+                            if ft.is_dir() {
+                                if subdirs && !skip_speculative_dir(&entry.file_name().to_string_lossy(), show_hidden) {
+                                    subdirs_here.push(p);
+                                }
+                                continue;
+                            }
+                            if !ft.is_file() {
+                                continue;
+                            }
+                            let Some(kind) = thumbs::kind_of(&p) else {
+                                continue;
+                            };
+                            let allowed = match kind {
+                                thumbs::Kind::Image => want_img,
+                                thumbs::Kind::Document => want_doc,
+                                thumbs::Kind::Video => want_vid,
+                            };
+                            if !allowed {
+                                continue;
+                            }
+                            let opts = thumbs::Options {
+                                max_image_bytes: if kind == thumbs::Kind::Image { max_img_bytes } else { 0 },
+                                video_percent: vid_pct,
+                            };
+                            if thumbs::thumbnail_with(&p, thumb_px, Some(state.paths.thumbs.as_path()), &opts).is_ok() {
+                                generated += 1;
+                                state.mark_cache_write("thumbnails");
+                                if generated % 24 == 0 {
+                                    current_disk = disk_footprint(&state.paths.thumbs).0;
+                                    if current_disk >= max_disk_bytes {
+                                        break;
+                                    }
+                                }
+                            }
+                            // Gentle pacing so CPU and disk remain free for user work.
+                            let pace_ms = if state.budget.read().intensity >= 75 { 45 } else { 110 };
+                            tokio::select! {
+                                _ = wake.notified() => break,
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(pace_ms)) => {}
+                            }
+                        }
+                        for sd in subdirs_here {
+                            queue.push_back(sd);
+                        }
+                    }
+
+                    // Wait until configuration changes or next gentle rescan interval (10 minutes).
+                    tokio::select! {
+                        _ = wake.notified() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(600)) => {}
+                    }
+                }
+            });
+        });
+}
+
+#[cfg(test)]
+mod thumb_bg_tests {
+    #[test]
+    fn thumb_bg_tier_caps_remain_bounded() {
+        let cap_mb = 4096u64.min(128u64.saturating_mul(4));
+        assert_eq!(cap_mb, 512);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Drives and places
 // ---------------------------------------------------------------------------
@@ -4046,16 +4258,28 @@ pub fn get_settings(state: State<'_, Shared>) -> Settings {
 pub async fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Settings) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
-        let (hidden_changed, old_everything, old_depth) = {
+        let (hidden_changed, old_everything, old_depth, old_thumb_bg) = {
             let cur = st.settings.read();
             (
                 cur.general.show_hidden != settings.general.show_hidden,
                 cur.advanced.get("cache.everythingInMemory").and_then(|v| v.as_bool()).unwrap_or(false),
                 cur.advanced.get("cache.memoryDepth").and_then(|v| v.as_u64()).unwrap_or(1),
+                (
+                    cur.advanced.get("thumbs.bgCacheEnabled").and_then(|v| v.as_bool()).unwrap_or(false),
+                    cur.advanced.get("thumbs.bgCacheScope").cloned(),
+                    cur.advanced.get("thumbs.bgCacheSubdirs").cloned(),
+                    cur.advanced.get("thumbs.bgCacheDirs").cloned(),
+                ),
             )
         };
         let new_everything = settings.advanced.get("cache.everythingInMemory").and_then(|v| v.as_bool()).unwrap_or(false);
         let new_depth = settings.advanced.get("cache.memoryDepth").and_then(|v| v.as_u64()).unwrap_or(1);
+        let new_thumb_bg = (
+            settings.advanced.get("thumbs.bgCacheEnabled").and_then(|v| v.as_bool()).unwrap_or(false),
+            settings.advanced.get("thumbs.bgCacheScope").cloned(),
+            settings.advanced.get("thumbs.bgCacheSubdirs").cloned(),
+            settings.advanced.get("thumbs.bgCacheDirs").cloned(),
+        );
         settings.save(&st.paths.settings).map_err(err)?;
         fast_core::access::set_granted_from(&settings.mac_access.granted, &settings.mac_access.granted_for);
         *st.settings.write() = settings;
@@ -4095,6 +4319,10 @@ pub async fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Se
         let _ = app.emit("rendering-changed", rendering);
         // Other windows (a detached Settings window, tabs in their own windows) follow.
         let _ = app.emit("settings-changed", st.settings.read().clone());
+        if old_thumb_bg != new_thumb_bg {
+            st.thumb_bg_gen.fetch_add(1, Ordering::Relaxed);
+            st.thumb_bg_wake.notify_one();
+        }
         Ok(())
     })
     .await

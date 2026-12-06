@@ -142,6 +142,8 @@ pub fn run() {
                 prewarm_permits: RwLock::new(Arc::new(tokio::sync::Semaphore::new((budget.thumb_threads / 2).max(1)))),
                 thumb_gens: Mutex::new(HashMap::new()),
                 prewarm_generation: Default::default(),
+                thumb_bg_wake: Default::default(),
+                thumb_bg_gen: Default::default(),
                 drives: RwLock::new(session.drives.clone()),
                 devices: RwLock::new(Vec::new()),
                 shares: Default::default(),
@@ -206,6 +208,7 @@ pub fn run() {
             }
             commands::start_indexing(app.handle().clone(), state.clone());
             commands::start_drive_watch(app.handle().clone(), state.clone());
+            commands::start_thumb_bg_scrape(state.clone());
             commands::apply_transfer_limits(&state);
             update::start(app.handle(), state.clone());
             tasks::start(app.handle(), state.clone());

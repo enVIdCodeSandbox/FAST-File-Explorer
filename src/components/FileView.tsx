@@ -38,6 +38,7 @@ import { columnDef, hideColumn, moveColumn, moveColumnTo, showColumn, widthOf, t
 import { applyColumnFilters, columnFacets } from "../util/columnFilter";
 import { columnsPerFolder } from "../folderViews";
 import { ColumnFilter } from "./ColumnFilter";
+import { pruneThumbsOutsideFrontier } from "../util/thumbQueue";
 import { adv } from "../settings/advanced";
 import { closestIndex, nextText } from "../util/typeFind";
 import { taskFromSelection } from "./tasksUtil";
@@ -599,6 +600,9 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => {
     if (prewarmedKeysRef.current.path !== path) {
       prewarmedKeysRef.current = { path, keys: new Set() };
+      if (!adv<boolean>(settings, "cache.everythingInMemory")) {
+        pruneThumbsOutsideFrontier(path, adv<number>(settings, "thumbs.memoryDepth") ?? 1);
+      }
     }
     if ((!prewarmOn && !prewarmImgsOn) || isRemote(path) || isArchiveLoc(path) || !current?.entries.length) return;
     const delayMs = (budget?.intensity ?? 50) >= 90 ? 0 : 300;

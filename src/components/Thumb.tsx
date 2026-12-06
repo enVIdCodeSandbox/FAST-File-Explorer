@@ -86,6 +86,9 @@ export function Thumb({
 
   // Sync queue tuning & blob cache budget inside useEffect rather than mutating module state mid-render.
   useEffect(() => {
+    const thumbDepth = Math.max(0, Math.min(16, Math.round(adv<number>(settings, "thumbs.memoryDepth") ?? 1)));
+    const fullRam = adv<boolean>(settings, "cache.everythingInMemory");
+    const depthFactor = fullRam ? 8 : Math.max(1, Math.min(6, thumbDepth === 0 ? 1 : thumbDepth));
     setThumbPriority(priority);
     setThumbParallelism(parallelOverride || priorityParallelism(priority, threads));
     setThumbCacheSize(
@@ -94,16 +97,14 @@ export function Thumb({
         : intensity <= 15
           ? 64
           : intensity <= 35
-            ? 250
-            : cacheMb >= 2048
+            ? Math.min(250, 120 * depthFactor)
+            : fullRam && cacheMb >= 2048
               ? intensity >= 95
                 ? 25_000
                 : 8_000
-              : strong
-                ? 2_000
-                : 500,
+              : Math.min(strong ? 2_400 : 800, 300 * depthFactor),
     );
-  }, [enabled, priority, parallelOverride, threads, intensity, cacheMb, strong]);
+  }, [enabled, priority, parallelOverride, threads, intensity, cacheMb, strong, settings]);
 
   const ext = extensionOf(name);
   const device = isDevicePath(path);

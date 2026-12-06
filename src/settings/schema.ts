@@ -35,7 +35,8 @@ export type Control =
   | { type: "fontAreas" }
   | { type: "fontFamily"; fixedWidth?: boolean }
   | { type: "methods" }
-  | { type: "metrics" };
+  | { type: "metrics" }
+  | { type: "thumbBgDirs" };
 
 export interface SettingDef {
   /** Dotted path into the Settings object, e.g. "general.showHidden". */
@@ -279,6 +280,8 @@ export const SETTINGS: SettingDef[] = [
   { key: "terminal.defaultFolder", section: "Terminal", label: "Open terminal in", description: "Which folder the Open terminal button and shortcut use. The menu next to it can still pick another.", control: { type: "select", options: [{ value: "here", label: "The folder being viewed" }, { value: "home", label: "Your home folder" }] }, keywords: "start directory working folder" },
   { key: "terminal.useSelectedFolder", section: "Terminal", label: "Use the selected folder", description: "When exactly one folder is selected, open the terminal inside it.", control: toggle, keywords: "selection selected directory" },
   { key: "terminal.customCommand", section: "Terminal", label: "Custom command", description: "Replaces all the choices above with a command of your own. {path} stands for the folder, for example: alacritty --working-directory {path}. Leave empty to use the choices above.", control: { type: "text", placeholder: "Use the choices above" }, keywords: "custom launch command template path placeholder" },
+  // ---- Background thumbnail folders ----
+  { key: "advanced.thumbs.bgCacheDirs", section: "Thumbnails", alsoIn: ["Performance"], label: "Folders for background thumbnail caching", description: "Folders (and optionally their subfolders) whose thumbnails are quietly prepared in the background when Background thumbnail scope is set to Selected folders only.", control: { type: "thumbBgDirs" }, keywords: "thumbnail background cache folders directories scrape" },
 ];
 
 /** Advanced options appear in Settings like any other entry (and in search). */
@@ -291,7 +294,7 @@ const sectionOf = (d: (typeof ADVANCED)[number]) =>
 const alsoInOf = (key: string): string[] | undefined => {
   if (["ui.animations", "ui.animationLevel", "ui.customAnimations"].includes(key)) return ["Themes"];
   if (key.startsWith("cache.")) return ["Performance"];
-  if (["thumbs.parallel", "thumbs.priority", "thumbs.quality"].includes(key)) return ["Performance"];
+  if (["thumbs.parallel", "thumbs.priority", "thumbs.quality", "thumbs.memoryDepth", "thumbs.bgCacheEnabled", "thumbs.bgCacheScope", "thumbs.bgCacheSubdirs"].includes(key)) return ["Performance"];
   if (["perf.thumbDelayMs", "perf.overscanRows"].includes(key)) return ["Thumbnails", "Folder views"];
   return undefined;
 };
@@ -302,7 +305,13 @@ for (const d of ADVANCED) {
     d.warning ??
     (d.key === "cache.memoryDepth"
       ? "Increasing this above 1 caches exponentially more subdirectories in memory and may drastically increase system RAM usage."
-      : undefined);
+      : d.key === "thumbs.memoryDepth"
+        ? "Increasing this above 1 caches thumbnails for exponentially more subdirectories in memory and may drastically increase system RAM usage."
+        : d.key === "thumbs.bgCacheEnabled"
+          ? "Enabling background thumbnail caching for all directories will cause a significant disk space increase and is not recommended on lower-end devices."
+          : d.key === "thumbs.bgCacheScope"
+            ? "Caching all directories will cause a significant disk space increase for the app and is not recommended on lower-end devices."
+            : undefined);
   SETTINGS.push({
     key: `advanced.${d.key}`,
     section: sectionOf(d),

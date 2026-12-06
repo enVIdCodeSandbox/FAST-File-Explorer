@@ -4,11 +4,13 @@ import {
   bumpThumbGeneration,
   enqueueThumbJob,
   getCachedThumb,
+  pruneThumbsOutsideFrontier,
   rememberThumb,
   setScrollingFast,
   setThumbCacheSize,
   setThumbParallelism,
   setViewportRange,
+  thumbDirDepth,
   trimThumbCache,
 } from "./thumbQueue";
 
@@ -109,5 +111,21 @@ describe("thumbQueue", () => {
 
     setThumbCacheSize(0);
     expect(getCachedThumb("C:/c.jpg", 1, 64, 10)).toBeUndefined();
+  });
+
+  it("evicts decoded thumbnails beyond the configured folder depth frontier", () => {
+    expect(thumbDirDepth("C:/Photos/a.jpg", "C:/Photos")).toBe(0);
+    expect(thumbDirDepth("C:/Photos/2026/b.jpg", "C:/Photos")).toBe(1);
+    expect(thumbDirDepth("C:/Photos/2026/Jan/c.jpg", "C:/Photos")).toBe(2);
+
+    setThumbCacheSize(100);
+    rememberThumb("C:/Photos/a.jpg", 1, 64, 10, "blob:d0");
+    rememberThumb("C:/Photos/2026/b.jpg", 1, 64, 10, "blob:d1");
+    rememberThumb("C:/Photos/2026/Jan/c.jpg", 1, 64, 10, "blob:d2");
+    pruneThumbsOutsideFrontier("C:/Photos", 1);
+
+    expect(getCachedThumb("C:/Photos/a.jpg", 1, 64, 10)).toBe("blob:d0");
+    expect(getCachedThumb("C:/Photos/2026/b.jpg", 1, 64, 10)).toBe("blob:d1");
+    expect(getCachedThumb("C:/Photos/2026/Jan/c.jpg", 1, 64, 10)).toBeUndefined();
   });
 });

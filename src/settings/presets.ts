@@ -250,6 +250,8 @@ function perfPatch(l: Level): Patch {
     "advanced.thumbs.quality": l.thumbQuality ?? "normal",
     "advanced.thumbs.prewarmImages": l.prewarmImages ?? "auto",
     "advanced.thumbs.maxImageMb": l.maxImageMb ?? 64,
+    "advanced.thumbs.memoryDepth": 1,
+    "advanced.thumbs.bgCacheEnabled": false,
     "advanced.cache.thumbnails": l.thumbs,
     "advanced.cache.thumbnailsMaxMb": l.thumbDiskMb,
     "advanced.cache.usageSnapshots": l.keepUsage,
