@@ -73,7 +73,7 @@
 .m-app .analyzer-view .cs-trigger { height: 38px; }
 
 /* ---- Share dialog ------------------------------------------------------- */
-.share-dialog { width: min(520px, calc(100vw - 40px)); }
+.share-dialog { width: min(520px, calc(var(--vw, 100vw) - 40px)); }
 .share-options { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .share-options label { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 130px; }
 .share-options select { height: 28px; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-small); padding: 0 6px; }

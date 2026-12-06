@@ -222,7 +222,9 @@ export function useAppearance() {
     root.style.setProperty("--band-border-width", `${adv<number>(settings, "band.borderWidth")}px`);
     root.style.setProperty("--band-border-style", adv<string>(settings, "band.borderStyle"));
     const appScale = Math.max(50, Math.min(200, Number(adv<number>(settings, "ui.scale")) || 100));
-    root.style.zoom = appScale === 100 ? "" : String(appScale / 100);
+    const zoomFactor = appScale / 100;
+    root.style.zoom = appScale === 100 ? "" : String(zoomFactor);
+    root.style.setProperty("--app-zoom", String(zoomFactor));
     document.body.style.zoom = "";
     configureFormat({ units: adv<"decimal" | "binary" | "windows">(settings, "files.sizeUnits"), dates: adv<string>(settings, "files.dateFormat"), clock: adv<string>(settings, "files.clock") });
     configureSort({ natural: adv<boolean>(settings, "files.naturalSort"), caseSensitive: adv<boolean>(settings, "files.caseSensitive") });
