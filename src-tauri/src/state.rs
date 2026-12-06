@@ -194,6 +194,7 @@ pub struct AppState {
     /// Set during clean shutdown so long-lived background threads exit promptly.
     pub shutdown: AtomicBool,
     /// Set when the user explicitly clicks Quit from the tray menu (overrides keep_running_in_background).
+    #[cfg(desktop)]
     pub explicit_quit: AtomicBool,
     #[cfg(desktop)]
     pub terminal: crate::terminal::Bridge,

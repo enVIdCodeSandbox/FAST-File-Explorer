@@ -8,8 +8,10 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::State;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const FEATURE_FORM_URL: &str =
     "https://docs.google.com/forms/d/e/1FAIpQLSeMtCFnym2xtMBNciyjAmlghUFEGPhEw3aD5t9p4HYORRe8Zg/formResponse";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const FEATURE_FORM_FIELD: &str = "entry.864806109";
 pub const COOLDOWN_SECS: i64 = 24 * 60 * 60;
 const MAX_FEATURE_CHARS: usize = 8_000;
@@ -59,6 +61,7 @@ fn read_last_sent(file: &std::path::Path) -> Option<i64> {
         .and_then(|s| s.last_sent_at)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn write_last_sent(file: &std::path::Path, ts: i64) -> CmdResult<()> {
     fast_core::settings::write_json(file, &FeatureRequestState { last_sent_at: Some(ts) })
         .map_err(|e| e.to_string())
@@ -221,28 +224,29 @@ pub async fn feature_request_send(
         let payload = format_feature_payload(clean, include_metrics, &metrics, &excluded_metrics);
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        crate::crash::post_google_form(
-            FEATURE_FORM_URL,
-            FEATURE_FORM_FIELD,
-            &payload,
-            MAX_FEATURE_CHARS,
-            "FAST-File-Explorer-feedback",
-        )?;
+        {
+            crate::crash::post_google_form(
+                FEATURE_FORM_URL,
+                FEATURE_FORM_FIELD,
+                &payload,
+                MAX_FEATURE_CHARS,
+                "FAST-File-Explorer-feedback",
+            )?;
+            write_last_sent(&file, now)?;
+            let (can_send_after, next_after) = cooldown_check(Some(now), now);
+            Ok(FeatureRequestStatus {
+                can_send: can_send_after,
+                last_sent_at: Some(now),
+                next_allowed_at: next_after,
+                metrics,
+            })
+        }
 
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let _ = (payload, MAX_FEATURE_CHARS);
-            return Err("Feature request form submission is available on desktop builds.".into());
+            Err("Feature request form submission is available on desktop builds.".into())
         }
-
-        write_last_sent(&file, now)?;
-        let (can_send_after, next_after) = cooldown_check(Some(now), now);
-        Ok(FeatureRequestStatus {
-            can_send: can_send_after,
-            last_sent_at: Some(now),
-            next_allowed_at: next_after,
-            metrics,
-        })
     })
     .await
     .map_err(|e| e.to_string())?

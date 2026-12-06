@@ -140,6 +140,7 @@ pub fn run() {
                 started: std::time::Instant::now(),
                 cache_activity: Default::default(),
                 shutdown: AtomicBool::new(false),
+                #[cfg(desktop)]
                 explicit_quit: AtomicBool::new(false),
                 #[cfg(desktop)]
                 terminal: Default::default(),

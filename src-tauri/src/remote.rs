@@ -309,6 +309,7 @@ pub async fn remote_is_connected(state: State<'_, Shared>, location: String) -> 
 }
 
 /// Server credentials/options for a connected or opted-in saved SSH key (`ssh://user@host`).
+#[cfg(desktop)]
 pub fn server_for(st: &Shared, key: &str) -> Option<Server> {
     st.remotes.lock().get(key).map(|r| r.server.clone()).or_else(|| saved_ssh_server(st, key))
 }
