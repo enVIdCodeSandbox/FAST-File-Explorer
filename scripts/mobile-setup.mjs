@@ -14,7 +14,7 @@
 // iOS: shows the app's folder in the Files app, and lists the app under "Open in".
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -88,6 +88,18 @@ function android() {
   const paths = join(app, "src", "main", "res", "xml", "file_paths.xml");
   if (existsSync(paths)) edit(paths, (xml) => (xml.includes("<root-path") ? xml : xml.replace("</paths>", '  <root-path name="device" path="." />\n</paths>')));
 
+  // 3b. App icons from src-tauri/icons/android (replacing Tauri's default template icons).
+  const androidIcons = join(tauri, "icons", "android");
+  const androidRes = join(app, "src", "main", "res");
+  if (existsSync(androidIcons)) {
+    cpSync(androidIcons, androidRes, { recursive: true, force: true });
+    const anydpi = join(androidRes, "mipmap-anydpi-v26");
+    if (existsSync(join(anydpi, "ic_launcher.xml"))) {
+      cpSync(join(anydpi, "ic_launcher.xml"), join(anydpi, "ic_launcher_round.xml"), { force: true });
+    }
+    say("app icons copied from src-tauri/icons/android");
+  }
+
   // 4. Sign release builds with the key named in gen/android/keystore.properties, when there is one.
   const gradle = join(app, "build.gradle.kts");
   const changed = edit(gradle, (text) => {
@@ -137,6 +149,22 @@ function ios() {
     }
   }
   say(`Info.plist updated (${Object.keys(additions).join(", ")})`);
+
+  // App icons from src-tauri/icons/ios (replacing Tauri's default template icons).
+  const iosIcons = join(tauri, "icons", "ios");
+  if (existsSync(iosIcons)) {
+    const candidates = [
+      join(apple, "Assets.xcassets", "AppIcon.appiconset"),
+      join(apple, target, "Assets.xcassets", "AppIcon.appiconset"),
+    ];
+    const iconSet = candidates.find((d) => existsSync(d));
+    if (iconSet) {
+      cpSync(iosIcons, iconSet, { recursive: true, force: true });
+      say(`app icons copied to ${iconSet}`);
+    } else {
+      say("warning: AppIcon.appiconset not found in src-tauri/gen/apple");
+    }
+  }
 }
 
 const which = process.argv[2];
