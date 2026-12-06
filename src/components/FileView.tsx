@@ -43,6 +43,23 @@ import { peekInstantListing, putInstantListing, putInstantListingsBatch, saveBoo
 import { adv } from "../settings/advanced";
 import { closestIndex, nextText } from "../util/typeFind";
 import { taskFromSelection } from "./tasksUtil";
+
+/** Pure helper computing mobile touch row height & thumbnail/icon sizes by density tier. */
+export function mobileRowMetrics(
+  density: string | undefined,
+  customRow: number,
+  zoom: number,
+): { rowHeight: number; thumbPx: number; iconPx: number } {
+  const base = density === "ultraCompact" ? 46 : density === "compact" ? 58 : 74;
+  const thumbBase = density === "ultraCompact" ? 28 : density === "compact" ? 36 : 44;
+  const iconBase = density === "ultraCompact" ? 22 : density === "compact" ? 28 : 32;
+  const target = customRow > 0 ? Math.max(42, customRow) : base;
+  return {
+    rowHeight: Math.round(target * zoom),
+    thumbPx: Math.max(24, Math.round(thumbBase * zoom)),
+    iconPx: Math.max(18, Math.round(iconBase * zoom)),
+  };
+}
 import { LockedCard } from "./Locks";
 import { MacAccessHelp } from "./MacAccess";
 import { grantMobileConsent, isMobileConsented, isMobilePath, mobileDeviceRoot } from "../util/mobileConsent";
@@ -794,7 +811,8 @@ export function FileView({ path }: { path: string }) {
   // A phone shows two lines of the name under an icon, so its tiles are a little taller.
   const tileH = tileLayout.h + (mobile ? 20 : 0);
   const detailsIcon = Math.round((ultraCompact ? Math.min(baseUiIcon, 14) : baseUiIcon) * zoom);
-  const rowHeight = details ? (mobile ? Math.max(56, customRow) : Math.max(detailsIcon + (ultraCompact ? 4 : 6), Math.round((customRow > 0 ? customRow : ultraCompact ? 21 : compact ? 26 : 34) * zoom))) : tileH;
+  const mobileRow = mobileRowMetrics(settings.appearance.density, customRow, zoom);
+  const rowHeight = details ? (mobile ? mobileRow.rowHeight : Math.max(detailsIcon + (ultraCompact ? 4 : 6), Math.round((customRow > 0 ? customRow : ultraCompact ? 21 : compact ? 26 : 34) * zoom))) : tileH;
   const headerHeight = details && !mobile ? (ultraCompact ? 24 : 28) : 0;
   // On a phone the icons spread to fill the row instead of leaving a gap on the right.
   const tileW = mobile && !details ? Math.floor((width - 16) / columnsPerRow) : tileLayout.w;
@@ -2004,7 +2022,7 @@ export function FileView({ path }: { path: string }) {
                     return (
                       <div key={e.name} className="file-row m-row" data-alt={(row.index & 1) === 1 || undefined} data-dir={e.isDir || undefined} style={{ transform: `translateY(${row.start}px)`, height: rowHeight }} {...itemProps(e, row.index)}>
                         <span className="m-check" aria-hidden="true"><Icon name="check" size={14} /></span>
-                        <span className="m-thumb"><Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={40} iconSize={30} view="small" rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} /></span>
+                        <span className="m-thumb"><Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={mobileRow.thumbPx} iconSize={mobileRow.iconPx} view="small" rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} /></span>
                         <span className="m-text">
                           {nameCell(e)}
                           <span className="m-meta">

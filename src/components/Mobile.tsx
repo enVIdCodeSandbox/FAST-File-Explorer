@@ -531,6 +531,16 @@ export function MobileApp({ location, overlays }: { location: string; overlays: 
     const r = ev.currentTarget.getBoundingClientRect();
     const common: MenuItem[] = [
       { id: "m-hidden", label: "Show hidden files", checked: settings.general.showHidden, separatorBefore: true, run: () => updateSettings((x) => void (x.general.showHidden = !x.general.showHidden)) },
+      {
+        id: "m-density",
+        label: "Row spacing",
+        icon: "list",
+        children: [
+          { id: "m-dens-expanded", label: "Expanded (comfortable)", checked: settings.appearance.density === "comfortable", run: () => updateSettings((x) => void (x.appearance.density = "comfortable")) },
+          { id: "m-dens-compact", label: "Compact", checked: settings.appearance.density === "compact", run: () => updateSettings((x) => void (x.appearance.density = "compact")) },
+          { id: "m-dens-ultra", label: "Ultra-compact", checked: settings.appearance.density === "ultraCompact", run: () => updateSettings((x) => void (x.appearance.density = "ultraCompact")) },
+        ],
+      },
       { id: "m-transfers", label: "Transfers", icon: "forward", run: () => useStore.setState({ transfersOpen: true }) },
       { id: "m-notices", label: "Recent actions", icon: "info", run: () => useStore.setState({ noticesOpen: true, unreadNotices: 0 }) },
       { id: "m-metrics", label: "Metrics & telemetry", icon: "chart", run: () => useStore.getState().openMetrics() },
@@ -622,7 +632,7 @@ export function MobileApp({ location, overlays }: { location: string; overlays: 
   );
 
   return (
-    <div className="app m-app" data-phone={chrome} data-os={os} data-root={atRoot || undefined} data-selecting={selecting || undefined}>
+    <div className="app m-app" data-phone={chrome} data-os={os} data-density={settings.appearance.density} data-root={atRoot || undefined} data-selecting={selecting || undefined}>
       {atRoot ? (
         <header className="m-top m-top-root">
           {chrome === "google" ? (
@@ -642,7 +652,7 @@ export function MobileApp({ location, overlays }: { location: string; overlays: 
           )}
         </header>
       ) : (
-        <header className="m-top">
+        <header className="m-top m-top-folder">
           <div className="m-bar">
             <button className="m-back" aria-label={`Back to ${backLabel}`} onClick={() => void stepBack(roots)}>
               <Icon name={chrome === "google" ? "back" : "chevron"} size={chrome === "google" ? 20 : 18} />
@@ -650,24 +660,24 @@ export function MobileApp({ location, overlays }: { location: string; overlays: 
             </button>
             {searching ? (
               searchField(loc.kind === "folder" ? `Search in ${title}` : "Search", true)
-            ) : chrome === "samsung" && crumbsRow ? (
-              crumbsRow
             ) : (
               <h1 className="m-title">{title}</h1>
             )}
-            {(loc.kind === "folder" || loc.kind === "search") && (
-              <button className="m-icon-button" aria-label={searching ? "Close search" : "Search"} onClick={() => setSearching((v) => !v)}>
-                <Icon name={searching ? "close" : "search"} size={20} />
-              </button>
-            )}
-            {loc.kind === "folder" && chrome === "google" && (
-              <button className="m-icon-button" aria-label={asList ? "Show as a grid" : "Show as a list"} onClick={() => setViewLevel(asList ? 3 : 0)}>
-                <Icon name={asList ? "grid" : "list"} size={20} />
-              </button>
-            )}
-            {menuButton}
+            <div className="m-bar-actions">
+              {(loc.kind === "folder" || loc.kind === "search") && (
+                <button className="m-icon-button" aria-label={searching ? "Close search" : "Search"} onClick={() => setSearching((v) => !v)}>
+                  <Icon name={searching ? "close" : "search"} size={19} />
+                </button>
+              )}
+              {loc.kind === "folder" && (
+                <button className="m-icon-button" aria-label={asList ? "Show as a grid" : "Show as a list"} title={asList ? "Grid view" : "List view"} onClick={() => setViewLevel(asList ? 3 : 0)}>
+                  <Icon name={asList ? "grid" : "list"} size={19} />
+                </button>
+              )}
+              {menuButton}
+            </div>
           </div>
-          {chrome !== "samsung" && crumbsRow}
+          {crumbsRow}
         </header>
       )}
 
