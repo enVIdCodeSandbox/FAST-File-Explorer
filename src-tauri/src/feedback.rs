@@ -8,10 +8,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::State;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const FEATURE_FORM_URL: &str =
     "https://docs.google.com/forms/d/e/1FAIpQLSeMtCFnym2xtMBNciyjAmlghUFEGPhEw3aD5t9p4HYORRe8Zg/formResponse";
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const FEATURE_FORM_FIELD: &str = "entry.864806109";
 pub const COOLDOWN_SECS: i64 = 24 * 60 * 60;
 const MAX_FEATURE_CHARS: usize = 8_000;
@@ -61,7 +59,6 @@ fn read_last_sent(file: &std::path::Path) -> Option<i64> {
         .and_then(|s| s.last_sent_at)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn write_last_sent(file: &std::path::Path, ts: i64) -> CmdResult<()> {
     fast_core::settings::write_json(file, &FeatureRequestState { last_sent_at: Some(ts) })
         .map_err(|e| e.to_string())
