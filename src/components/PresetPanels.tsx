@@ -25,6 +25,11 @@ import { PerfSlider } from "./PerfSlider";
 import { ask, promptText, useStore } from "../store";
 import { formatSize } from "../util/format";
 import { Icon } from "./Icons";
+import { dropThumbCache } from "./Thumb";
+import { clearFolderFillCache } from "../util/folderFill";
+import { forgetSniffed } from "../util/sniffCache";
+import { clearOpenerCache } from "../util/opener";
+import { clearSessionSizes } from "./FileView";
 
 const systemDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
 
@@ -382,8 +387,16 @@ export function ResourcesPanel() {
   const release = async () => {
     setBusy(true);
     try {
+      dropThumbCache();
+      clearFolderFillCache();
+      forgetSniffed();
+      clearOpenerCache();
+      clearSessionSizes();
+      useStore.getState().trimMemory("all");
       const [before, after] = await api.compactMemory();
-      showToast(before > after ? `Gave back ${formatSize(before - after)} of memory.` : "There was nothing more to give back right now.");
+      const refreshed = await api.resourceUsage().catch(() => null);
+      if (refreshed) setNow(refreshed);
+      showToast(before > after ? `Gave back ${formatSize(before - after)} of memory.` : "Caches cleared and memory trimmed.");
     } catch (e) {
       showToast(String(e));
     } finally {

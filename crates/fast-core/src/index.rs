@@ -529,6 +529,42 @@ impl Index {
         sizes
     }
 
+    /// Return a compact shallow copy keeping only nodes up to `max_depth` directory layers below each root
+    /// (`0` = roots only, `1` = roots + immediate children). Preserves pre-order and all arena offsets.
+    pub fn shallow(&self, max_depth: usize) -> Index {
+        if self.nodes.is_empty() {
+            return Index { built_at: self.built_at, truncated: self.truncated, ..Default::default() };
+        }
+        let mut depths = vec![0usize; self.nodes.len()];
+        let mut remap = vec![NO_PARENT; self.nodes.len()];
+        let mut out = Index {
+            built_at: self.built_at,
+            truncated: self.truncated || max_depth < 64,
+            ..Default::default()
+        };
+        for i in 0..self.nodes.len() {
+            let n = &self.nodes[i];
+            let d = if n.parent == NO_PARENT { 0 } else { depths[n.parent as usize] + 1 };
+            depths[i] = d;
+            if d > max_depth {
+                continue;
+            }
+            let new_parent = if n.parent == NO_PARENT { NO_PARENT } else { remap[n.parent as usize] };
+            if n.parent != NO_PARENT && new_parent == NO_PARENT {
+                continue;
+            }
+            let new_id = out.push(new_parent, self.name(i as u32), n.flags, n.size, n.mtime);
+            remap[i] = new_id;
+            if new_parent == NO_PARENT {
+                out.roots.push(new_id);
+            }
+        }
+        out.nodes.shrink_to_fit();
+        out.names.shrink_to_fit();
+        out.lower.shrink_to_fit();
+        out
+    }
+
     pub fn save(&self, file: &Path) -> Result<()> {
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir).map_err(|e| CoreError::io(dir, e))?;
@@ -800,5 +836,36 @@ pub(crate) mod tests {
         assert!(names.contains(&"readme.md"));
         assert!(names.contains(&"reports"));
         assert!(idx.direct_children(&p.join("notes.txt"), true).is_none());
+    }
+
+    #[test]
+    fn shallow_keeps_only_nodes_within_max_depth() {
+        let d = sample_tree();
+        let p = d.path();
+        let idx = Index::scan(&[p.to_path_buf()], &ScanOptions { threads: 1, ..Default::default() });
+
+        let s0 = idx.shallow(0);
+        assert_eq!(s0.len(), 1);
+        assert!(s0.find_path(p).is_some());
+        assert!(s0.find_path(&p.join("docs")).is_none());
+
+        let s1 = idx.shallow(1);
+        assert_eq!(s1.len(), 4); // root + docs + photos + notes.txt
+        assert!(s1.find_path(&p.join("docs")).is_some());
+        assert!(s1.find_path(&p.join("notes.txt")).is_some());
+        assert!(s1.find_path(&p.join("docs/readme.md")).is_none());
+
+        let s2 = idx.shallow(2);
+        assert!(s2.find_path(&p.join("docs/readme.md")).is_some());
+        assert!(s2.find_path(&p.join("docs/reports")).is_some());
+        assert!(s2.find_path(&p.join("docs/reports/q2-report.pdf")).is_none());
+        same_as_shallow_offsets(&s2);
+    }
+
+    fn same_as_shallow_offsets(idx: &Index) {
+        for id in 0..idx.len() as u32 {
+            let off = idx.node(id).lower_off as usize;
+            assert_eq!(idx.node_at_lower_offset(off), id);
+        }
     }
 }

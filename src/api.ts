@@ -1118,6 +1118,7 @@ export const api = {
   openDeviceInSystem: (open: string) => invoke<void>("open_device_in_system", { open }),
   knownFolders: () => invoke<{ label: string; path: string }[]>("known_folders"),
   indexStatus: () => invoke<IndexStatus>("index_status"),
+  indexMemoryEstimate: () => invoke<IndexMemoryEstimate>("index_memory_estimate"),
   reindex: () => invoke<void>("reindex"),
   search: (query: string, scope: string | null, id: number) => invoke<SearchResponse>("search", { query, scope, id }),
   analysisSnapshot: (path: string) => invoke<AnalysisResult | null>("analysis_snapshot", { path }),
@@ -1338,6 +1339,16 @@ export interface FolderSize {
   files: number;
   /** False when the scan hit its limit: the size is a minimum. */
   complete: boolean;
+}
+
+export interface IndexMemoryEstimate {
+  diskBytes: number;
+  totalEntries: number;
+  estimatedFullRamBytes: number;
+  inMemoryBytes: number;
+  inMemoryEntries: number;
+  systemTotalBytes: number;
+  systemPercent: number;
 }
 
 export interface UpdateLatest {

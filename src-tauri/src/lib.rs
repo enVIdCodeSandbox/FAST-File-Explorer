@@ -430,6 +430,7 @@ pub fn run() {
             commands::open_device_in_system,
             commands::known_folders,
             commands::index_status,
+            commands::index_memory_estimate,
             commands::reindex,
             commands::search,
             commands::analysis_snapshot,

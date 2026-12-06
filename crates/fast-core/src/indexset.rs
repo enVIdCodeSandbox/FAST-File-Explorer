@@ -67,6 +67,9 @@ impl IndexSet {
     pub fn is_empty(&self) -> bool {
         self.parts.iter().all(|p| p.is_empty())
     }
+    pub fn shallow(&self, max_depth: usize) -> IndexSet {
+        IndexSet { parts: self.parts.iter().map(|p| Arc::new(p.shallow(max_depth))).collect() }
+    }
     pub fn memory_bytes(&self) -> usize {
         self.parts.iter().map(|p| p.memory_bytes()).sum()
     }

@@ -20,6 +20,7 @@ export interface AdvDef {
   group: string;
   label: string;
   description?: string;
+  warning?: string;
   control: AdvControl;
   default: boolean | number | string;
 }
@@ -154,6 +155,8 @@ export const ADVANCED: AdvDef[] = [
   yn(true, "cache.predictions", "Privacy and caches", "Learn which folders you open next", "Used to prepare folders early. Off: nothing is recorded."),
   yn(true, "cache.hardware", "Privacy and caches", "Save this computer's hardware details", "About opens at once from the saved copy instead of reading the hardware and drives every time."),
   num(24, "cache.hardwareMaxAgeHours", "Privacy and caches", "Saved hardware details count as current for", 0, 8760, "hours", "After this About reads them again. 0 never expires them (use Read again now)."),
+  num(1, "cache.memoryDepth", "Privacy and caches", "Directory layers to cache in memory", 0, 16, "layers", "Smart memory caching keeps only this many folder layers down from each open level in RAM (default: 1 layer down). All visited and indexed directories remain cached on disk."),
+  yn(false, "cache.everythingInMemory", "Privacy and caches", "Cache everything in memory", "Off (recommended): keeps only the active directory layers in RAM while storing the full search index and listings on disk. On: loads everything indexed so far straight into system memory."),
   num(256, "cache.tempMaxFolders", "Privacy and caches", "Temporary folder cache depth (folders back)", 16, 4096, "folders", "How many recently opened folders are kept hot in memory for instant Back/Forward navigation."),
   num(600, "cache.tempTtlSecs", "Privacy and caches", "Temporary folder cache lifetime", 30, 86400, "s", "How long a temporary in-memory folder listing stays fresh before quietly refreshing."),
   yn(true, "cache.persistentListings", "Privacy and caches", "Keep long-term folder listings on disk", "Saves folder listings into long-term storage so revisiting folders or restarting opens at once while changes write back to cache."),

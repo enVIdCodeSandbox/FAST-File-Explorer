@@ -6,8 +6,9 @@ import { useT } from "../i18n";
 import { About } from "./About";
 import { Docs } from "./Docs";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api } from "../api";
+import { api, type IndexMemoryEstimate } from "../api";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { formatCount, formatSize } from "../util/format";
 import { IconsPanel } from "./IconPicker";
 import { isSettingLocked, PRESET_CONTROLLED_KEYS, RENDERING_LOCKED_KEYS, toggleSettingLock } from "../settings/presets";
 import { SECTIONS, SETTINGS, getSetting, setSetting, type SettingDef } from "../settings/schema";
@@ -24,6 +25,25 @@ import { shouldShowBatteryWarning, useBatteryStatus } from "../util/battery";
 import { ActivityLogPanel } from "./ActivityLogPanel";
 import { MetricsSettingsSection } from "./Metrics";
 import { FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, StoragePanel, ThemeGallery } from "./SettingsPanels";
+
+function CacheEverythingWarning({ enabled }: { enabled: boolean }) {
+  const [est, setEst] = useState<IndexMemoryEstimate | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void api.indexMemoryEstimate().then((r) => alive && setEst(r)).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [enabled]);
+  const estText = est && est.estimatedFullRamBytes > 0
+    ? ` Estimated RAM impact based on what has been indexed so far (${formatCount(est.totalEntries)} items): ~${formatSize(est.estimatedFullRamBytes)} (${est.systemPercent.toFixed(1)}% of installed memory), right into RAM${enabled ? ` — ${formatSize(est.inMemoryBytes)} currently in memory` : ""}.`
+    : " No full drive index has been saved yet; once indexing completes, enabling this will load the entire index straight into RAM.";
+  return (
+    <span className="setting-warning" role="note">
+      ⚠ WARNING: Enabling this may eat up a significant chunk of system memory.{estText}
+    </span>
+  );
+}
 
 function ControlFor({ def }: { def: SettingDef }) {
   const t = useT();
@@ -409,6 +429,9 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
                         )}
                       </span>
                       {d.description && <span className="muted">{t(d.description)}</span>}
+                      {d.key === "advanced.cache.everythingInMemory" && (
+                        <CacheEverythingWarning enabled={!!settings && getSetting(settings, d.key) === true} />
+                      )}
                       {d.warning && <span className="setting-warning" role="note">⚠ {t(d.warning)}</span>}
                       {d.batteryWarning && shouldShowBatteryWarning(battery.onBattery, d.batteryWarnAlways, !!settings && getSetting(settings, d.key) === true) && (
                         <span className="setting-warning" role="note">⚠ {t(d.batteryWarning)}</span>

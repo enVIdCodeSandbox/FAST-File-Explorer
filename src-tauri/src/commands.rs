@@ -441,16 +441,30 @@ fn listing_priority(st: &Shared, path: &str, intensity: u8, now: i64) -> f64 {
 
 fn trim_listings_smart(st: &Shared, keep: usize) {
     if keep == 0 {
+        let dirty = st.listings.lock().take_all_dirty();
+        if !dirty.is_empty() && advanced_bool(st, "cache.persistentListings", true) {
+            let max_bytes = st.listings.lock().disk_max_bytes;
+            let _ = fast_core::foldercache::flush_items_to_disk(&st.paths.folder_cache, &dirty, max_bytes);
+        }
         st.listings.lock().trim_ram(0);
         return;
     }
+    let everything = advanced_bool(st, "cache.everythingInMemory", false);
+    let depth = advanced_u64(st, "cache.memoryDepth", 1).clamp(0, 16) as usize;
     let now = now_secs();
     let smart_on = st.budget.read().intensity < 95 && advanced_bool(st, "cache.predictions", true);
-    if !smart_on {
+    let active_roots: Vec<String> = st
+        .watch_sets
+        .lock()
+        .values()
+        .flatten()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if everything {
         st.listings.lock().trim_ram(keep);
         return;
     }
-    let boosted: std::collections::HashMap<String, f64> = {
+    let boosted: std::collections::HashMap<String, f64> = if smart_on {
         let p = st.predictor.lock();
         p.top_cache_targets(None, 128, now)
             .into_iter()
@@ -459,8 +473,10 @@ fn trim_listings_smart(st: &Shared, keep: usize) {
                 (fast_core::foldercache::norm_key(&dir), sc)
             })
             .collect()
+    } else {
+        Default::default()
     };
-    st.listings.lock().trim_ram_with_scores(keep, |path| {
+    st.listings.lock().trim_ram_with_frontier(keep, &active_roots, depth, |path| {
         let k = fast_core::foldercache::norm_key(path);
         boosted.get(&k).copied().unwrap_or(0.0)
     });
@@ -492,7 +508,7 @@ fn child_dir_path(parent: &Path, name: &str) -> String {
     parent.join(name).to_string_lossy().into_owned()
 }
 
-/// Collect the accessible frontier around `dir` (parent + accessible immediate child folders + predictions),
+/// Collect the accessible frontier around `dir` (parent + child folders down `depth` layers + predictions),
 /// ordered so highest-affinity destinations and lightweight direct neighbors warm first.
 fn gather_frontier_targets(
     st: &Shared,
@@ -502,27 +518,26 @@ fn gather_frontier_targets(
     show_hidden: bool,
     now: i64,
 ) -> Vec<String> {
+    let depth = advanced_u64(st, "cache.memoryDepth", 1).clamp(0, 16) as usize;
+    let everything = advanced_bool(st, "cache.everythingInMemory", false);
     let cur = Path::new(to);
     let mut out: Vec<String> = Vec::with_capacity(limit.min(32));
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen.insert(fast_core::foldercache::norm_key(to));
 
-    let mut push_unique = |cand: &str, list: &mut Vec<String>| {
+    let mut push_unique = |cand: &str, list: &mut Vec<String>| -> bool {
         if list.len() >= limit {
-            return;
+            return false;
         }
         let k = fast_core::foldercache::norm_key(cand);
         if seen.insert(k) {
             list.push(cand.to_string());
+            return true;
         }
+        false
     };
 
-    // 1. Direct navigation predictions from `to`.
-    for pred in direct_preds {
-        push_unique(pred, &mut out);
-    }
-
-    // 2. Immediate parent folder (Back/Up action).
+    // 1. Immediate parent folder (Back/Up action).
     if let Some(parent) = cur.parent() {
         let p_str = parent.to_string_lossy();
         if !p_str.is_empty() && p_str != to {
@@ -530,37 +545,66 @@ fn gather_frontier_targets(
         }
     }
 
-    // 3. Every lightweight subdirectory immediately accessible from `to`, ordered by learned affinity.
-    let known_entries = st
-        .listings
-        .lock()
-        .peek_ram(cur)
-        .or_else(|| st.index.read().direct_children(cur, show_hidden).map(Arc::new));
-    if let Some(entries) = known_entries {
-        let mut children: Vec<(String, f64)> = {
-            let p = st.predictor.lock();
-            entries
-                .iter()
-                .filter(|e| e.is_dir && !skip_speculative_dir(&e.name, show_hidden))
-                .take(limit.saturating_mul(3).max(24))
-                .map(|e| {
-                    let full = child_dir_path(cur, &e.name);
-                    let score = p.folder_priority(&full, Some(to), now);
-                    (full, score)
-                })
-                .collect()
-        };
-        children.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        for (child, _) in children {
-            if out.len() >= limit {
-                break;
+    // 2. Direct navigation predictions from `to`.
+    for pred in direct_preds {
+        push_unique(pred, &mut out);
+    }
+
+    // 3. Subdirectories up to `depth` layers down (default 1 layer down) ordered by learned affinity.
+    if depth > 0 || everything {
+        let max_d = if everything { 4 } else { depth.min(6) };
+        let mut queue: std::collections::VecDeque<(String, usize)> = std::collections::VecDeque::new();
+        queue.push_back((to.to_string(), 0));
+        let disk_on = advanced_bool(st, "cache.persistentListings", true);
+        let ttl_secs = advanced_u64(st, "cache.tempTtlSecs", 600);
+        let now_u64 = now.max(0) as u64;
+
+        while let Some((dir_str, d)) = queue.pop_front() {
+            if out.len() >= limit || d >= max_d {
+                continue;
             }
-            push_unique(&child, &mut out);
+            let dir_p = Path::new(&dir_str);
+            let known_entries = st
+                .listings
+                .lock()
+                .peek_ram(dir_p)
+                .or_else(|| {
+                    if disk_on {
+                        fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &dir_str, show_hidden, ttl_secs, now_u64)
+                            .map(|(e, _, _, _)| e)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| st.index.read().direct_children(dir_p, show_hidden).map(Arc::new));
+            let Some(entries) = known_entries else { continue };
+            let mut children: Vec<(String, f64)> = {
+                let p = st.predictor.lock();
+                entries
+                    .iter()
+                    .filter(|e| e.is_dir && !skip_speculative_dir(&e.name, show_hidden))
+                    .take(limit.saturating_mul(2).max(16))
+                    .map(|e| {
+                        let full = child_dir_path(dir_p, &e.name);
+                        let score = p.folder_priority(&full, Some(&dir_str), now);
+                        (full, score)
+                    })
+                    .collect()
+            };
+            children.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            for (child, _) in children {
+                if out.len() >= limit {
+                    break;
+                }
+                if push_unique(&child, &mut out) && d + 1 < max_d {
+                    queue.push_back((child, d + 1));
+                }
+            }
         }
     }
 
-    // 4. Fill remaining room with top global profile targets (skip on God tier unless sparse).
-    if out.len() < limit {
+    // 4. Fill remaining room with top global profile targets.
+    if out.len() < limit && depth > 0 {
         let globals = st.predictor.lock().top_cache_targets(Some(to), limit, now);
         for g in globals {
             if out.len() >= limit {
@@ -589,6 +633,7 @@ pub async fn prefetch(state: State<'_, Shared>, paths: Vec<String>) -> CmdResult
 }
 
 fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>) {
+    fast_core::proc::lower_thread_priority();
     let show_hidden = st.settings.read().general.show_hidden;
     let (limit, intensity, ram_mb) = {
         let b = st.budget.read();
@@ -597,13 +642,15 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
     if limit == 0 || ram_mb == 0 {
         return;
     }
+    let disk_on = advanced_bool(st, "cache.persistentListings", true);
     // Keep speculative folder warming lightweight even on top tiers: avoid holding giant dirs or choking I/O.
     let spec_max_entries: usize = if intensity >= 75 { 4_000 } else { 1_500 };
     let spec_bytes_cap: usize = (ram_mb.saturating_mul(1024 * 1024) / 3).max(256 * 1024);
-    let time_cap = std::time::Duration::from_millis(if intensity >= 75 { 180 } else { 80 });
+    let time_cap = std::time::Duration::from_millis(if intensity >= 75 { 140 } else { 70 });
     let started = std::time::Instant::now();
     let now = now_secs();
     let mut warmed_bytes = 0usize;
+    let mut flushed_any = false;
 
     for path in paths.into_iter().take(limit) {
         if st.shutdown.load(Ordering::Relaxed) || !st.budget.read().prefetch {
@@ -621,7 +668,7 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
         if st.listings.lock().contains(&p) || cache_off(st, &p) || on_network(st, &p) || !bg_ok(st, &p) {
             continue;
         }
-        // Check the in-memory search index first for zero disk I/O.
+        // Check the in-memory search index or Tier 2 disk cache first for minimal disk I/O.
         let indexed = st.index.read().direct_children(&p, show_hidden);
         let entries = match indexed {
             Some(v) => Ok(v),
@@ -642,11 +689,16 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
                     show_hidden,
                     fast_core::foldercache::SourceKind::Local,
                     now.max(0) as u64,
-                    false,
+                    disk_on,
                     prio,
                 );
+                flushed_any |= disk_on;
             }
         }
+        std::thread::yield_now();
+    }
+    if flushed_any {
+        schedule_folder_cache_flush(st);
     }
 }
 
@@ -1701,6 +1753,145 @@ fn part_file(st: &Shared, root: &Path) -> PathBuf {
     st.paths.index.join(format!("{h:016x}.bin"))
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct IndexRootDiskMeta {
+    entries: usize,
+    memory_bytes: usize,
+    disk_bytes: u64,
+    built_at: i64,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexMemoryEstimate {
+    pub disk_bytes: u64,
+    pub total_entries: usize,
+    pub estimated_full_ram_bytes: u64,
+    pub in_memory_bytes: u64,
+    pub in_memory_entries: usize,
+    pub system_total_bytes: u64,
+    pub system_percent: f32,
+}
+
+static INDEX_META_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+fn read_index_meta(st: &crate::state::AppState) -> std::collections::BTreeMap<String, IndexRootDiskMeta> {
+    let _g = INDEX_META_LOCK.lock();
+    std::fs::read(st.paths.index.join("meta.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn record_index_part_meta(st: &crate::state::AppState, root: &Path, idx: &Index, file: &Path) {
+    let _g = INDEX_META_LOCK.lock();
+    let meta_path = st.paths.index.join("meta.json");
+    let mut map: std::collections::BTreeMap<String, IndexRootDiskMeta> = std::fs::read(&meta_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let disk_bytes = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+    map.insert(
+        root.to_string_lossy().into_owned(),
+        IndexRootDiskMeta {
+            entries: idx.len(),
+            memory_bytes: idx.memory_bytes(),
+            disk_bytes,
+            built_at: idx.built_at,
+        },
+    );
+    let _ = fast_core::settings::write_json(&meta_path, &map);
+}
+
+fn remove_index_part_meta_under(st: &crate::state::AppState, rule: &Path) {
+    let _g = INDEX_META_LOCK.lock();
+    let meta_path = st.paths.index.join("meta.json");
+    let Ok(bytes) = std::fs::read(&meta_path) else { return };
+    let Ok(mut map) = serde_json::from_slice::<std::collections::BTreeMap<String, IndexRootDiskMeta>>(&bytes) else {
+        return;
+    };
+    let r = rule.to_string_lossy().into_owned();
+    let before = map.len();
+    map.retain(|k, _| !fast_core::cachepolicy::is_under(Path::new(k), &r));
+    if map.len() != before {
+        let _ = fast_core::settings::write_json(&meta_path, &map);
+    }
+}
+
+fn summarize_index_disk(st: &crate::state::AppState) -> (u64, usize, u64) {
+    let meta = read_index_meta(st);
+    let mut total_entries = 0usize;
+    let mut est_ram = 0u64;
+    let mut disk_sum = 0u64;
+    if !meta.is_empty() {
+        for m in meta.values() {
+            total_entries = total_entries.saturating_add(m.entries);
+            est_ram = est_ram.saturating_add(m.memory_bytes as u64);
+            disk_sum = disk_sum.saturating_add(m.disk_bytes);
+        }
+    }
+    let actual_disk = std::fs::read_dir(&st.paths.index)
+        .ok()
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
+                .filter_map(|e| e.metadata().ok().map(|m| m.len()))
+                .sum::<u64>()
+        })
+        .unwrap_or(0);
+    if actual_disk > 0 && est_ram == 0 {
+        // Fallback when meta.json does not exist yet: bincode size is ~87% of in-memory arena+nodes.
+        est_ram = actual_disk.saturating_mul(115) / 100;
+        total_entries = (actual_disk / 96) as usize;
+    }
+    let idx_mem = st.index.read().memory_bytes() as u64;
+    let idx_len = st.index.read().len();
+    (
+        actual_disk.max(disk_sum),
+        total_entries.max(idx_len),
+        est_ram.max(idx_mem),
+    )
+}
+
+#[tauri::command]
+pub async fn index_memory_estimate(state: State<'_, Shared>) -> CmdResult<IndexMemoryEstimate> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let (disk_bytes, total_entries, estimated_full_ram_bytes) = summarize_index_disk(&st);
+        let (in_memory_bytes, in_memory_entries) = {
+            let idx = st.index.read();
+            (idx.memory_bytes() as u64, idx.len())
+        };
+        let sys = resources::snapshot();
+        let system_total_bytes = sys.total_ram_mb.saturating_mul(1024 * 1024);
+        let system_percent = if system_total_bytes > 0 {
+            (estimated_full_ram_bytes as f64 / system_total_bytes as f64 * 100.0) as f32
+        } else {
+            0.0
+        };
+        Ok(IndexMemoryEstimate {
+            disk_bytes,
+            total_entries,
+            estimated_full_ram_bytes,
+            in_memory_bytes,
+            in_memory_entries,
+            system_total_bytes,
+            system_percent,
+        })
+    })
+    .await
+}
+
+fn keep_index_in_ram(st: &crate::state::AppState, idx: Index) -> Index {
+    if advanced_bool(st, "cache.everythingInMemory", false) {
+        idx
+    } else {
+        let depth = advanced_u64(st, "cache.memoryDepth", 1).clamp(0, 16) as usize;
+        idx.shallow(depth.min(4))
+    }
+}
+
 /// Scan the drives and swap each one in as soon as it is done, so search can
 /// use the first drive while the others are still being read. Drives are read
 /// side by side (they are usually separate disks), within the thread budget.
@@ -1709,6 +1900,7 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     if st.index_busy.swap(true, Ordering::SeqCst) {
         return;
     }
+    fast_core::proc::lower_thread_priority();
     *st.drives.write() = drives::list_drives();
     let roots = index_roots(st);
     // A drive that went away takes its index with it.
@@ -1720,15 +1912,22 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     publish_index_status(app, st, "scanning");
     let budget = st.budget.read().clone();
     let speed = advanced_str(st, "cache.indexSpeed", "balanced");
+    let everything = advanced_bool(st, "cache.everythingInMemory", false);
     let scaled_threads = match speed.as_str() {
         "gentle" => 1,
-        "fast" => budget.index_threads.max(2),
-        "max" => budget.index_threads.max(budget.io_threads).max(4),
-        _ => budget.index_threads.max(1),
+        "fast" => budget.index_threads.clamp(1, 4),
+        "max" => budget.index_threads.max(budget.io_threads).max(2),
+        _ => budget.index_threads.clamp(1, 2),
     };
-    let workers = scaled_threads.min(roots.len().max(1)).min(4);
+    let workers = scaled_threads.min(roots.len().max(1)).min(if speed == "max" { 4 } else { 2 });
     let per_root_threads = (scaled_threads / workers).max(1);
-    let cap = budget.index_max_entries;
+    let cap = if everything && budget.index_max_entries == 0 {
+        0
+    } else if budget.index_max_entries == 0 {
+        0
+    } else {
+        budget.index_max_entries
+    };
     let per_root_cap = if cap == 0 { 0 } else { (cap / roots.len().max(1)).max(cap / 3) };
     st.cache_activity.index_scan_progress.store(0, Ordering::Relaxed);
     st.cache_activity.index_scan_bytes.store(0, Ordering::Relaxed);
@@ -1736,30 +1935,39 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                if st.shutdown.load(Ordering::Relaxed) {
-                    break;
+            scope.spawn(|| {
+                fast_core::proc::lower_thread_priority();
+                loop {
+                    if st.shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(root) = roots.get(i) else { break };
+                    let idx = Index::scan(
+                        std::slice::from_ref(root),
+                        &ScanOptions {
+                            threads: per_root_threads,
+                            max_entries: per_root_cap,
+                            cancel: Some(&st.shutdown),
+                            skip: index_skip(st),
+                            progress: Some(&st.cache_activity.index_scan_progress),
+                            progress_bytes: Some(&st.cache_activity.index_scan_bytes),
+                        },
+                    );
+                    let pf = part_file(st, root);
+                    let _ = idx.save(&pf);
+                    record_index_part_meta(st, root, &idx, &pf);
+                    let ram_idx = keep_index_in_ram(st, idx);
+                    {
+                        let mut w = st.index.write();
+                        *w = Arc::new(w.with_part(Arc::new(ram_idx)));
+                    }
+                    if !everything {
+                        fast_core::proc::trim_memory();
+                    }
+                    st.mark_cache_write("index");
+                    publish_index_status(app, st, "scanning");
                 }
-                let i = next.fetch_add(1, Ordering::SeqCst);
-                let Some(root) = roots.get(i) else { break };
-                let idx = Index::scan(
-                    std::slice::from_ref(root),
-                    &ScanOptions {
-                        threads: per_root_threads,
-                        max_entries: per_root_cap,
-                        cancel: Some(&st.shutdown),
-                        skip: index_skip(st),
-                        progress: Some(&st.cache_activity.index_scan_progress),
-                        progress_bytes: Some(&st.cache_activity.index_scan_bytes),
-                    },
-                );
-                let _ = idx.save(&part_file(st, root));
-                {
-                    let mut w = st.index.write();
-                    *w = Arc::new(w.with_part(Arc::new(idx)));
-                }
-                st.mark_cache_write("index");
-                publish_index_status(app, st, "scanning");
             });
         }
     });
@@ -1835,22 +2043,56 @@ fn run_index_updates(app: AppHandle, st: Shared) {
 
         if !dirs.is_empty() && dirs.len() <= INDEX_MAX_FOLDERS {
             let skip = index_skip(&st);
+            let everything = advanced_bool(&st, "cache.everythingInMemory", false);
             let mut changed = false;
             // Parents first, so a refreshed parent does not undo work on a child's entry.
             let mut dirs = dirs;
             dirs.sort();
-            for dir in dirs {
-                if cache_off(&st, &dir) || !bg_ok(&st, &dir) {
-                    continue;
+            if everything {
+                for dir in dirs {
+                    if cache_off(&st, &dir) || !bg_ok(&st, &dir) {
+                        continue;
+                    }
+                    let set = st.index.read().clone();
+                    let Some(part) = set.parts().iter().find(|p| p.covers(&dir) && p.find_path(&dir).is_some()).cloned() else { continue };
+                    let Some(updated) = part.refreshed_dir(&dir, &skip) else { continue };
+                    let root = part.roots.first().map(|&r| PathBuf::from(part.name(r))).unwrap_or_default();
+                    let mut w = st.index.write();
+                    *w = Arc::new(w.with_part(Arc::new(updated)));
+                    unsaved.insert(root);
+                    changed = true;
                 }
-                let set = st.index.read().clone();
-                let Some(part) = set.parts().iter().find(|p| p.covers(&dir) && p.find_path(&dir).is_some()).cloned() else { continue };
-                let Some(updated) = part.refreshed_dir(&dir, &skip) else { continue };
-                let root = part.roots.first().map(|&r| PathBuf::from(part.name(r))).unwrap_or_default();
-                let mut w = st.index.write();
-                *w = Arc::new(w.with_part(Arc::new(updated)));
-                unsaved.insert(root);
-                changed = true;
+            } else {
+                // Keep shallow RAM in sync without overwriting full on-disk drive indexes.
+                let roots = index_roots(&st);
+                for root in roots {
+                    let matching: Vec<PathBuf> = dirs
+                        .iter()
+                        .filter(|d| d.starts_with(&root) && !cache_off(&st, d) && bg_ok(&st, d))
+                        .cloned()
+                        .collect();
+                    if matching.is_empty() {
+                        continue;
+                    }
+                    let pf = part_file(&st, &root);
+                    let Ok(mut full_part) = Index::load(&pf) else { continue };
+                    let mut part_changed = false;
+                    for dir in matching {
+                        if let Some(updated) = full_part.refreshed_dir(&dir, &skip) {
+                            full_part = updated;
+                            part_changed = true;
+                        }
+                    }
+                    if part_changed {
+                        let _ = full_part.save(&pf);
+                        record_index_part_meta(&st, &root, &full_part, &pf);
+                        let ram_part = keep_index_in_ram(&st, full_part);
+                        let mut w = st.index.write();
+                        *w = Arc::new(w.with_part(Arc::new(ram_part)));
+                        changed = true;
+                    }
+                    fast_core::proc::trim_memory();
+                }
             }
             if changed {
                 st.mark_cache_write("index");
@@ -1862,7 +2104,9 @@ fn run_index_updates(app: AppHandle, st: Shared) {
             let set = st.index.read().clone();
             for root in unsaved.drain() {
                 if let Some(part) = set.parts().iter().find(|p| p.roots.first().map(|&r| p.name(r) == root.to_string_lossy()) == Some(true)) {
-                    let _ = part.save(&part_file(&st, &root));
+                    let pf = part_file(&st, &root);
+                    let _ = part.save(&pf);
+                    record_index_part_meta(&st, &root, part, &pf);
                 }
             }
             last_save = std::time::Instant::now();
@@ -1884,6 +2128,7 @@ fn load_saved_index(app: &AppHandle, st: &Shared) {
         publish_index_status(app, st, "idle");
         return;
     }
+    let everything = advanced_bool(st, "cache.everythingInMemory", false);
     publish_index_status(app, st, "loading");
     // Older versions kept one file for everything.
     if let Some(dir) = st.paths.index.parent() {
@@ -1891,25 +2136,32 @@ fn load_saved_index(app: &AppHandle, st: &Shared) {
     }
     *st.drives.write() = drives::list_drives();
     let roots = index_roots(st);
-    std::thread::scope(|scope| {
-        for root in &roots {
-            scope.spawn(|| {
-                let Ok(idx) = Index::load(&part_file(st, root)) else { return };
-                // Only trust a file that really is this drive's index.
-                if idx.roots.first().map(|&r| idx.name(r) == root.to_string_lossy()) != Some(true) {
-                    return;
-                }
-                {
-                    let mut w = st.index.write();
-                    if max_entries > 0 && w.len() >= max_entries {
-                        return;
-                    }
-                    *w = Arc::new(w.with_part(Arc::new(idx)));
-                }
-                publish_index_status(app, st, "loading");
-            });
+    let existing_meta = read_index_meta(st);
+    for root in &roots {
+        let pf = part_file(st, root);
+        if !everything && existing_meta.contains_key(&root.to_string_lossy().into_owned()) && advanced_u64(st, "cache.memoryDepth", 1) == 0 {
+            // Memory depth 0 and meta known: keep index completely on disk until searched.
+            continue;
         }
-    });
+        let Ok(idx) = Index::load(&pf) else { continue };
+        // Only trust a file that really is this drive's index.
+        if idx.roots.first().map(|&r| idx.name(r) == root.to_string_lossy()) != Some(true) {
+            continue;
+        }
+        record_index_part_meta(st, root, &idx, &pf);
+        let ram_idx = keep_index_in_ram(st, idx);
+        {
+            let mut w = st.index.write();
+            if everything && max_entries > 0 && w.len() >= max_entries {
+                break;
+            }
+            *w = Arc::new(w.with_part(Arc::new(ram_idx)));
+        }
+        if !everything {
+            fast_core::proc::trim_memory();
+        }
+        publish_index_status(app, st, "loading");
+    }
     let has_index = !st.index.read().is_empty();
     publish_index_status(app, st, if has_index { "ready" } else { "idle" });
 }
@@ -2003,17 +2255,48 @@ pub async fn search(app: AppHandle, state: State<'_, Shared>, query: String, sco
         };
         let scope_path = scope.map(PathBuf::from);
         let set = st.index.read().clone();
+        let everything = advanced_bool(&st, "cache.everythingInMemory", false);
 
-        let (hits, live_roots): (Vec<Hit>, Vec<PathBuf>) = st.pools.active_io().install(|| match &scope_path {
-            Some(p) if set.covers(p) => (set.search(&q, Some(p), include_hidden, limit), vec![]),
-            Some(p) => (vec![], vec![p.clone()]),
-            None => {
-                let pending = index_roots(&st).into_iter().filter(|r| !set.has_root_for(r)).collect();
-                (set.search(&q, None, include_hidden, limit), pending)
-            }
-        });
+        let (hits, mut disk_parts, mut live_roots): (Vec<Hit>, Vec<PathBuf>, Vec<PathBuf>) =
+            st.pools.active_io().install(|| match &scope_path {
+                Some(p) if everything && set.covers(p) => (set.search(&q, Some(p), include_hidden, limit), vec![], vec![]),
+                Some(p) => {
+                    let initial = if set.covers(p) { set.search(&q, Some(p), include_hidden, limit) } else { vec![] };
+                    let mut matching_pfs = Vec::new();
+                    if !everything {
+                        for r in index_roots(&st) {
+                            if p.starts_with(&r) {
+                                let pf = part_file(&st, &r);
+                                if pf.is_file() {
+                                    matching_pfs.push(pf);
+                                }
+                            }
+                        }
+                    }
+                    if matching_pfs.is_empty() {
+                        (initial, vec![], vec![p.clone()])
+                    } else {
+                        (initial, matching_pfs, vec![])
+                    }
+                }
+                None => {
+                    let mut pfs = Vec::new();
+                    let mut missing = Vec::new();
+                    for r in index_roots(&st) {
+                        if everything && set.has_root_for(&r) {
+                            continue;
+                        }
+                        let pf = part_file(&st, &r);
+                        if !everything && pf.is_file() {
+                            pfs.push(pf);
+                        } else if !set.has_root_for(&r) {
+                            missing.push(r);
+                        }
+                    }
+                    (set.search(&q, None, include_hidden, limit), pfs, missing)
+                }
+            });
         // Folders with caching off are not in the index, so they are searched live.
-        let mut live_roots = live_roots;
         for r in cache_rules(&st) {
             let rp = PathBuf::from(&r);
             let wanted = match &scope_path {
@@ -2026,18 +2309,19 @@ pub async fn search(app: AppHandle, state: State<'_, Shared>, query: String, sco
             }
         }
         let hits: Vec<Hit> = if st.locks.read().is_empty() { hits } else { hits.into_iter().filter(|h| !is_locked(&st, &h.path)).collect() };
+        let (_, disk_total_entries, _) = summarize_index_disk(&st);
         let mut response = SearchResponse {
             hits,
             source: "index",
-            complete: !set.truncated(),
+            complete: !set.truncated() && disk_parts.is_empty(),
             searching: false,
             elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
-            searched_entries: set.len(),
+            searched_entries: set.len().max(disk_total_entries),
         };
-        if live_roots.is_empty() || q.is_empty() {
+        if (live_roots.is_empty() && disk_parts.is_empty()) || q.is_empty() {
             return Ok(response);
         }
-        response.source = "live";
+        response.source = if live_roots.is_empty() { "index" } else { "live" };
         response.complete = false;
         response.searching = true;
 
@@ -2046,13 +2330,39 @@ pub async fn search(app: AppHandle, state: State<'_, Shared>, query: String, sco
         std::thread::Builder::new()
             .name("live-search".into())
             .spawn(move || {
+                let mut base = 0usize;
+                for pf in disk_parts.drain(..) {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Ok(idx) = Index::load(&pf) {
+                        base += idx.len();
+                        let scope_ref = scope_path.as_deref().filter(|sp| idx.covers(sp));
+                        if scope_path.is_none() || scope_ref.is_some() {
+                            let part_hits = idx.search(&q, scope_ref, include_hidden, limit);
+                            let filtered: Vec<Hit> = if st_live.locks.read().is_empty() {
+                                part_hits
+                            } else {
+                                part_hits.into_iter().filter(|h| !is_locked(&st_live, &h.path)).collect()
+                            };
+                            if !filtered.is_empty() && !cancel.load(Ordering::Relaxed) {
+                                let _ = app.emit("search-hits", SearchBatch { id, hits: filtered, scanned: base, done: false });
+                            }
+                        } else if let Some(sp) = scope_path.as_deref() {
+                            if sp.is_dir() && !live_roots.iter().any(|l| l == sp) {
+                                live_roots.push(sp.to_path_buf());
+                            }
+                        }
+                        drop(idx);
+                        fast_core::proc::trim_memory();
+                    }
+                }
                 let opts = fast_core::search::LiveOptions {
                     threads,
                     include_hidden,
                     cancel: &cancel,
                     skip: fast_core::index::default_skip_list(),
                 };
-                let mut base = 0usize;
                 for root in &live_roots {
                     let seen = fast_core::search::live_search(root, &q, &opts, |hits, so_far| {
                         let hits: Vec<Hit> = if st_live.locks.read().is_empty() { hits } else { hits.into_iter().filter(|h| !is_locked(&st_live, &h.path)).collect() };
@@ -3559,19 +3869,28 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
     let changed = old != budget;
     if changed {
         let entering = budget.background && !old.background;
+        let everything = advanced_bool(st, "cache.everythingInMemory", false);
+        let mem_depth = advanced_u64(st, "cache.memoryDepth", 1).clamp(0, 16) as usize;
         let temp_max = advanced_u64(st, "cache.tempMaxFolders", budget.listing_cache_dirs as u64) as usize;
         let temp_ttl = advanced_u64(st, "cache.tempTtlSecs", 600);
         let disk_on = advanced_bool(st, "cache.persistentListings", true);
         let disk_mb = advanced_u64(st, "cache.persistentListingsMaxMb", 256) as usize;
-        let ram_dirs = if budget.listing_cache_dirs == 0 {
-            0
+        let ram_dirs = if budget.listing_cache_dirs == 0 || mem_depth == 0 && !everything {
+            if budget.listing_cache_dirs == 0 { 0 } else { 8 }
+        } else if everything {
+            temp_max.max(budget.listing_cache_dirs)
         } else {
             temp_max.min(budget.listing_cache_dirs)
+        };
+        let ram_budget_mb = if everything {
+            budget.cache_mb / 2
+        } else {
+            (budget.listing_cache_ram_mb * mem_depth.clamp(1, 4)).min(budget.cache_mb.max(1))
         };
         let persistent_mb = if budget.cache_mb <= 16 { 0 } else { disk_mb };
         {
             let mut listings = st.listings.lock();
-            listings.set_ram_budget_bytes(budget.listing_cache_ram_mb.saturating_mul(1024 * 1024));
+            listings.set_ram_budget_bytes(ram_budget_mb.saturating_mul(1024 * 1024));
             listings.configure(ram_dirs, temp_ttl, disk_on && persistent_mb > 0, persistent_mb);
         }
 
@@ -3613,7 +3932,7 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
                 let (app2, st2) = (app.clone(), st.clone());
                 st.pools.background_io().spawn(move || {
                     load_saved_index(&app2, &st2);
-                    if st2.budget.read().background_indexing && st2.index.read().is_empty() {
+                    if st2.budget.read().background_indexing && st2.index.read().is_empty() && summarize_index_disk(&st2).0 == 0 {
                         rebuild_index(&app2, &st2);
                     }
                 });
@@ -3727,12 +4046,33 @@ pub fn get_settings(state: State<'_, Shared>) -> Settings {
 pub async fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Settings) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
-        let hidden_changed = st.settings.read().general.show_hidden != settings.general.show_hidden;
+        let (hidden_changed, old_everything, old_depth) = {
+            let cur = st.settings.read();
+            (
+                cur.general.show_hidden != settings.general.show_hidden,
+                cur.advanced.get("cache.everythingInMemory").and_then(|v| v.as_bool()).unwrap_or(false),
+                cur.advanced.get("cache.memoryDepth").and_then(|v| v.as_u64()).unwrap_or(1),
+            )
+        };
+        let new_everything = settings.advanced.get("cache.everythingInMemory").and_then(|v| v.as_bool()).unwrap_or(false);
+        let new_depth = settings.advanced.get("cache.memoryDepth").and_then(|v| v.as_u64()).unwrap_or(1);
         settings.save(&st.paths.settings).map_err(err)?;
         fast_core::access::set_granted_from(&settings.mac_access.granted, &settings.mac_access.granted_for);
         *st.settings.write() = settings;
         if hidden_changed {
             st.listings.lock().clear();
+        }
+        if old_everything != new_everything || old_depth != new_depth {
+            if !new_everything {
+                let shallow = st.index.read().shallow(new_depth.clamp(0, 16).min(4) as usize);
+                *st.index.write() = Arc::new(shallow);
+                trim_listings_smart(&st, st.budget.read().listing_cache_dirs.min(64));
+                fast_core::proc::trim_memory();
+                publish_index_status(&app, &st, if st.index.read().is_empty() { "idle" } else { "ready" });
+            } else {
+                let (app2, st2) = (app.clone(), st.clone());
+                st.pools.background_io().spawn(move || load_saved_index(&app2, &st2));
+            }
         }
         let hist_bytes = {
             let limit = st.settings.read().transfer.history_limit;
@@ -4271,12 +4611,14 @@ fn thread_count() -> usize {
     }
 }
 
-/// Give back memory the app is not using: drop cached folder listings and ask
-/// the allocator to return freed pages to the system. Returns (before, after).
+/// Give back memory the app is not using: flush dirty caches to disk, drop in-memory
+/// listings, folder sizes, and (when full-RAM caching is off) the in-memory index slice,
+/// hint WebView2 low memory, and ask the OS allocator to release freed pages. Returns (before, after).
 #[tauri::command]
-pub async fn compact_memory(state: State<'_, Shared>) -> CmdResult<(u64, u64)> {
+pub async fn compact_memory(app: AppHandle, state: State<'_, Shared>) -> CmdResult<(u64, u64)> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
     let st = state.inner().clone();
+    crate::webview_perf::set_memory_target(&app, true);
     blocking(move || {
         let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
         let read = |st: &crate::state::AppState| {
@@ -4285,7 +4627,45 @@ pub async fn compact_memory(state: State<'_, Shared>) -> CmdResult<(u64, u64)> {
             sys.process(pid).map(|p| p.memory()).unwrap_or(0)
         };
         let before = read(&st);
-        st.listings.lock().clear_ram();
+
+        // Flush dirty Tier 2 folder listings to disk before dropping RAM.
+        let (disk_dir, disk_max, dirty) = {
+            let mut fc = st.listings.lock();
+            let items = if fc.disk_enabled { fc.take_all_dirty() } else { Vec::new() };
+            let dir = fc.disk_dir.clone();
+            let max_b = fc.disk_max_bytes;
+            fc.clear_ram();
+            (dir, max_b, items)
+        };
+        if let Some(dir) = disk_dir {
+            if !dirty.is_empty() {
+                let _ = fast_core::foldercache::flush_items_to_disk(&dir, &dirty, disk_max);
+            }
+        }
+
+        // Flush folder sizes to disk, then release RAM.
+        let everything = advanced_bool(&st, "cache.everythingInMemory", false);
+        let size_bytes = {
+            let mut sz = st.folder_sizes.lock();
+            let bytes = sz.take_save_bytes().ok().flatten();
+            if everything {
+                sz.trim(64);
+            } else {
+                sz.clear();
+            }
+            bytes
+        };
+        if let Some(bytes) = size_bytes {
+            let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
+        }
+
+        // Release in-memory search index unless user opted into caching everything in RAM
+        // (full drive index stays safely saved on disk in cache/index/*.bin).
+        if !everything && !st.index.read().is_empty() {
+            *st.index.write() = Arc::new(fast_core::indexset::IndexSet::default());
+            publish_index_status(&app, &st, "idle");
+        }
+
         fast_core::browse::clear_cache();
         fast_core::proc::trim_memory();
         Ok((before, read(&st)))
@@ -4443,7 +4823,7 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
             )
         }
         "index" => {
-            let (disk, _) = disk_footprint(&st.paths.index);
+            let (disk, disk_entries, _) = summarize_index_disk(st);
             let idx = st.index.read().clone();
             let busy = st.index_busy.load(Ordering::Relaxed);
             let scan_count = if busy {
@@ -4461,7 +4841,7 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
                 "Names of files on your drives, for instant search. Rebuilt in the background.",
                 disk,
                 idx.memory_bytes() as u64,
-                idx.len().max(scan_count) as u64,
+                idx.len().max(disk_entries).max(scan_count) as u64,
                 true,
                 scan_count as u64,
                 scan_bytes,
@@ -4674,7 +5054,11 @@ pub async fn clear_cache_for(app: AppHandle, state: State<'_, Shared>, path: Str
                     let _ = std::fs::remove_file(part_file(&st, &root_path));
                 }
             }
+            remove_index_part_meta_under(&st, &root);
             publish_index_status(&app, &st, "ready");
+        }
+        if !advanced_bool(&st, "cache.everythingInMemory", false) {
+            remove_index_part_meta_under(&st, &root);
         }
         Ok(r)
     })

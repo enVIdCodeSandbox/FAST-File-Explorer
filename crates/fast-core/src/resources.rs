@@ -231,9 +231,10 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         };
         let pct = |p: u64| (sys.total_ram_mb * p / 100) as usize;
         match tier {
-            Tier::Full => (tier, cpus.min(32), cpus, (cpus * 3 / 4).max(2), pct(10).max(256), true, true, 80),
-            Tier::Balanced => (tier, (cpus / 2).max(2), (cpus / 2).max(1), 2, pct(2), !constrained, true, 45),
-            _ => (tier, 2, 1, 1, 64, false, false, 15),
+            // Keep automatic tiers genuinely lightweight even on high-RAM machines: bounded tightly by defaults/caps.
+            Tier::Full => (tier, cpus.min(16), (cpus / 2).clamp(1, 4), (cpus / 2).clamp(2, 8), pct(2).clamp(128, 384), true, true, 80),
+            Tier::Balanced => (tier, (cpus / 2).max(2), (cpus / 4).clamp(1, 2), 2, pct(1).clamp(64, 160), !constrained, true, 45),
+            _ => (tier, 2, 1, 1, 32, false, false, 15),
         }
     };
 
@@ -278,13 +279,13 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         listing_cache_ram_mb: if !perf.metadata_caching {
             0
         } else if uncapped {
-            48.min(cache_mb.max(1))
+            24.min(cache_mb.max(1))
         } else if base_intensity >= 95 {
-            32.min(cache_mb.max(1))
+            20.min(cache_mb.max(1))
         } else if base_intensity >= 75 {
-            16.min(cache_mb.max(1))
+            12.min(cache_mb.max(1))
         } else if base_intensity >= 45 {
-            8.min(cache_mb.max(1))
+            6.min(cache_mb.max(1))
         } else {
             2.min(cache_mb.max(1))
         },
@@ -448,7 +449,7 @@ mod tests {
         let b = compute(&Performance::default(), &sys(8, 16, true, Some(10.0)));
         assert_eq!(b.tier, Tier::Saver);
         assert!(!b.prefetch && !b.background_indexing);
-        assert_eq!(b.cache_mb, 64);
+        assert_eq!(b.cache_mb, 32);
 
         // The user can opt out of battery throttling.
         let perf = Performance { reduce_on_battery: false, ..Default::default() };

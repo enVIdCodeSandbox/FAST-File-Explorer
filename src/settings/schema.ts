@@ -298,12 +298,18 @@ const alsoInOf = (key: string): string[] | undefined => {
 
 for (const d of ADVANCED) {
   const alsoIn = alsoInOf(d.key);
+  const warning =
+    d.warning ??
+    (d.key === "cache.memoryDepth"
+      ? "Increasing this above 1 caches exponentially more subdirectories in memory and may drastically increase system RAM usage."
+      : undefined);
   SETTINGS.push({
     key: `advanced.${d.key}`,
     section: sectionOf(d),
     ...(alsoIn ? { alsoIn } : {}),
     label: d.label,
     description: d.description,
+    ...(warning ? { warning } : {}),
     control: d.control as Control,
     keywords: `${d.group} advanced`,
   });

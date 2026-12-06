@@ -255,7 +255,9 @@ function perfPatch(l: Level): Patch {
     "advanced.cache.usageSnapshots": l.keepUsage,
     "advanced.cache.predictions": l.prefetch,
     "advanced.cache.hardware": l.keepHardware,
-    "advanced.cache.tempMaxFolders": !l.listings ? 16 : l.cacheMb === 0 ? 4096 : l.cacheMb >= 2048 ? 2048 : l.cacheMb >= 512 ? 512 : l.cacheMb >= 128 ? 256 : 64,
+    "advanced.cache.tempMaxFolders": !l.listings ? 16 : l.cacheMb === 0 ? 512 : l.cacheMb >= 2048 ? 256 : l.cacheMb >= 512 ? 128 : l.cacheMb >= 128 ? 64 : 32,
+    "advanced.cache.memoryDepth": 1,
+    "advanced.cache.everythingInMemory": false,
     "advanced.cache.tempTtlSecs": !l.listings ? 60 : l.cacheMb === 0 || l.cacheMb >= 2048 ? 3600 : l.cacheMb >= 256 ? 900 : 300,
     "advanced.cache.persistentListings": l.listings && l.cacheMb >= 64,
     "advanced.cache.persistentListingsMaxMb": !l.listings || l.cacheMb < 64 ? 16 : l.cacheMb === 0 ? 2048 : Math.min(2048, Math.max(64, Math.round(l.cacheMb / 2))),
@@ -973,8 +975,11 @@ export function applyProfile(settings: Settings, profile: Profile): void {
   settings.activeProfile = profile.id;
 }
 
+let nextProfileSeq = 0;
+
 export function newProfile(settings: Settings, name: string, description = ""): Profile {
-  const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  nextProfileSeq = (nextProfileSeq + 1) % 1679616;
+  const id = `p${Date.now().toString(36)}${nextProfileSeq.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   return { id, name: name.trim() || "My profile", description, builtIn: false, snapshot: snapshotOf(settings) };
 }
 

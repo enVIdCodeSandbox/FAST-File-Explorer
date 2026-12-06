@@ -361,6 +361,33 @@ impl FolderCache {
         keys.into_iter().filter_map(|k| self.dirty.remove(&k)).collect()
     }
 
+    pub fn take_all_dirty(&mut self) -> Vec<DiskFlushItem> {
+        self.dirty.drain().map(|(_, v)| v).collect()
+    }
+
+    /// Evict RAM entries beyond `max_depth` layers from `active_roots` first, keeping the immediate
+    /// frontier warm in RAM while leaving everything safely cached on disk.
+    pub fn trim_ram_with_frontier<F: Fn(&str) -> f64>(
+        &mut self,
+        max_dirs: usize,
+        active_roots: &[String],
+        max_depth: usize,
+        score_fn: F,
+    ) {
+        let norm_roots: Vec<String> = active_roots.iter().map(|r| norm_key(r)).collect();
+        self.trim_ram_with_scores(max_dirs, |path| {
+            let base = score_fn(path);
+            let Some(depth) = depth_from_any_norm_root(&norm_key(path), &norm_roots) else {
+                return base;
+            };
+            if depth <= max_depth {
+                base + 100.0 / (depth as f64 + 1.0)
+            } else {
+                base - (depth - max_depth) as f64 * 10.0
+            }
+        });
+    }
+
     pub fn dirty_len(&self) -> usize {
         self.dirty.len()
     }
@@ -426,6 +453,37 @@ impl FolderCache {
     pub fn memory_bytes(&self) -> usize {
         self.current_ram_bytes
     }
+}
+
+/// Compute directory layer distance from any normalized `active_roots` (0 = same dir, 1 = child or immediate parent).
+pub fn depth_from_any_norm_root(norm_path: &str, norm_roots: &[String]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for root in norm_roots {
+        if root.is_empty() {
+            continue;
+        }
+        if norm_path == root {
+            return Some(0);
+        }
+        let d = if root == "/" {
+            let segs = norm_path.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).count();
+            Some(segs)
+        } else if let Some(rest) = norm_path.strip_prefix(root).and_then(|r| r.strip_prefix('/')) {
+            let segs = rest.split('/').filter(|s| !s.is_empty()).count();
+            Some(segs)
+        } else if let Some(rest) = root.strip_prefix(norm_path).and_then(|r| r.strip_prefix('/')) {
+            let up = rest.split('/').filter(|s| !s.is_empty()).count();
+            if up <= 1 { Some(1) } else { None }
+        } else if norm_path == "/" && !root.trim_start_matches('/').contains('/') {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(depth) = d {
+            best = Some(best.map_or(depth, |b| b.min(depth)));
+        }
+    }
+    best
 }
 
 /// Lock-free Tier 2 disk read: loads cached listing from disk if present and matching `show_hidden`.
@@ -630,5 +688,32 @@ mod tests {
         assert!(!fc.contains(Path::new("/huge")));
         assert_eq!(fc.len(), len_before);
         assert!(fc.memory_bytes() <= small_sz * 3 + 128);
+    }
+
+    #[test]
+    fn frontier_depth_retains_n_layers_and_evicts_deeper_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk_dir = dir.path().join("listings");
+        let mut fc = FolderCache::new(10, 300, Some(disk_dir.clone()), true, 64);
+        let e = Arc::new(vec![mk_entry("a.txt", 1)]);
+        fc.put_with("/root", e.clone(), false, SourceKind::Local, 100, true);
+        fc.put_with("/root/sub1", e.clone(), false, SourceKind::Local, 100, true);
+        fc.put_with("/root/sub1/deep2", e.clone(), false, SourceKind::Local, 200, true);
+        fc.put_with("/root/sub1/deep2/deep3", e, false, SourceKind::Local, 300, true);
+
+        let dirty = fc.take_all_dirty();
+        flush_items_to_disk(&disk_dir, &dirty, 64 * 1024 * 1024).unwrap();
+
+        // Depth = 1 around /root keeps /root (depth 0) and /root/sub1 (depth 1), evicting deeper layers from RAM.
+        fc.trim_ram_with_frontier(2, &["/root".into()], 1, |_| 0.0);
+        assert_eq!(fc.len(), 2);
+        assert!(fc.contains(Path::new("/root")));
+        assert!(fc.contains(Path::new("/root/sub1")));
+        assert!(!fc.contains(Path::new("/root/sub1/deep2")));
+        assert!(!fc.contains(Path::new("/root/sub1/deep2/deep3")));
+
+        // Deeper layers remain cached on Tier 2 disk!
+        assert!(read_disk_entry(&disk_dir, "/root/sub1/deep2", false, 300, 150).is_some());
+        assert!(read_disk_entry(&disk_dir, "/root/sub1/deep2/deep3", false, 300, 150).is_some());
     }
 }
