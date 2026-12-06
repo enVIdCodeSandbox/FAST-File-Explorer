@@ -1,11 +1,39 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, Download, ExternalLink, FileText, Search } from "lucide-react";
-import type { NormalizedRelease } from "@/lib/releases-shared";
+import { AlertTriangle, ChevronDown, Download, ExternalLink, FileText, Laptop, Monitor, Search, Smartphone, Terminal } from "lucide-react";
+import type { NormalizedRelease, ReleaseAsset } from "@/lib/releases-shared";
 import { fetchReleasesClient } from "@/lib/releases-client";
 import { SITE } from "@/lib/site";
 import { triggerDirectDownload } from "./DirectDownloadButton";
+
+interface ArchiveOsGroup {
+  id: string;
+  label: string;
+  experimental?: boolean;
+  assets: ReleaseAsset[];
+}
+
+function groupAssetsByOs(assets: ReleaseAsset[]): ArchiveOsGroup[] {
+  const byPlatform = {
+    windows: assets.filter((a) => a.platform === "windows"),
+    macos: assets.filter((a) => a.platform === "macos"),
+    linux: assets.filter((a) => a.platform === "linux"),
+    mobile: assets.filter((a) => a.platform === "android" || a.platform === "ios"),
+    other: assets.filter((a) => a.platform === "other"),
+  };
+  const sortGroup = (list: ReleaseAsset[]) =>
+    [...list].sort((a, b) => a.platform.localeCompare(b.platform) || a.packageType.localeCompare(b.packageType));
+
+  const groups: ArchiveOsGroup[] = [
+    { id: "windows", label: "Windows", assets: sortGroup(byPlatform.windows) },
+    { id: "macos", label: "macOS", assets: sortGroup(byPlatform.macos) },
+    { id: "linux", label: "Linux", assets: sortGroup(byPlatform.linux) },
+    { id: "mobile", label: "Mobile — Experimental (In Dev)", experimental: true, assets: sortGroup(byPlatform.mobile) },
+    { id: "other", label: "Other Assets", assets: sortGroup(byPlatform.other) },
+  ];
+  return groups.filter((g) => g.assets.length > 0);
+}
 
 function extractChangelogUrl(
   release: NormalizedRelease,
@@ -157,19 +185,54 @@ export function PastReleasesSection({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {rel.assets.map((asset) => (
-                      <button
-                        key={asset.id}
-                        type="button"
-                        onClick={() => triggerDirectDownload(asset)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-line bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink transition-colors hover:border-accent hover:bg-accent-soft"
-                        title={`Download ${asset.name} (${asset.sizeFormatted})`}
+                  <div className="space-y-3">
+                    {groupAssetsByOs(rel.assets).map((grp) => (
+                      <div
+                        key={grp.id}
+                        className={`rounded-lg border p-3 ${
+                          grp.experimental
+                            ? "border-amber-500/35 bg-amber-500/5"
+                            : "border-line bg-bg/50"
+                        }`}
                       >
-                        <Download className="h-3 w-3 text-accent-ink" aria-hidden="true" />
-                        <span>{asset.packageType}</span>
-                        <span className="text-faint">{asset.sizeFormatted}</span>
-                      </button>
+                        <div className="mb-2 flex flex-wrap items-center gap-2">
+                          {grp.id === "windows" && <Monitor className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />}
+                          {grp.id === "macos" && <Laptop className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />}
+                          {grp.id === "linux" && <Terminal className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />}
+                          {grp.id === "mobile" && <Smartphone className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />}
+                          <span className="font-mono text-[11px] font-semibold uppercase tracking-wide text-ink-strong">
+                            {grp.label}
+                          </span>
+                          {grp.experimental && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                              <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
+                              Unstable · Do not use on user devices (especially iOS)
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {grp.assets.map((asset) => (
+                            <button
+                              key={asset.id}
+                              type="button"
+                              onClick={() => triggerDirectDownload(asset)}
+                              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono text-[11px] text-ink transition-colors ${
+                                grp.experimental
+                                  ? "border-amber-500/35 bg-bg hover:border-amber-400 hover:bg-amber-500/10"
+                                  : "border-line bg-bg hover:border-accent hover:bg-accent-soft"
+                              }`}
+                              title={`Download ${asset.name} (${asset.sizeFormatted})`}
+                            >
+                              <Download
+                                className={`h-3 w-3 ${grp.experimental ? "text-amber-300" : "text-accent-ink"}`}
+                                aria-hidden="true"
+                              />
+                              <span>{asset.packageType}</span>
+                              <span className="text-faint">{asset.sizeFormatted}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     ))}
                   </div>
                 </div>

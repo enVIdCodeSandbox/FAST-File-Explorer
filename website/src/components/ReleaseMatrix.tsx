@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   Copy,
   Download,
@@ -358,6 +359,14 @@ export function ReleaseMatrix({
               <p className="max-w-xl text-sm text-muted">
                 {detected.guidance}
               </p>
+              {(detected.platform === "android" || detected.platform === "ios") && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                  <span>
+                    <strong>Experimental / Unstable Build:</strong> Mobile builds are still in active development and should not be used on primary user devices (especially the iOS build).
+                  </span>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 font-mono text-xs text-muted">
                 <span>
                   Version: <strong className="text-ink-strong">{latestRelease.tagName}</strong>
@@ -512,6 +521,18 @@ export function ReleaseMatrix({
             </button>
           </div>
         </div>
+
+        {(pickerOs === "android" || pickerOs === "ios") && (
+          <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>
+              <strong>Experimental Mobile Download:</strong>{" "}
+              {pickerOs === "ios"
+                ? "The unsigned iOS/iPadOS build is highly experimental, unstable, and requires manual sideloading — do not use it on primary user devices."
+                : "The Android APK is experimental, unstable, and still in active development — do not use it on primary user devices."}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* 3. DEDICATED ONE-CLICK PLATFORM BUTTONS */}
@@ -586,7 +607,7 @@ export function ReleaseMatrix({
           </div>
 
           {/* Linux */}
-          <div id="linux" className="fast-card p-6">
+          <div id="linux" className="fast-card p-6 md:col-span-2">
             <div className="flex items-center gap-3">
               <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
                 <Terminal className="h-4 w-4" />
@@ -625,46 +646,59 @@ export function ReleaseMatrix({
             </div>
           </div>
 
-          {/* Mobile */}
-          <div id="mobile" className="fast-card p-6">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
-                <Smartphone className="h-4 w-4" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-display text-lg font-bold text-ink-strong">Phones &amp; Tablets</h3>
-                  <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
-                    Experimental · In Dev
-                  </span>
-                </div>
-                <p className="text-xs text-muted">Android 7+ APK and unsigned iOS/iPadOS IPA</p>
-              </div>
-            </div>
-            <p className="mt-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-              <strong>Experimental downloads:</strong> Mobile builds are unstable and in active development — do not use on primary user devices (especially the iOS download).
-            </p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {mobileAssets.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  onClick={() => handleAssetDownload(a)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-bg px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-accent hover:bg-accent-soft"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>
-                    {a.platform === "android"
-                      ? "Android (.apk) · Experimental"
-                      : "iOS Unsigned (.ipa) · Experimental"}
-                  </span>
-                  <span className="opacity-70">{a.sizeFormatted}</span>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       </div>
+
+      {/* 3b. DEDICATED EXPERIMENTAL MOBILE BUILDS SECTION */}
+      {mobileAssets.length > 0 && (
+        <section id="mobile" className="rounded-xl border border-amber-500/40 bg-bg-raised p-6">
+          <div className="flex items-start gap-3">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
+              <Smartphone className="h-4 w-4" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-xl font-bold text-ink-strong">
+                  Experimental Mobile Builds (Phones &amp; Tablets)
+                </h2>
+                <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                  Unstable · In Development
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-muted">
+                Android 7+ APK and unsigned iOS/iPadOS IPA — provided strictly for testing.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>
+              <strong>Not for user devices:</strong> Mobile builds are experimental, likely to be unstable, and still under active development. Do not install them on primary/everyday user devices —{" "}
+              <strong className="underline decoration-amber-400/60">especially the unsigned iOS build</strong>.
+            </span>
+          </div>
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            {mobileAssets.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => handleAssetDownload(a)}
+                className="inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-bg px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-amber-400 hover:bg-amber-500/10"
+              >
+                <Download className="h-3.5 w-3.5 text-amber-300" />
+                <span>
+                  {a.platform === "android"
+                    ? "Android (.apk) · Experimental"
+                    : "iOS Unsigned (.ipa) · Experimental"}
+                </span>
+                <span className="opacity-70">{a.sizeFormatted}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 4. EXPANDABLE CHECKSUMS & RELEASE NOTES */}
       <div className="fast-card overflow-hidden">
@@ -695,6 +729,11 @@ export function ReleaseMatrix({
                     <span className="font-mono text-xs font-semibold text-ink-strong">
                       {asset.name}
                     </span>
+                    {(asset.platform === "android" || asset.platform === "ios") && (
+                      <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                        Experimental
+                      </span>
+                    )}
                     <span className="text-xs text-muted">({asset.sizeFormatted})</span>
                   </div>
                   {asset.sha256 && (
