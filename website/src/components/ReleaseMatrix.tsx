@@ -184,7 +184,8 @@ export function ReleaseMatrix({
   initialReleases: NormalizedRelease[];
 }) {
   const [releases, setReleases] = useState<NormalizedRelease[]>(initialReleases);
-  const [selectedTag, setSelectedTag] = useState<string>(initialReleases[0]?.tagName || "");
+  // Empty string auto-follows the latest release as live client releases sync in.
+  const [selectedTag, setSelectedTag] = useState<string>("");
   const [detected, setDetected] = useState<DetectedDevice>({
     platform: "windows",
     arch: "x64",
@@ -215,7 +216,7 @@ export function ReleaseMatrix({
         if (!alive || live.length === 0) return;
         setReleases(live);
         setSelectedTag((prev) =>
-          prev && live.some((r) => r.tagName === prev) ? prev : live[0].tagName
+          prev && live.some((r) => r.tagName === prev) ? prev : ""
         );
       })
       .catch(() => {});
@@ -225,7 +226,8 @@ export function ReleaseMatrix({
   }, []);
 
   const latestRelease = releases.find((r) => !r.prerelease) ?? releases[0] ?? null;
-  const activeRelease = releases.find((r) => r.tagName === selectedTag) ?? latestRelease;
+  const activeRelease =
+    (selectedTag ? releases.find((r) => r.tagName === selectedTag) : undefined) ?? latestRelease;
 
   // Recommended asset for the visitor's scanned device
   const recommendedAsset = useMemo(() => {
@@ -283,9 +285,9 @@ export function ReleaseMatrix({
       const live = await fetchReleasesClient(100);
       if (live.length > 0) {
         setReleases(live);
-        if (!live.some((r) => r.tagName === selectedTag)) {
-          setSelectedTag(live[0].tagName);
-        }
+        setSelectedTag((prev) =>
+          prev && live.some((r) => r.tagName === prev) ? prev : ""
+        );
       }
     } finally {
       setRefreshing(false);
@@ -406,8 +408,11 @@ export function ReleaseMatrix({
           <div className="flex items-center gap-2">
             <select
               aria-label="Select release version"
-              value={activeRelease.tagName}
-              onChange={(e) => setSelectedTag(e.target.value)}
+              value={activeRelease?.tagName ?? ""}
+              onChange={(e) => {
+                const v = e.target.value;
+                setSelectedTag(latestRelease && v === latestRelease.tagName ? "" : v);
+              }}
               className="rounded-lg border border-line-strong bg-bg px-3 py-1.5 font-mono text-xs font-semibold text-ink-strong outline-none focus:border-accent"
             >
               {releases.map((r, i) => (

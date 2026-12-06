@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Download, ShieldCheck, ChevronDown } from "lucide-react";
 import type { ArchId, NormalizedRelease, PlatformId, ReleaseAsset } from "@/lib/releases";
+import { fetchReleasesClient } from "@/lib/releases-client";
 
 function detectClientPlatform(): { platform: PlatformId; arch: ArchId } {
   if (typeof window === "undefined") return { platform: "windows", arch: "x64" };
@@ -90,12 +91,11 @@ export function DirectDownloadButton({
 
   useEffect(() => {
     let active = true;
-    fetch("/api/releases?limit=1")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (active && data?.latest) {
-          setLiveRelease(data.latest);
-        }
+    void fetchReleasesClient(10)
+      .then((list) => {
+        if (!active || list.length === 0) return;
+        const latest = list.find((r) => !r.prerelease) ?? list[0];
+        if (latest) setLiveRelease(latest);
       })
       .catch(() => {});
     return () => {

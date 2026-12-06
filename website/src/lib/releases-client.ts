@@ -35,6 +35,7 @@ export async function fetchReleasesClient(
   while (page <= maxPages) {
     const url = `https://api.github.com/repos/${SITE.githubOwner}/${SITE.githubRepo}/releases?per_page=${perPage}&page=${page}`;
     const res = await fetch(url, {
+      cache: "no-store",
       headers: {
         Accept: "application/vnd.github+json",
       },
