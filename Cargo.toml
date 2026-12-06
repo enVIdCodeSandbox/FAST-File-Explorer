@@ -8,12 +8,41 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
-# Parallel LLVM codegen across units; ThinLTO still optimizes across them.
+# Optimize dependencies for fast builds (-O2) without cross-crate ThinLTO overhead;
+# hot engine, app, and codec crates below stay at -O3.
+opt-level = 2
+lto = false
 codegen-units = 16
 strip = true
 panic = "abort"
+
+[profile.release.package.fast-core]
+opt-level = 3
+
+[profile.release.package.fast-file-explorer]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+# Keep dev/test builds fast with line-table backtraces in workspace crates and no dep debuginfo.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # Image decoding is the hot path for thumbnails; keep it fast in dev builds too.
 [profile.dev.package.image]
