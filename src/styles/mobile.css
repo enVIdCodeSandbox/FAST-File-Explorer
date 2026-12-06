@@ -138,16 +138,16 @@
 .m-app[data-selecting] .m-nav { display: none; }
 
 /* ---- Menus become sheets that rise from the bottom ------------------------ */
-.m-app .menu-backdrop { background: rgba(0, 0, 0, 0.4); }
-.m-app .context-menu { left: 0 !important; right: 0; top: auto !important; bottom: 0; width: 100%; min-width: 0; max-height: 78vh; padding: 10px 6px calc(10px + var(--safe-bottom)); border: 0; border-radius: 24px 24px 0 0; background: var(--surface-raised); backdrop-filter: none; box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.35); animation: m-rise 0.18s ease-out; }
-.m-app .context-menu::before { content: ""; display: block; width: 36px; height: 4px; margin: 0 auto 8px; border-radius: 2px; background: var(--border-strong); }
-.m-app .menu-item { height: 52px; padding: 0 18px; gap: 18px; border-radius: 14px; font-size: 16px; }
-.m-app .menu-item kbd { display: none; }
-.m-app .menu-icon { width: 24px; }
-.m-app .menu-icon svg { width: 20px; height: 20px; }
-.m-app .menu-separator { margin: 6px 18px; }
+.menu-backdrop[data-mobile] { background: rgba(0, 0, 0, 0.44); animation: cs-fade 0.14s ease-out; }
+.menu-backdrop[data-mobile] .context-menu { left: 0 !important; right: 0; top: auto !important; bottom: 0; width: 100%; min-width: 0; max-height: 78vh; padding: 10px 8px calc(10px + env(safe-area-inset-bottom, 0px)); border: 1px solid var(--border-strong); border-bottom: 0; border-radius: 24px 24px 0 0; background: var(--surface-raised); backdrop-filter: none; box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.42); animation: m-rise 0.18s ease-out; }
+.menu-backdrop[data-mobile] .context-menu::before { content: ""; display: block; width: 38px; height: 4px; margin: 0 auto 8px; border-radius: 2px; background: var(--border-strong); }
+.menu-backdrop[data-mobile] .menu-item { height: 50px; padding: 0 16px; gap: 14px; border-radius: 14px; font-size: 16px; }
+.menu-backdrop[data-mobile] .menu-item kbd { display: none; }
+.menu-backdrop[data-mobile] .menu-icon { width: 24px; display: inline-flex; align-items: center; justify-content: center; }
+.menu-backdrop[data-mobile] .menu-icon svg { width: 20px; height: 20px; }
+.menu-backdrop[data-mobile] .menu-separator { margin: 6px 14px; }
 @keyframes m-rise { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
-:root[data-animations="off"] .m-app .context-menu { animation: none; }
+:root[data-animations="off"] .menu-backdrop[data-mobile] .context-menu { animation: none; }
 
 /* ---- Dialogs, settings, transfers, notices, toasts ------------------------ */
 .m-app .modal-backdrop { padding: 16px; }
@@ -167,7 +167,7 @@
 .m-app .m-settings-done { flex: none; min-width: 40px; height: 38px; display: inline-flex; align-items: center; justify-content: center; border-radius: 19px; }
 .m-app .m-settings-search-wrap { padding: 2px 14px 10px; }
 .m-app .m-settings-search { height: 40px; }
-.m-app .settings-scroll { flex: 1; min-height: 0; padding: 12px 14px calc(24px + var(--safe-bottom)); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.m-app .settings-scroll { flex: 1; min-height: 0; min-width: 0; max-width: 100%; padding: 12px 14px calc(24px + var(--safe-bottom)); overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; box-sizing: border-box; }
 .m-app .m-settings-home { display: flex; flex-direction: column; gap: 16px; }
 .m-app .m-settings-quick { display: flex; flex-direction: column; gap: 10px; }
 .m-app .m-quick-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 18px; background: var(--surface-raised); border: 1px solid var(--border); }
@@ -191,10 +191,30 @@
 .m-app .m-settings-row-text span { font-size: 12.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-app .m-settings-row > svg { flex: none; color: var(--text-muted); opacity: 0.65; }
 
-.m-app .setting { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px; border-radius: 16px; border: 1px solid var(--border); }
-.m-app .setting .cs-trigger, .m-app .setting input[type="text"], .m-app .setting input[type="number"] { max-width: none; width: 100%; height: 42px; font-size: 15.5px; }
+.m-app .setting { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px; border-radius: 16px; border: 1px solid var(--border); min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; }
+.m-app .setting .cs-trigger, .m-app .setting input[type="text"], .m-app .setting input[type="password"], .m-app .setting input[type="search"], .m-app .setting input[type="number"] { max-width: 100%; width: 100%; height: 42px; font-size: 15.5px; box-sizing: border-box; }
 .m-app .setting .number-field { flex-wrap: wrap; width: 100%; }
 .m-app .setting .number-field .zoom-range { flex: 1 1 160px; height: 32px; }
+.m-app .setting-text, .m-app .font-areas, .m-app .icons-panel, .m-app .activity-log, .m-app .activity-tools, .m-app .loc-pick, .m-app .imports-panel { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.m-app .font-areas { gap: 12px; }
+.m-app .font-area { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.m-app .font-area:last-child { padding-bottom: 0; border-bottom: 0; }
+.m-app .font-area > span:first-child { grid-column: 1 / -1; font-weight: 600; font-size: 14px; color: var(--text); }
+.m-app .font-area .cs-trigger { width: 100%; min-width: 0; }
+.m-app .font-area .font-sample { grid-column: 1 / -1; min-width: 0; font-size: 13px; padding: 6px 10px; }
+.m-app .icons-bar { flex-wrap: wrap; gap: 8px; }
+.m-app .icons-bar .text-input { flex: 1 1 180px; min-width: 0; }
+.m-app .icons-bar .secondary { flex: 0 0 auto; white-space: nowrap; height: 38px; padding: 0 14px; }
+.m-app .icons-row { grid-template-columns: 30px minmax(0, 1fr) auto auto; gap: 6px; padding: 6px 4px; }
+.m-app .icons-row > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.m-app .icons-row .secondary { height: 34px; padding: 0 10px; font-size: 13px; white-space: nowrap; border-radius: 12px; }
+.m-app .activity-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.m-app .activity-tools .cs-trigger { flex: 1 1 140px; min-width: 0; }
+.m-app .activity-tools input[type="search"] { flex: 1 1 160px; min-width: 0; height: 42px; padding: 0 12px; border-radius: 12px; }
+.m-app .activity-tools .secondary { height: 38px; padding: 0 14px; border-radius: 14px; font-size: 14px; }
+.m-app .theme-grid, .m-app .theme-gallery { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.m-app .loc-pick { flex-wrap: wrap; }
+.m-app .loc-pick .text-input { flex: 1 1 180px; min-width: 0; }
 .m-app .preset-grid { grid-template-columns: 1fr; }
 .m-app .transfers { left: 8px; right: 8px; width: auto; bottom: calc(var(--m-nav) + var(--safe-bottom) + 8px); }
 .m-app[data-phone="samsung"] .transfers { bottom: calc(12px + var(--safe-bottom)); }
@@ -283,8 +303,8 @@
 .m-app[data-phone="google"] .file-view[data-selecting] [data-selected] .m-thumb { position: relative; }
 .m-app[data-phone="google"] .file-view[data-selecting] [data-selected] .m-thumb::after { content: "✓"; position: absolute; inset: 0; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; }
 .m-app[data-phone="google"] .file-view[data-selecting] .file-tile[data-selected] { outline: 2px solid var(--accent); outline-offset: -2px; }
-.m-app[data-phone="google"] .context-menu { border-radius: 28px 28px 0 0; }
-.m-app[data-phone="google"] .menu-item { border-radius: 26px; }
+.menu-backdrop[data-phone="google"] .context-menu { border-radius: 28px 28px 0 0; }
+.menu-backdrop[data-phone="google"] .menu-item { border-radius: 26px; }
 .m-app[data-phone="google"] .dialog { border-radius: 28px; }
 
 /* =========================================================================
@@ -319,7 +339,7 @@
 .m-app[data-phone="samsung"] .m-select-top { background: var(--bg); box-shadow: none; }
 .m-app[data-phone="samsung"] .m-actions, .m-app[data-phone="samsung"] .m-paste { background: var(--bg); border-top: 0; }
 .m-app[data-phone="samsung"] .m-access { margin: 0 12px 14px; border-radius: 26px; }
-.m-app[data-phone="samsung"] .context-menu { left: 12px !important; right: 12px; bottom: calc(12px + var(--safe-bottom)); width: auto; border-radius: 26px; padding-bottom: 10px; }
+.menu-backdrop[data-phone="samsung"] .context-menu { left: 12px !important; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: auto; border-radius: 26px; border: 1px solid var(--border-strong); padding-bottom: 10px; }
 .m-app[data-phone="samsung"] .modal-backdrop { place-items: end center; padding: 12px 12px calc(12px + var(--safe-bottom)); }
 .m-app[data-phone="samsung"] .dialog { width: 100%; border-radius: 26px; }
 .m-app[data-phone="samsung"] .dialog-buttons { justify-content: stretch; }
@@ -370,11 +390,11 @@
 .m-app[data-phone="apple"] .m-actions button { color: var(--accent); }
 .m-app[data-phone="apple"] .m-actions button span { display: none; }
 .m-app[data-phone="apple"] .m-actions button[data-danger] { color: var(--danger); }
-.m-app[data-phone="apple"] .context-menu { left: 8px !important; right: 8px; bottom: calc(8px + var(--safe-bottom)); width: auto; border-radius: 14px; padding: 0; background: color-mix(in srgb, var(--surface-raised) 88%, transparent); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
-.m-app[data-phone="apple"] .context-menu::before { display: none; }
-.m-app[data-phone="apple"] .menu-item { height: 46px; border-radius: 0; flex-direction: row-reverse; font-size: 17px; }
-.m-app[data-phone="apple"] .menu-label { text-align: left; }
-.m-app[data-phone="apple"] .menu-separator { height: 8px; margin: 0; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.menu-backdrop[data-phone="apple"] .context-menu { left: 8px !important; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); width: auto; border-radius: 14px; border: 0.5px solid var(--border-strong); padding: 0; background: color-mix(in srgb, var(--surface-raised) 88%, transparent); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
+.menu-backdrop[data-phone="apple"] .context-menu::before { display: none; }
+.menu-backdrop[data-phone="apple"] .menu-item { height: 46px; border-radius: 0; flex-direction: row-reverse; font-size: 17px; }
+.menu-backdrop[data-phone="apple"] .menu-label { text-align: left; }
+.menu-backdrop[data-phone="apple"] .menu-separator { height: 8px; margin: 0; background: color-mix(in srgb, var(--text) 8%, transparent); }
 .m-app[data-phone="apple"] .dialog { width: 280px; padding: 20px 0 0; border-radius: 14px; text-align: center; overflow: hidden; }
 .m-app[data-phone="apple"] .dialog h3 { padding: 0 16px; font-size: 17px; }
 .m-app[data-phone="apple"] .dialog-message { padding: 0 16px; font-size: 13px; }
@@ -391,7 +411,7 @@
 @media (min-width: 760px) {
   .m-app .m-page > *, .m-app .m-top > * { max-width: 760px; margin-left: auto; margin-right: auto; width: 100%; }
   .m-app .m-categories { grid-template-columns: repeat(4, 1fr); }
-  .m-app .context-menu, .m-app[data-phone="samsung"] .context-menu, .m-app[data-phone="apple"] .context-menu { left: 50% !important; right: auto; width: 420px; transform: translateX(-50%); bottom: 24px; border-radius: 24px; animation: none; }
+  .menu-backdrop[data-mobile] .context-menu, .menu-backdrop[data-phone="samsung"] .context-menu, .menu-backdrop[data-phone="apple"] .context-menu { left: 50% !important; right: auto; width: 420px; transform: translateX(-50%); bottom: 24px; border-radius: 24px; animation: none; }
   .m-app .settings { inset: 24px 10%; width: auto !important; height: auto !important; border-radius: 24px; border: 1px solid var(--border-strong); }
 }
 

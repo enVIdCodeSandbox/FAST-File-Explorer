@@ -215,11 +215,14 @@ p { margin: 0 0 8px; }
 .primary[data-danger] { background: var(--danger); color: #fff; }
 .secondary { background: var(--surface-active); border: 1px solid var(--border-strong); color: var(--text); }
 .primary:hover, .secondary:hover { filter: brightness(1.08); }
-.text-input, select, input[type="number"], .cs-trigger { height: 32px; padding: 0 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-small); outline: 0; font: inherit; }
-.text-input, input[type="number"] { user-select: text; -webkit-user-select: text; }
-.text-input:focus, select:focus, input[type="number"]:focus, textarea:focus, .cs-trigger:focus-visible, .cs-trigger[data-open] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
+.text-input, select, input[type="number"], input[type="search"]:not(.m-search input):not(.search-box input), input[type="time"], input[type="datetime-local"], .tasks-panel input[type="text"], .tools-panel input[type="text"], .settings input[type="text"], .settings input[type="password"], .dialog input[type="text"], .dialog input[type="password"], .cs-trigger { height: 32px; padding: 0 10px; background: var(--surface-raised); color: var(--text); border: 1px solid color-mix(in srgb, var(--text-muted) 28%, var(--border-strong)); border-radius: var(--radius-small); outline: 0; font: inherit; box-sizing: border-box; }
+.text-input, input[type="number"], input[type="search"], input[type="text"], input[type="password"] { user-select: text; -webkit-user-select: text; }
+.text-input:focus, select:focus, input[type="number"]:focus, input[type="search"]:focus, input[type="text"]:focus, input[type="password"]:focus, input[type="time"]:focus, input[type="datetime-local"]:focus, textarea:focus, .cs-trigger:focus-visible, .cs-trigger[data-open] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
 input[type="number"] { width: 90px; }
-input[type="color"] { width: 44px; height: 32px; padding: 2px; background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-small); cursor: pointer; }
+input[type="color"] { -webkit-appearance: none; appearance: none; width: 46px; height: 32px; padding: 3px; background: var(--surface-raised); border: 1px solid color-mix(in srgb, var(--text-muted) 28%, var(--border-strong)); border-radius: var(--radius-small); cursor: pointer; }
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 5px; }
+input[type="color"]::-moz-color-swatch { border: 0; border-radius: 5px; }
 
 /* Custom range sliders (outside the specialized Performance slider track) */
 input[type="range"]:not(.perf-range) { -webkit-appearance: none; appearance: none; height: 26px; background: transparent; cursor: pointer; margin: 0; accent-color: var(--accent); }
@@ -231,13 +234,16 @@ input[type="range"]:not(.perf-range)::-moz-range-progress { height: 6px; border-
 input[type="range"]:not(.perf-range)::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--surface-raised); border: 3px solid var(--accent); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
 
 /* Custom styled checkboxes replacing raw browser checkboxes */
-input[type="checkbox"] { -webkit-appearance: none; appearance: none; width: 17px; height: 17px; flex: none; margin: 0; border-radius: 5px; border: 1.5px solid var(--border-strong); background: var(--bg); display: inline-grid; place-items: center; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; vertical-align: middle; }
+input[type="checkbox"] { -webkit-appearance: none; appearance: none; width: 18px; height: 18px; flex: none; margin: 0; border-radius: 5px; border: 1.5px solid color-mix(in srgb, var(--text-muted) 42%, var(--border-strong)); background: var(--surface-active); display: inline-grid; place-items: center; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; vertical-align: middle; }
 input[type="checkbox"]:hover:not(:disabled) { border-color: var(--accent); }
 input[type="checkbox"]:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
 input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
 input[type="checkbox"]:checked::after { content: ""; width: 5px; height: 9px; margin-top: -2px; border: solid var(--accent-text, #fff); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 input[type="checkbox"]:indeterminate { background: var(--accent); border-color: var(--accent); }
 input[type="checkbox"]:indeterminate::after { content: ""; width: 9px; height: 2px; border-radius: 1px; background: var(--accent-text, #fff); }
+.menu-check-box { width: 16px; height: 16px; border-radius: 5px; border: 1.5px solid color-mix(in srgb, var(--text-muted) 45%, var(--border-strong)); background: var(--surface-active); display: inline-grid; place-items: center; flex: none; }
+.menu-check-box[data-on] { background: var(--accent); border-color: var(--accent); }
+.menu-check-box[data-on]::after { content: ""; width: 4px; height: 8px; margin-top: -2px; border: solid var(--accent-text, #fff); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 
 /* Custom Select Trigger & Portal Menu / Mobile Sheet */
 .cs-trigger { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 110px; max-width: 100%; text-align: left; cursor: pointer; background: var(--surface-raised); transition: border-color 0.12s ease, background 0.12s ease; }

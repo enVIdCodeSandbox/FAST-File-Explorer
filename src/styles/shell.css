@@ -1488,7 +1488,8 @@ body[data-dragging-nav] .side-gap[data-drop-over] { min-height: 22px; }
 .telemetry-metric-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-muted); }
 .feature-request-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .docs-feedback { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border); }
-.bug-report-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 40px); display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.bug-report-backdrop { z-index: 150; }
+.bug-report-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100dvh - 36px); display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
 .bug-report-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .bug-report-head h3 { margin: 0; }
 .bug-report-privacy { margin: 0; font-size: var(--font-size-small); line-height: 1.45; }
