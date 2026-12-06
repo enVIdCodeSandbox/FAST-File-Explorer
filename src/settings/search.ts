@@ -15,6 +15,16 @@ export function matchesSettingQuery(def: SettingDef, query: string): boolean {
 export function settingsForSection(defs: readonly SettingDef[], section: string): SettingDef[] {
   const out: SettingDef[] = [];
   const seen = new Set<string>();
+  // Keep Performance preset slider at the very top of Performance and Your profiles directly beneath it.
+  if (section === "Performance") {
+    for (const key of ["presets.performance", "presets.profiles"]) {
+      const match = defs.find((d) => d.key === key && (d.section === section || d.alsoIn?.includes(section)));
+      if (match && !seen.has(match.key)) {
+        seen.add(match.key);
+        out.push(match);
+      }
+    }
+  }
   for (const d of defs) {
     if (d.section === section && !seen.has(d.key)) {
       seen.add(d.key);

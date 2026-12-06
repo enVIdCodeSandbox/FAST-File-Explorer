@@ -5,8 +5,8 @@ import { groupSettingsBySection, searchSettings, settingsForSection } from "./se
 describe("settings cross-referencing and deduplicated search", () => {
   it("shows cross-referenced settings inside secondary sections when browsing", () => {
     const perfItems = settingsForSection(SETTINGS, "Performance").map((d) => d.key);
-    expect(perfItems).toContain("presets.performance");
-    expect(perfItems).toContain("presets.profiles");
+    expect(perfItems[0]).toBe("presets.performance");
+    expect(perfItems[1]).toBe("presets.profiles");
     expect(perfItems).toContain("performance.thumbnails");
     expect(perfItems).toContain("general.liveRefresh");
     expect(perfItems).toContain("advanced.cache.tempMaxFolders");
