@@ -3,6 +3,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { usePhoneChrome } from "../util/chrome";
+import { useMobile } from "../util/device";
 import { Icon } from "./Icons";
 
 export interface MenuItem {
@@ -191,8 +193,8 @@ function Panel({
                   <img src={item.iconUrl} width={16} height={16} alt="" draggable={false} />
                 ) : item.icon ? (
                   <Icon name={item.icon} size={15} />
-                ) : item.checked ? (
-                  <Icon name="check" size={14} />
+                ) : typeof item.checked === "boolean" ? (
+                  <span className="menu-check-box" data-on={item.checked || undefined} aria-hidden="true" />
                 ) : null}
               </span>
               <span className="menu-label">
@@ -213,6 +215,8 @@ function Panel({
 }
 
 export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }) {
+  const mobile = useMobile();
+  const phoneChrome = usePhoneChrome();
   useEffect(() => {
     const close = () => onClose();
     window.addEventListener("blur", close);
@@ -230,7 +234,13 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () =>
   // (backdrop-filter), which makes them a box of their own that a menu inside cannot rise out of, so the file list
   // painted over it and its position was measured from the toolbar instead of the window.
   return createPortal(
-    <div className="menu-backdrop" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())}>
+    <div
+      className="menu-backdrop"
+      data-mobile={mobile || undefined}
+      data-phone={mobile ? phoneChrome : undefined}
+      onMouseDown={onClose}
+      onContextMenu={(e) => (e.preventDefault(), onClose())}
+    >
       <div onMouseDown={(e) => e.stopPropagation()}>
         <Panel items={menu.items} x={menu.x} y={menu.y} depth={0} onClose={onClose} />
       </div>
