@@ -112,9 +112,10 @@ impl IndexSet {
     }
 
     /// Compute full folder statistics (bytes, files, subfolders, breakdown by type, largest files)
-    /// instantaneously from the in-memory index when `path` is indexed.
+    /// instantaneously from the in-memory index when `path` is fully indexed in RAM.
+    /// Returns `None` for shallow or truncated RAM indexes so partial caches never report 0 B.
     pub fn folder_stats(&self, path: &Path) -> Option<crate::details::FolderStats> {
-        for p in self.parts.iter().filter(|p| p.covers(path)) {
+        for p in self.parts.iter().filter(|p| p.shallow_depth.is_none() && !p.truncated && p.covers(path)) {
             if let Some(id) = p.find_path(path) {
                 if p.node(id).is_dir() {
                     return Some(crate::details::stats_from_index(p, id));
@@ -197,6 +198,10 @@ mod tests {
         assert!(set.covers(&a.path().join("docs")));
         assert!(set.folder_stats(&a.path().join("docs")).is_some());
         assert!(set.direct_children(&a.path().join("docs"), true).is_some());
+        // Shallow(1) sets must return None rather than empty/0-byte partial stats for frontier directories.
+        let shallow_set = set.shallow(1);
+        assert!(shallow_set.folder_stats(&a.path().join("docs")).is_none());
+        assert!(shallow_set.direct_children(&a.path().join("docs"), true).is_none());
         assert!(!set.covers(&a.path().join("missing")));
         assert!(set.has_root_for(&a.path().join("missing")));
         assert!(set.retain_roots(&[]).is_empty());

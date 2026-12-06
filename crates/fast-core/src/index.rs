@@ -60,6 +60,9 @@ pub struct Index {
     pub truncated: bool,
     /// Unix seconds when the scan finished.
     pub built_at: i64,
+    /// Maximum directory depth retained when built via [`Index::shallow`]; `None` for a full-depth scan.
+    #[serde(skip)]
+    pub shallow_depth: Option<usize>,
 }
 
 pub struct ScanOptions<'a> {
@@ -362,7 +365,7 @@ impl Index {
         let names_delta = rep.names.len() as i64 - (cut_names.1 as i64 - cut_names.0 as i64);
         let lower_delta = rep.lower.len() as i64 - (cut_lower.1 as i64 - cut_lower.0 as i64);
 
-        let mut out = Index { truncated: self.truncated, built_at: to_millis(Ok(std::time::SystemTime::now())).unwrap_or(0) / 1000, ..Default::default() };
+        let mut out = Index { truncated: self.truncated, built_at: to_millis(Ok(std::time::SystemTime::now())).unwrap_or(0) / 1000, shallow_depth: self.shallow_depth, ..Default::default() };
         out.nodes.reserve(self.nodes.len().saturating_add_signed(node_delta as isize));
         out.nodes.extend_from_slice(&self.nodes[..first]);
         if let Some(m) = fs::metadata(dir).ok().and_then(|m| to_millis(m.modified())) {
@@ -521,11 +524,30 @@ impl Index {
         self.roots.iter().any(|&r| path.starts_with(self.name(r)))
     }
 
+    /// Directory depth of `id` relative to its root (`0` = root itself).
+    pub fn node_depth(&self, mut id: u32) -> usize {
+        let mut depth = 0usize;
+        while (id as usize) < self.nodes.len() {
+            let p = self.nodes[id as usize].parent;
+            if p == NO_PARENT {
+                break;
+            }
+            depth += 1;
+            id = p;
+        }
+        depth
+    }
+
     /// Reconstruct direct children of an indexed directory as `FileEntry` values
     /// so opening a folder already covered by the drive index is instant.
     pub fn direct_children(&self, dir: &Path, show_hidden: bool) -> Option<Vec<crate::entry::FileEntry>> {
         let dir_id = self.find_path(dir)?;
         if !self.node(dir_id).is_dir() {
+            return None;
+        }
+        // Shallow RAM indexes drop everything deeper than `shallow_depth`; do not mistake a trimmed
+        // frontier directory for an empty directory.
+        if self.shallow_depth.is_some_and(|limit| self.node_depth(dir_id) >= limit) {
             return None;
         }
         let end = self.subtree_end(dir_id);
@@ -567,13 +589,19 @@ impl Index {
     /// (`0` = roots only, `1` = roots + immediate children). Preserves pre-order and all arena offsets.
     pub fn shallow(&self, max_depth: usize) -> Index {
         if self.nodes.is_empty() {
-            return Index { built_at: self.built_at, truncated: self.truncated, ..Default::default() };
+            return Index {
+                built_at: self.built_at,
+                truncated: self.truncated,
+                shallow_depth: Some(self.shallow_depth.map_or(max_depth, |prev| prev.min(max_depth))),
+                ..Default::default()
+            };
         }
         let mut depths = vec![0usize; self.nodes.len()];
         let mut remap = vec![NO_PARENT; self.nodes.len()];
         let mut out = Index {
             built_at: self.built_at,
             truncated: self.truncated || max_depth < 64,
+            shallow_depth: Some(self.shallow_depth.map_or(max_depth, |prev| prev.min(max_depth))),
             ..Default::default()
         };
         for i in 0..self.nodes.len() {
@@ -668,6 +696,7 @@ impl Index {
                 roots,
                 truncated: hdr.truncated,
                 built_at: hdr.built_at,
+                shallow_depth: None,
             });
         }
         f.seek(SeekFrom::Start(0)).map_err(|e| CoreError::io(file, e))?;
@@ -1143,6 +1172,9 @@ pub(crate) mod tests {
         assert!(s1.find_path(&p.join("docs")).is_some());
         assert!(s1.find_path(&p.join("notes.txt")).is_some());
         assert!(s1.find_path(&p.join("docs/readme.md")).is_none());
+        // Root's direct children at depth 0 < 1 are complete, while frontier folder `docs` at depth 1 >= 1 returns None.
+        assert_eq!(s1.direct_children(p, true).unwrap().len(), 3);
+        assert!(s1.direct_children(&p.join("docs"), true).is_none());
 
         let s2 = idx.shallow(2);
         assert!(s2.find_path(&p.join("docs/readme.md")).is_some());
