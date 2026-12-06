@@ -4,9 +4,20 @@ import { useEffect, useState } from "react";
 import { api, on, type UpdateInfo } from "../api";
 import { useStore } from "../store";
 import { formatDate, formatSize, shortVersion } from "../util/format";
+import { Icon } from "./Icons";
 
 /** "37.13 (release)" or "f6e5d4c (build)". */
 export const latestLabel = (l: UpdateInfo["latest"]) => (!l ? "" : l.source === "release" ? `${l.version ? shortVersion(l.version) : l.sha.slice(0, 7)} (release)` : `${l.sha.slice(0, 7)} (build)`);
+
+function statusSummary(info: UpdateInfo, enabled: boolean | undefined): { tone: "ok" | "accent" | "warn" | "muted"; label: string } {
+  if (info.ready) return { tone: "accent", label: "Ready to install" };
+  if (info.failed) return { tone: "warn", label: "Install failed" };
+  if (info.status === "error") return { tone: "warn", label: "Check failed" };
+  if (info.status === "available") return { tone: "accent", label: "Update available" };
+  if (info.status === "unknown") return { tone: "muted", label: "Build status unknown" };
+  if (enabled === false) return { tone: "muted", label: "Checks turned off" };
+  return { tone: "ok", label: "Up to date" };
+}
 
 export function UpdatesPanel() {
   const [info, setInfo] = useState<UpdateInfo | null>(null);
@@ -34,32 +45,73 @@ export function UpdatesPanel() {
     }
   };
 
-  if (!info) return <p className="muted">…</p>;
+  if (!info) return <p className="muted">Checking update state…</p>;
   const latest = info.latest;
-  const when = info.lastCheck ? formatDate(info.lastCheck * 1000) : "never";
+  const when = info.lastCheck ? formatDate(info.lastCheck * 1000) : "Never";
   const newer = info.status === "available" || info.status === "unknown";
+  const badge = statusSummary(info, enabled);
+  const statusNote =
+    info.status === "available"
+      ? "A newer build is ready to download."
+      : info.message || (enabled === false ? "Automatic update checks are turned off." : "You are running the latest known build.");
+
   return (
     <div className="updates-panel">
-      <dl className="details-list">
-        <dt>This build</dt>
-        <dd>
-          {shortVersion(info.version)}
-          {info.sha ? <span className="muted"> · {info.sha.slice(0, 7)}</span> : <span className="muted"> · made by hand (no build number)</span>}
-        </dd>
+      <div className="updates-hero">
+        <div className="updates-hero-id">
+          <div className="updates-version-row">
+            <span className="updates-version-badge">v{shortVersion(info.version)}</span>
+            <code className="updates-sha">{info.sha ? info.sha.slice(0, 7) : "local build"}</code>
+            <span className="updates-status-pill" data-tone={badge.tone}>
+              {badge.label}
+            </span>
+          </div>
+          <p className={info.status === "error" ? "error-text updates-note" : "muted updates-note"}>{statusNote}</p>
+        </div>
+        <div className="updates-actions row-buttons">
+          <button className="secondary" disabled={busy != null || enabled === false} onClick={() => void run("check", api.updateCheck)}>
+            <Icon name="refresh" size={13} /> {busy === "check" ? "Checking…" : "Check now"}
+          </button>
+          {newer && !info.ready && !info.failed && (
+            <button className="primary" disabled={busy != null} onClick={() => void run("download", api.updateDownload)}>
+              <Icon name="download" size={13} /> {busy === "download" ? "Starting…" : info.status === "unknown" ? "Install newest build" : "Update now"}
+            </button>
+          )}
+          {info.ready && (
+            <>
+              <button className="primary" disabled={busy != null} onClick={() => void run("install", api.updateInstall)}>
+                Restart to finish updating
+              </button>
+              <button className="secondary" disabled={busy != null} onClick={() => void run("check", async () => { await api.updateDiscard(); return api.updateStatus(); })}>
+                Discard download
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="updates-meta-grid">
+        <div className="updates-stat">
+          <span className="updates-stat-label">Installed build</span>
+          <strong className="updates-stat-val">
+            {shortVersion(info.version)} {info.sha ? `(${info.sha.slice(0, 7)})` : "(custom)"}
+          </strong>
+        </div>
         {latest && (
-          <>
-            <dt>Newest build</dt>
-            <dd>
-              {latestLabel(latest)} <span className="muted">· {formatDate(Date.parse(latest.createdAt))} · {formatSize(latest.size)}</span>
-            </dd>
-          </>
+          <div className="updates-stat">
+            <span className="updates-stat-label">Newest build</span>
+            <strong className="updates-stat-val">{latestLabel(latest)}</strong>
+            <span className="muted updates-stat-sub">
+              {formatDate(Date.parse(latest.createdAt))} · {formatSize(latest.size)}
+            </span>
+          </div>
         )}
-        <dt>Last checked</dt>
-        <dd>{when}</dd>
-      </dl>
-      <p className={info.status === "error" ? "error-text" : "muted"}>
-        {info.status === "available" ? "A newer build is available." : info.message || (enabled === false ? "Updates are turned off." : "")}
-      </p>
+        <div className="updates-stat">
+          <span className="updates-stat-label">Last checked</span>
+          <strong className="updates-stat-val">{when}</strong>
+        </div>
+      </div>
+
       {info.failed && (
         <div className="update-failed" role="alert">
           <strong>The last update did not install.</strong>
@@ -76,26 +128,6 @@ export function UpdatesPanel() {
         </div>
       )}
       {error && <p className="error-text">{error}</p>}
-      <div className="row-buttons">
-        <button className="secondary" disabled={busy != null || enabled === false} onClick={() => void run("check", api.updateCheck)}>
-          {busy === "check" ? "Checking…" : "Check now"}
-        </button>
-        {newer && !info.ready && !info.failed && (
-          <button className="primary" disabled={busy != null} onClick={() => void run("download", api.updateDownload)}>
-            {busy === "download" ? "Starting…" : info.status === "unknown" ? "Install the newest build" : "Update now"}
-          </button>
-        )}
-        {info.ready && (
-          <>
-            <button className="primary" disabled={busy != null} onClick={() => void run("install", api.updateInstall)}>
-              Restart to finish updating
-            </button>
-            <button className="secondary" disabled={busy != null} onClick={() => void run("check", async () => { await api.updateDiscard(); return api.updateStatus(); })}>
-              Discard the download
-            </button>
-          </>
-        )}
-      </div>
       {newer && !info.ready && <p className="muted">The download appears with your other transfers. When it is done you choose whether to restart now or later.</p>}
     </div>
   );

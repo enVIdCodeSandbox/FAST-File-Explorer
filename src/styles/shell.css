@@ -1391,6 +1391,23 @@ body[data-dragging-nav] .side-gap[data-drop-over] { min-height: 22px; }
 .reload-drives[data-spinning] svg { animation: refresh-turn-a .8s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .reload-drives[data-spinning] svg { animation: none; } }
 
+.updates-panel { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.updates-hero { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 14px; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); }
+.updates-hero-id { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.updates-version-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.updates-version-badge { font-weight: 700; font-size: 14px; color: var(--text); }
+.updates-sha { padding: 1px 6px; border-radius: 4px; background: var(--surface-active); font-size: 11px; color: var(--text-muted); }
+.updates-status-pill { padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--surface-active); color: var(--text-muted); }
+.updates-status-pill[data-tone="ok"] { background: color-mix(in srgb, #2ea043 18%, transparent); color: #3fb950; }
+.updates-status-pill[data-tone="accent"] { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
+.updates-status-pill[data-tone="warn"] { background: color-mix(in srgb, var(--danger, #d13438) 18%, transparent); color: var(--danger, #f85149); }
+.updates-note { margin: 0; font-size: var(--font-size-small); }
+.updates-actions { flex-shrink: 0; }
+.updates-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.updates-stat { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-small); }
+.updates-stat-label { font-size: 11px; color: var(--text-muted); }
+.updates-stat-val { font-size: var(--font-size-small); font-variant-numeric: tabular-nums; }
+.updates-stat-sub { font-size: 11px; }
 .update-failed { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--danger, #d13438); border-radius: var(--radius); background: color-mix(in srgb, var(--danger, #d13438) 10%, transparent); display: flex; flex-direction: column; gap: 6px; }
 .update-failed p { margin: 0; }
 /* "Stop all the other jobs" inside an open card: its own line under the header, right-aligned, clear of what follows. */
