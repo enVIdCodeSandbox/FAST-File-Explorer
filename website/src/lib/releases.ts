@@ -1,6 +1,7 @@
 import https from "node:https";
 import { fastLookup } from "./net";
 import { SITE } from "./site";
+import { pickBestPlatformAsset } from "./deviceDetect";
 import {
   classifyAsset,
   formatRelativeDate,
@@ -255,42 +256,5 @@ export function pickAssetForTarget(
   platform: PlatformId,
   arch: ArchId = "x64"
 ): ReleaseAsset | null {
-  const matches = release.assets.filter((a) => a.platform === platform);
-  if (matches.length === 0) return release.assets[0] ?? null;
-
-  if (platform === "windows") {
-    if (arch === "arm64") {
-      return (
-        matches.find((a) => a.arch === "arm64" && a.name.endsWith(".exe")) ??
-        matches.find((a) => a.arch === "arm64") ??
-        matches[0]
-      );
-    }
-    return (
-      matches.find((a) => a.arch === "x64" && a.name.endsWith(".exe")) ??
-      matches.find((a) => a.name.endsWith(".exe")) ??
-      matches[0]
-    );
-  }
-
-  if (platform === "macos") {
-    return matches.find((a) => a.name.endsWith(".dmg")) ?? matches[0];
-  }
-
-  if (platform === "linux") {
-    if (arch === "arm64") {
-      return (
-        matches.find((a) => a.arch === "arm64" && a.name.endsWith(".AppImage")) ??
-        matches.find((a) => a.arch === "arm64" && a.name.endsWith(".deb")) ??
-        matches[0]
-      );
-    }
-    return (
-      matches.find((a) => a.arch === "x64" && a.name.endsWith(".AppImage")) ??
-      matches.find((a) => a.arch === "x64" && a.name.endsWith(".deb")) ??
-      matches[0]
-    );
-  }
-
-  return matches.find((a) => a.isPrimaryForPlatform) ?? matches[0];
+  return pickBestPlatformAsset(release.assets, platform, arch);
 }

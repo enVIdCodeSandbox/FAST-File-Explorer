@@ -61,7 +61,7 @@ export default async function DownloadsPage() {
           <CodeBlock
             language="bash"
             title="macOS & Linux SHA-256 check"
-            code={`shasum -a 256 FAST.File.Explorer_${latest?.version || "39.17"}.0_universal.dmg\nsha256sum FAST.File.Explorer_${latest?.version || "39.17"}.0_amd64.AppImage`}
+            code={`shasum -a 256 FAST.File.Explorer_${latest?.version || "42.3.0"}_aarch64.dmg\nsha256sum FAST.File.Explorer_${latest?.version || "42.3.0"}_amd64.AppImage`}
           />
         </div>
 
@@ -78,9 +78,10 @@ export default async function DownloadsPage() {
               deployments.
             </li>
             <li>
-              <strong className="text-ink-strong">macOS (.dmg):</strong> One universal download works
-              on both Apple Silicon (M1–M4) and Intel Macs. Drag the app to{" "}
-              <code className="font-mono text-ink">Applications</code>.
+              <strong className="text-ink-strong">macOS (.dmg):</strong> Choose{" "}
+              <code className="font-mono text-ink">Apple Silicon (aarch64)</code> for M1–M4 Macs or{" "}
+              <code className="font-mono text-ink">Intel (x64)</code> for Intel-based Macs, then drag the
+              app to <code className="font-mono text-ink">Applications</code>.
             </li>
             <li>
               <strong className="text-ink-strong">Linux (AppImage / .deb / .rpm):</strong>{" "}

@@ -140,7 +140,7 @@ export default function DocsIndexPage() {
               <tr>
                 <td className="px-4 py-3 font-mono text-xs font-bold text-ink">Targets</td>
                 <td className="px-4 py-3 font-mono text-xs text-muted">Win / macOS / Linux / Mobile</td>
-                <td className="px-4 py-3 text-muted">x64 &amp; ARM64 installers, Universal DMG, AppImage/DEB/RPM, Android APK, and unsigned iOS IPA.</td>
+                <td className="px-4 py-3 text-muted">x64 &amp; ARM64 installers, Apple Silicon &amp; Intel DMGs, AppImage/DEB/RPM, Android APK, and unsigned iOS IPA.</td>
               </tr>
             </tbody>
           </table>

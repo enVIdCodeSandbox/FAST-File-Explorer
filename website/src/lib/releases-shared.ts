@@ -106,15 +106,17 @@ export function classifyAsset(name: string): {
     };
   }
   if (lower.endsWith(".dmg")) {
+    const isUniversal = lower.includes("universal");
+    const isArm = lower.includes("arm64") || lower.includes("aarch64");
     return {
       platform: "macos",
-      arch: lower.includes("universal")
-        ? "universal"
-        : lower.includes("arm64") || lower.includes("aarch64")
-          ? "arm64"
-          : "x64",
-      packageType: lower.includes("universal") ? "Universal DMG (.dmg)" : "macOS Disk Image (.dmg)",
-      isPrimaryForPlatform: true,
+      arch: isUniversal ? "universal" : isArm ? "arm64" : "x64",
+      packageType: isUniversal
+        ? "Universal DMG (.dmg)"
+        : isArm
+          ? "Apple Silicon (.dmg)"
+          : "Intel Mac (.dmg)",
+      isPrimaryForPlatform: isUniversal || isArm,
     };
   }
   if (lower.endsWith(".appimage")) {

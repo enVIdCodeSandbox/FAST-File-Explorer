@@ -39,7 +39,7 @@ export function Footer({ latestTag }: { latestTag?: string }) {
               </li>
               <li>
                 <Link href="/downloads#macos" className="text-muted transition-colors hover:text-ink-strong">
-                  macOS Universal (.dmg)
+                  macOS (.dmg)
                 </Link>
               </li>
               <li>

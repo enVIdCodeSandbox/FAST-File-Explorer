@@ -3,57 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Download, ShieldCheck, ChevronDown } from "lucide-react";
 import type { ArchId, NormalizedRelease, PlatformId, ReleaseAsset } from "@/lib/releases";
+import { detectDeviceAsync, detectDeviceSync, pickBestPlatformAsset } from "@/lib/deviceDetect";
 import { fetchReleasesClient } from "@/lib/releases-client";
-
-function detectClientPlatform(): { platform: PlatformId; arch: ArchId } {
-  if (typeof window === "undefined") return { platform: "windows", arch: "x64" };
-  const nav = window.navigator as Navigator & {
-    userAgentData?: { platform?: string; architecture?: string };
-  };
-  const ua = (nav.userAgent || "").toLowerCase();
-  const plat = (nav.userAgentData?.platform || nav.platform || "").toLowerCase();
-  const archHint = (nav.userAgentData?.architecture || "").toLowerCase();
-  const isArm =
-    archHint.includes("arm") ||
-    ua.includes("arm64") ||
-    ua.includes("aarch64");
-
-  if (ua.includes("android")) return { platform: "android", arch: "universal" };
-  if (/iphone|ipad|ipod/.test(ua)) return { platform: "ios", arch: "arm64" };
-  if (plat.includes("mac") || ua.includes("mac os")) return { platform: "macos", arch: "universal" };
-  if (plat.includes("linux") || ua.includes("linux")) {
-    return { platform: "linux", arch: isArm ? "arm64" : "x64" };
-  }
-  return { platform: "windows", arch: isArm ? "arm64" : "x64" };
-}
-
-function chooseBestAsset(
-  assets: ReleaseAsset[],
-  platform: PlatformId,
-  arch: ArchId
-): ReleaseAsset | null {
-  const byPlatform = assets.filter((a) => a.platform === platform);
-  if (byPlatform.length === 0) return assets[0] ?? null;
-
-  if (platform === "windows") {
-    return (
-      byPlatform.find((a) => a.arch === arch && a.name.endsWith(".exe")) ??
-      byPlatform.find((a) => a.name.endsWith(".exe")) ??
-      byPlatform[0]
-    );
-  }
-  if (platform === "macos") {
-    return byPlatform.find((a) => a.name.endsWith(".dmg")) ?? byPlatform[0];
-  }
-  if (platform === "linux") {
-    return (
-      byPlatform.find((a) => a.arch === arch && a.name.endsWith(".AppImage")) ??
-      byPlatform.find((a) => a.arch === arch && a.name.endsWith(".deb")) ??
-      byPlatform[0]
-    );
-  }
-  return byPlatform[0];
-}
 
 export function triggerDirectDownload(asset: ReleaseAsset) {
   const isStaticExport = process.env.NEXT_PUBLIC_IS_STATIC_EXPORT === "true";
@@ -86,7 +37,14 @@ export function DirectDownloadButton({
   const [startedAsset, setStartedAsset] = useState<string | null>(null);
 
   useEffect(() => {
-    setTarget(detectClientPlatform());
+    let active = true;
+    setTarget(detectDeviceSync());
+    void detectDeviceAsync().then((resolved) => {
+      if (active) setTarget(resolved);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -109,7 +67,7 @@ export function DirectDownloadButton({
       const explicit = liveRelease.assets.find((a) => a.name === selectedAssetName);
       if (explicit) return explicit;
     }
-    return chooseBestAsset(liveRelease.assets, target.platform, target.arch);
+    return pickBestPlatformAsset(liveRelease.assets, target.platform, target.arch);
   }, [liveRelease, selectedAssetName, target]);
 
   const handleDownload = (asset: ReleaseAsset | null) => {

@@ -15,19 +15,25 @@ import {
   Terminal,
 } from "lucide-react";
 import type { ArchId, NormalizedRelease, PlatformId, ReleaseAsset } from "@/lib/releases-shared";
+import {
+  detectDeviceAsync,
+  pickBestPlatformAsset,
+  type MacArchConfidence,
+} from "@/lib/deviceDetect";
 import { fetchReleasesClient } from "@/lib/releases-client";
 import { triggerDirectDownload } from "./DirectDownloadButton";
 
 interface DetectedDevice {
   platform: PlatformId;
   arch: ArchId;
+  macArchConfidence?: MacArchConfidence;
   displayName: string;
   guidance: string;
 }
 
 const OS_OPTIONS: { id: PlatformId; label: string }[] = [
   { id: "windows", label: "Windows" },
-  { id: "macos", label: "macOS (Apple Silicon & Intel)" },
+  { id: "macos", label: "macOS" },
   { id: "linux", label: "Linux" },
   { id: "android", label: "Android" },
   { id: "ios", label: "iPhone / iPad (iOS)" },
@@ -41,7 +47,10 @@ function archOptionsFor(platform: PlatformId): { id: ArchId; label: string }[] {
         { id: "arm64", label: "ARM64 (Snapdragon / Surface)" },
       ];
     case "macos":
-      return [{ id: "universal", label: "Apple Silicon (M1–M4) & Intel (Universal)" }];
+      return [
+        { id: "arm64", label: "Apple Silicon (M1–M4)" },
+        { id: "x64", label: "Intel (x86-64)" },
+      ];
     case "linux":
       return [
         { id: "x64", label: "x86-64 (64-bit PC)" },
@@ -73,10 +82,21 @@ function guidanceFor(platform: PlatformId, arch: ArchId): { displayName: string;
         };
   }
   if (platform === "macos") {
-    return {
-      displayName: "macOS (Apple Silicon & Intel)",
-      guidance: "Universal disk image — works natively on both M-series and Intel Macs.",
-    };
+    if (arch === "universal") {
+      return {
+        displayName: "macOS (Universal)",
+        guidance: "Universal disk image — works natively on both Apple Silicon and Intel Macs.",
+      };
+    }
+    return arch === "x64"
+      ? {
+          displayName: "macOS (Intel)",
+          guidance: "Native x86-64 disk image for Intel-based Macs.",
+        }
+      : {
+          displayName: "macOS (Apple Silicon)",
+          guidance: "Native ARM64 disk image — built for M1, M2, M3, and M4 Macs.",
+        };
   }
   if (platform === "linux") {
     return arch === "arm64"
@@ -104,64 +124,12 @@ function guidanceFor(platform: PlatformId, arch: ArchId): { displayName: string;
 }
 
 async function detectVisitorDevice(): Promise<DetectedDevice> {
-  if (typeof window === "undefined") {
-    return {
-      platform: "windows",
-      arch: "x64",
-      ...guidanceFor("windows", "x64"),
-    };
-  }
-
-  const nav = window.navigator as Navigator & {
-    userAgentData?: {
-      platform?: string;
-      getHighEntropyValues?: (hints: string[]) => Promise<{
-        architecture?: string;
-        platform?: string;
-      }>;
-    };
-  };
-
-  const ua = (nav.userAgent || "").toLowerCase();
-  let plat = (nav.userAgentData?.platform || nav.platform || "").toLowerCase();
-  let archHint = "";
-
-  if (nav.userAgentData?.getHighEntropyValues) {
-    try {
-      const high = await nav.userAgentData.getHighEntropyValues(["architecture", "platform"]);
-      if (high.architecture) archHint = high.architecture.toLowerCase();
-      if (high.platform) plat = high.platform.toLowerCase();
-    } catch {
-      // ignore if permission/API unavailable
-    }
-  }
-
-  const isArm =
-    archHint.includes("arm") ||
-    ua.includes("arm64") ||
-    ua.includes("aarch64");
-
-  let platform: PlatformId = "windows";
-  let arch: ArchId = isArm ? "arm64" : "x64";
-
-  if (ua.includes("android")) {
-    platform = "android";
-    arch = "universal";
-  } else if (/iphone|ipad|ipod/.test(ua)) {
-    platform = "ios";
-    arch = "arm64";
-  } else if (plat.includes("mac") || ua.includes("mac os")) {
-    platform = "macos";
-    arch = "universal";
-  } else if (plat.includes("linux") || ua.includes("linux")) {
-    platform = "linux";
-    arch = isArm ? "arm64" : "x64";
-  }
-
+  const res = await detectDeviceAsync();
   return {
-    platform,
-    arch,
-    ...guidanceFor(platform, arch),
+    platform: res.platform,
+    arch: res.arch,
+    macArchConfidence: res.macArchConfidence,
+    ...guidanceFor(res.platform, res.arch),
   };
 }
 
@@ -235,30 +203,16 @@ export function ReleaseMatrix({
   // Recommended asset for the visitor's scanned device
   const recommendedAsset = useMemo(() => {
     if (!latestRelease) return null;
-    const byPlatform = latestRelease.assets.filter((a) => a.platform === detected.platform);
-    if (byPlatform.length === 0) return latestRelease.assets[0] ?? null;
-    if (detected.platform === "windows") {
-      return (
-        byPlatform.find((a) => a.arch === detected.arch && a.name.endsWith(".exe")) ??
-        byPlatform.find((a) => a.name.endsWith(".exe")) ??
-        byPlatform[0]
-      );
-    }
-    if (detected.platform === "linux") {
-      return (
-        byPlatform.find((a) => a.arch === detected.arch && a.name.endsWith(".AppImage")) ??
-        byPlatform.find((a) => a.arch === detected.arch) ??
-        byPlatform[0]
-      );
-    }
-    return byPlatform[0];
+    return pickBestPlatformAsset(latestRelease.assets, detected.platform, detected.arch);
   }, [latestRelease, detected]);
 
   // Assets matching the guided dropdowns
   const pickerMatchingAssets = useMemo(() => {
     if (!activeRelease) return [];
     const byOs = activeRelease.assets.filter((a) => a.platform === pickerOs);
-    const byArch = byOs.filter((a) => a.arch === pickerArch);
+    const byArch = byOs.filter(
+      (a) => a.arch === pickerArch || (pickerOs === "macos" && a.arch === "universal")
+    );
     return byArch.length > 0 ? byArch : byOs;
   }, [activeRelease, pickerOs, pickerArch]);
 
@@ -359,6 +313,32 @@ export function ReleaseMatrix({
               <p className="max-w-xl text-sm text-muted">
                 {detected.guidance}
               </p>
+              {detected.platform === "macos" &&
+                detected.macArchConfidence === "inferred" &&
+                macAssets.some((a) => a.arch === "x64") && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                    <span>Browser privacy settings hide Mac chip info (Apple Silicon vs Intel).</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextArch: ArchId = detected.arch === "arm64" ? "x64" : "arm64";
+                        setDetected({
+                          platform: "macos",
+                          arch: nextArch,
+                          macArchConfidence: "inferred",
+                          ...guidanceFor("macos", nextArch),
+                        });
+                        setPickerOs("macos");
+                        setPickerArch(nextArch);
+                      }}
+                      className="font-mono font-semibold text-accent-ink underline decoration-accent/50 underline-offset-2 hover:decoration-accent"
+                    >
+                      {detected.arch === "arm64"
+                        ? "Using an Intel Mac? Switch to Intel (x86-64)"
+                        : "Using Apple Silicon? Switch to M1–M4"}
+                    </button>
+                  </div>
+                )}
               {(detected.platform === "android" || detected.platform === "ios") && (
                 <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
@@ -587,22 +567,32 @@ export function ReleaseMatrix({
               </span>
               <div>
                 <h3 className="font-display text-lg font-bold text-ink-strong">macOS</h3>
-                <p className="text-xs text-muted">Apple Silicon (M1–M4) &amp; Intel Macs</p>
+                <p className="text-xs text-muted">Apple Silicon (M1–M4) &amp; Intel Macs (.dmg)</p>
               </div>
             </div>
             <div className="mt-4 flex flex-wrap gap-2">
-              {macAssets.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  onClick={() => handleAssetDownload(a)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-invert-bg px-4 py-2 text-xs font-semibold text-invert-fg transition-opacity hover:opacity-90"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>macOS Intel &amp; Apple Silicon (.dmg)</span>
-                  <span className="opacity-75">{a.sizeFormatted}</span>
-                </button>
-              ))}
+              {macAssets.map((a) => {
+                const isPrimary =
+                  detected.platform === "macos"
+                    ? a.arch === detected.arch || a.arch === "universal"
+                    : a.isPrimaryForPlatform;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => handleAssetDownload(a)}
+                    className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                      isPrimary
+                        ? "border-transparent bg-invert-bg text-invert-fg hover:opacity-90"
+                        : "border-line-strong bg-bg text-ink hover:border-accent hover:bg-accent-soft"
+                    }`}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{a.packageType}</span>
+                    <span className="opacity-75">{a.sizeFormatted}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
