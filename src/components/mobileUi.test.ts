@@ -213,5 +213,11 @@ describe("UI consistency & CSS layering guards", () => {
     expect(mobileCss).toContain(".m-app .font-area");
     expect(mobileCss).toContain(".m-app .icons-bar");
     expect(mobileCss).toContain(".menu-backdrop[data-mobile]");
+    expect(mobileCss).not.toContain(".m-app { max-width: 100vw;");
+    expect(mobileCss).toContain(".m-app { width: 100%; max-width: 100%;");
+
+    const appCss = fs.readFileSync(new URL("../styles/app.css", import.meta.url), "utf8") as string;
+    expect(appCss).toContain("--vw: calc(100vw / var(--app-zoom, 1))");
+    expect(appCss).toContain("--dvh: calc(100dvh / var(--app-zoom, 1))");
   });
 });
