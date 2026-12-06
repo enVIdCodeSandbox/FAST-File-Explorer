@@ -140,6 +140,8 @@ pub struct AppState {
     pub size_cancel: Mutex<Arc<AtomicBool>>,
     /// Folder sizes measured recently: path to (bytes, files, when).
     pub folder_sizes: Mutex<fast_core::sizecache::SizeCache>,
+    /// Bounded RAM cache of full `FolderStats` so Details pane re-selections return immediately.
+    pub folder_stats_cache: Mutex<fast_core::details::FolderStatsCache>,
     pub locks: RwLock<fast_core::locks::Locks>,
     /// Kept between calls so CPU use can be measured as a difference.
     pub monitor: Mutex<sysinfo::System>,

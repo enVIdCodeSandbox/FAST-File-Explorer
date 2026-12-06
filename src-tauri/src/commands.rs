@@ -300,6 +300,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             st.stale_index_dirs.lock().insert(k);
             st.listings.lock().invalidate(Path::new(&path));
             st.folder_sizes.lock().invalidate(Path::new(&path));
+            st.folder_stats_cache.lock().invalidate_affecting(Path::new(&path));
             if fast_core::remote::is_remote(&path) {
                 crate::remote::clear_idle_remote(&st, &path);
             }
@@ -1045,10 +1046,15 @@ pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<b
             return Err("Not measured automatically: this folder is one macOS asks permission for.".to_string());
         }
         let target = Path::new(&path);
+        let now_u64 = now_secs().max(0) as u64;
         if !force_live.unwrap_or(false) {
+            if let Some(cached) = st.folder_stats_cache.lock().get(target, now_u64, 180) {
+                return Ok(cached);
+            }
             if let Some(indexed) = st.index.read().folder_stats(target) {
                 if !cache_off(&st, target) {
-                    st.folder_sizes.lock().put(target, indexed.total_bytes, indexed.files, now_secs().max(0) as u64);
+                    st.folder_stats_cache.lock().put(target, indexed.clone(), now_u64);
+                    st.folder_sizes.lock().put(target, indexed.total_bytes, indexed.files, now_u64);
                 }
                 return Ok(indexed);
             }
@@ -1056,7 +1062,8 @@ pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<b
         let threads = st.budget.read().index_threads;
         let stats = st.pools.active_io().install(|| details::folder_stats(target, threads, None));
         if stats.complete && !cache_off(&st, target) {
-            st.folder_sizes.lock().put(target, stats.total_bytes, stats.files, now_secs().max(0) as u64);
+            st.folder_stats_cache.lock().put(target, stats.clone(), now_u64);
+            st.folder_sizes.lock().put(target, stats.total_bytes, stats.files, now_u64);
         }
         Ok(stats)
     })
@@ -1159,6 +1166,14 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
             if let Some(e) = remembered {
                 let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name: name.clone(), bytes: e.bytes, files: e.files, complete: true, cached: true });
                 if !refresh && (now_secs().max(0) as u64).saturating_sub(e.at) < policy.fresh_secs {
+                    continue;
+                }
+            } else if let Some(cached_stats) = st.folder_stats_cache.lock().get(&path, now_secs().max(0) as u64, policy.fresh_secs) {
+                if remember {
+                    st.folder_sizes.lock().put(&path, cached_stats.total_bytes, cached_stats.files, now_secs().max(0) as u64);
+                }
+                let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name: name.clone(), bytes: cached_stats.total_bytes, files: cached_stats.files, complete: cached_stats.complete, cached: true });
+                if !refresh && cached_stats.complete {
                     continue;
                 }
             } else if let Some(indexed) = st.index.read().folder_stats(&path) {
@@ -2285,6 +2300,12 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
 
 /// Remember that these folders changed, so the index can re-read just them.
 fn note_index_change(st: &Shared, dirs: &[PathBuf]) {
+    {
+        let mut stats_cache = st.folder_stats_cache.lock();
+        for d in dirs {
+            stats_cache.invalidate_affecting(d);
+        }
+    }
     let mut pending = st.index_pending.lock();
     for d in dirs {
         // Only folders some drive's index covers are worth re-reading.
@@ -2971,10 +2992,12 @@ pub(crate) fn invalidate_subtrees(st: &Shared, paths: &[PathBuf]) {
     {
         let mut cache = st.listings.lock();
         let mut sizes = st.folder_sizes.lock();
+        let mut stats_cache = st.folder_stats_cache.lock();
         let mut stale = st.stale_index_dirs.lock();
         for p in paths {
             cache.remove_under(p);
             sizes.remove_under(p);
+            stats_cache.remove_under(p);
             stale.insert(fast_core::foldercache::norm_key(&p.to_string_lossy()));
         }
     }
@@ -4264,6 +4287,7 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
             if budget.intensity <= 15 || ram_dirs == 0 {
                 st.listings.lock().clear_ram();
                 st.folder_sizes.lock().clear();
+                st.folder_stats_cache.lock().clear();
             } else {
                 let keep = ram_dirs.min(16);
                 trim_listings_smart(st, keep);
@@ -5236,6 +5260,11 @@ pub async fn compact_memory(app: AppHandle, state: State<'_, Shared>) -> CmdResu
             }
             bytes
         };
+        if everything {
+            st.folder_stats_cache.lock().trim(24);
+        } else {
+            st.folder_stats_cache.lock().clear();
+        }
         if let Some(bytes) = size_bytes {
             let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
         }
@@ -5276,6 +5305,7 @@ pub async fn webview_memory_hint(
                 schedule_folder_cache_flush(&st);
                 st.listings.lock().clear_ram();
                 st.folder_sizes.lock().clear();
+                st.folder_stats_cache.lock().clear();
                 fast_core::browse::clear_cache();
                 fast_core::proc::trim_memory();
                 Ok(())
@@ -5956,6 +5986,7 @@ pub async fn clear_cache_for(app: AppHandle, state: State<'_, Shared>, path: Str
         }
         let mut r = ForgetReport::default();
         r.listings = st.listings.lock().remove_under(&root);
+        st.folder_stats_cache.lock().remove_under(&root);
         let size_bytes = {
             let mut c = st.folder_sizes.lock();
             r.sizes = c.remove_under(&root);
@@ -6015,6 +6046,7 @@ pub async fn clear_cache(app: AppHandle, state: State<'_, Shared>, id: String) -
             st.listings.lock().clear();
         }
         if wants("sizes") {
+            st.folder_stats_cache.lock().clear();
             let size_bytes = {
                 let mut c = st.folder_sizes.lock();
                 c.clear();

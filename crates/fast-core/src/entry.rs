@@ -46,6 +46,135 @@ pub fn list_dir(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
     }
 }
 
+/// Fast direct entry count inside `path` with zero per-entry heap allocations on Windows.
+pub fn count_dir(path: &Path) -> Result<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::FindNextFileW;
+        let Some((handle, mut data)) = open_find_ex(path)? else {
+            return Ok(0);
+        };
+        let _guard = FindCloseGuard(handle);
+        let mut count = 0u64;
+        loop {
+            if !utf16_name_is_dot_or_dotdot(&data.cFileName) {
+                count += 1;
+            }
+            if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+                break;
+            }
+        }
+        Ok(count)
+    }
+    #[cfg(not(windows))]
+    {
+        let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
+        Ok(rd.filter_map(|e| e.ok()).count() as u64)
+    }
+}
+
+/// Low-allocation directory scan callback specifically for fast folder statistics computation.
+/// On Windows uses `FindFirstFileExW(LARGE_FETCH)` directly, passing raw extension / mtime / size
+/// without allocating `FileEntry` or filename Strings for non-record files.
+/// Returns `Ok(any_child_seen)` so callers know whether `path` is empty without another syscall.
+pub(crate) fn scan_dir_stats(
+    path: &Path,
+    on_dir: &mut dyn FnMut(String, bool),
+    on_file: &mut dyn FnMut(&str, u64, Option<i64>, &mut dyn FnMut() -> String),
+) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FindNextFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        let Some((handle, mut data)) = open_find_ex(path)? else {
+            return Ok(false);
+        };
+        let _guard = FindCloseGuard(handle);
+        let mut any = false;
+        let mut ext_stack = [0u8; 32];
+        loop {
+            if !utf16_name_is_dot_or_dotdot(&data.cFileName) {
+                any = true;
+                let attrs = data.dwFileAttributes;
+                let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+                let end = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
+                let slice = &data.cFileName[..end];
+                if is_dir {
+                    let is_symlink = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                    on_dir(String::from_utf16_lossy(slice), is_symlink);
+                } else {
+                    let size = ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64);
+                    let mtime = filetime_to_unix_ms(data.ftLastWriteTime.dwLowDateTime, data.ftLastWriteTime.dwHighDateTime);
+                    let dot = slice.iter().rposition(|&c| c == b'.' as u16);
+                    let mut owned_ext: Option<String> = None;
+                    let ext_str: &str = match dot {
+                        Some(i) if i > 0 && i + 1 < slice.len() => {
+                            let ext_u16 = &slice[i + 1..];
+                            if ext_u16.len() <= ext_stack.len() && ext_u16.iter().all(|&c| c <= 0x7f) {
+                                for (k, &c) in ext_u16.iter().enumerate() {
+                                    ext_stack[k] = (c as u8).to_ascii_lowercase();
+                                }
+                                // Safe because all bytes are <= 0x7f ASCII.
+                                unsafe { std::str::from_utf8_unchecked(&ext_stack[..ext_u16.len()]) }
+                            } else {
+                                owned_ext.insert(String::from_utf16_lossy(ext_u16).to_lowercase())
+                            }
+                        }
+                        _ => "(none)",
+                    };
+                    let mut build_name = || String::from_utf16_lossy(slice);
+                    on_file(ext_str, size, mtime, &mut build_name);
+                }
+            }
+            if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+                break;
+            }
+        }
+        Ok(any)
+    }
+    #[cfg(not(windows))]
+    {
+        let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
+        let mut any = false;
+        let mut ext_stack = [0u8; 32];
+        for e in rd.filter_map(|e| e.ok()) {
+            let Ok(ft) = e.file_type() else { continue };
+            any = true;
+            if ft.is_dir() {
+                on_dir(e.file_name().to_string_lossy().into_owned(), ft.is_symlink());
+                continue;
+            }
+            let meta = e.metadata().ok();
+            let (size, mtime) = match &meta {
+                Some(m) => (m.len(), to_millis(m.modified())),
+                None => (0, None),
+            };
+            let name_os = e.file_name();
+            let name_lossy = name_os.to_string_lossy();
+            let bytes = name_lossy.as_bytes();
+            let mut owned_ext: Option<String> = None;
+            let ext_str: &str = match bytes.iter().rposition(|&b| b == b'.') {
+                Some(i) if i > 0 && i + 1 < bytes.len() => {
+                    let ext_b = &bytes[i + 1..];
+                    if ext_b.len() <= ext_stack.len() && ext_b.is_ascii() {
+                        for (k, &b) in ext_b.iter().enumerate() {
+                            ext_stack[k] = b.to_ascii_lowercase();
+                        }
+                        unsafe { std::str::from_utf8_unchecked(&ext_stack[..ext_b.len()]) }
+                    } else {
+                        owned_ext.insert(name_lossy[i + 1..].to_lowercase())
+                    }
+                }
+                _ => "(none)",
+            };
+            let mut build_name = || name_lossy.to_string();
+            on_file(ext_str, size, mtime, &mut build_name);
+        }
+        Ok(any)
+    }
+}
+
 #[doc(hidden)]
 pub fn list_dir_stdlib(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
     let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;

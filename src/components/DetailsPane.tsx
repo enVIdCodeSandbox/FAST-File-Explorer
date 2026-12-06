@@ -2,9 +2,10 @@
 // statistics and checksums computed on demand in the background.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Details, type FolderStats, type MultiStats } from "../api";
+import { api, type Details, type Drive, type FolderStats, type MultiStats } from "../api";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
+import { peekInstantListing } from "../util/instantListingCache";
 import {
   folderLiveKey,
   folderLiveSummary,
@@ -174,8 +175,9 @@ function MultiSummary({ paths }: { paths: string[] }) {
     let alive = true;
     const isManual = nonce > seenManualNonce.current;
     seenManualNonce.current = nonce;
+    if (isManual) setRefreshing(true);
+    const delay = isManual || multi === null ? 0 : 22;
     const t = setTimeout(() => {
-      if (isManual) setRefreshing(true);
       void api
         .multiSelectionStats(paths, autoMeasure || forceLive, isManual && forceLive)
         .then((res) => {
@@ -185,7 +187,7 @@ function MultiSummary({ paths }: { paths: string[] }) {
           }
         })
         .catch(() => alive && setRefreshing(false));
-    }, 90);
+    }, delay);
     return () => {
       alive = false;
       clearTimeout(t);
@@ -424,6 +426,105 @@ function looksLikeRemovedError(msg: string): boolean {
   return /\b(not found|no such file|cannot find|does not exist|enoent|os error 2\b|os error 3\b|path does not exist)\b/i.test(msg);
 }
 
+const MAX_DETAILS_CACHE = 96;
+const FRESH_STATS_MS = 30_000;
+const detailsMemo = new Map<string, { version: number; data: Details }>();
+const statsMemo = new Map<string, { version: number; at: number; data: FolderStats }>();
+
+function memoPut<V>(map: Map<string, V>, key: string, val: V): void {
+  map.delete(key);
+  map.set(key, val);
+  if (map.size > MAX_DETAILS_CACHE) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function matchVolume(target: string, drives: Drive[]): Drive | null {
+  const tk = dirKey(target);
+  let best: Drive | null = null;
+  let bestLen = -1;
+  for (const d of drives) {
+    const dk = dirKey(d.mount);
+    if (!dk) continue;
+    if ((tk === dk || tk.startsWith(dk.endsWith("/") ? dk : `${dk}/`)) && dk.length > bestLen) {
+      best = d;
+      bestLen = dk.length;
+    }
+  }
+  return best;
+}
+
+/** Synthesize instant frame-0 Details from the in-memory JS listing cache before IPC completes. */
+function seedDetailsFromListing(
+  target: string,
+  locKind: string,
+  locPath: string,
+  showHidden: boolean,
+  drives: Drive[],
+): Details | null {
+  if (isRemote(target) || isArchiveLoc(target)) return null;
+  const targetKey = dirKey(target);
+  const volume = matchVolume(target, drives);
+  if (locKind === "folder" && dirKey(locPath) === targetKey) {
+    const currentListing = peekInstantListing(target, showHidden);
+    const parent = parentPath(target);
+    return {
+      name: baseName(target) || target,
+      path: target,
+      parent,
+      kind: "folder",
+      size: 0,
+      sizeOnDisk: null,
+      created: null,
+      modified: null,
+      accessed: null,
+      readonly: false,
+      hidden: false,
+      extension: null,
+      mime: null,
+      symlinkTarget: null,
+      unix: null,
+      attributes: [],
+      image: null,
+      itemCount: currentListing ? currentListing.entries.length : null,
+      volume,
+      media: [],
+    };
+  }
+  const parent = parentPath(target);
+  if (!parent) return null;
+  const listing = peekInstantListing(parent, showHidden);
+  if (!listing) return null;
+  const want = baseName(target);
+  const entry = listing.entries.find((e) => e.name === want);
+  if (!entry) return null;
+  const dot = entry.isDir ? -1 : entry.name.lastIndexOf(".");
+  const ext = dot > 0 && dot + 1 < entry.name.length ? entry.name.slice(dot + 1).toLowerCase() : null;
+  return {
+    name: entry.name,
+    path: target,
+    parent,
+    kind: entry.isSymlink ? "symlink" : entry.isDir ? "folder" : "file",
+    size: entry.size,
+    sizeOnDisk: null,
+    created: entry.created ?? null,
+    modified: entry.modified ?? null,
+    accessed: null,
+    readonly: false,
+    hidden: entry.isHidden,
+    extension: ext,
+    mime: null,
+    symlinkTarget: null,
+    unix: null,
+    attributes: [],
+    image: null,
+    itemCount: entry.isDir ? peekInstantListing(target, showHidden)?.entries.length ?? null : null,
+    volume,
+    media: [],
+  };
+}
+
 export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: boolean } = {}) {
   const liveSelection = useStore((s) => s.selection);
   const selection = paths ?? liveSelection;
@@ -436,22 +537,54 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
 
   // Refetch silently when the item's folder (or the folder itself) changes on disk.
   const version = useStore((s) => (targetKey ? s.dirVersion[targetKey] ?? 0 : 0) + (parentKey ? s.dirVersion[parentKey] ?? 0 : 0));
-  const [details, setDetails] = useState<Details | null>(null);
+  const settings = useStore((st) => st.settings);
+  const showHidden = settings?.general.showHidden ?? false;
+  const devices = useStore((s) => s.devices);
+  const drives = useStore((s) => s.drives);
+  const os = useStore((s) => s.info?.os);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+
+  const initialCachedDetails = targetKey ? detailsMemo.get(targetKey) : undefined;
+  const initialCachedStats = targetKey ? statsMemo.get(targetKey) : undefined;
+  const initialSeed =
+    target && !initialCachedDetails
+      ? seedDetailsFromListing(target, loc.kind, loc.kind === "folder" ? loc.path : "", showHidden, drives)
+      : null;
+
+  const [detailsState, setDetailsState] = useState<{ key: string; data: Details | null }>(() => ({
+    key: targetKey,
+    data: initialCachedDetails?.data ?? initialSeed,
+  }));
   const [detailsError, setDetailsError] = useState<string | null>(null);
   const [missingTarget, setMissingTarget] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
   const [manualNonce, setManualNonce] = useState(0);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const seenManualNonce = useRef(0);
-  const [stats, setStats] = useState<FolderStats | "loading" | null>(null);
-  const statsRef = useRef<FolderStats | "loading" | null>(null);
+  const prevTargetAt = useRef(0);
+  const lastTargetKey = useRef(targetKey);
+  const statsInFlightFor = useRef("");
+  const [statsState, setStatsState] = useState<{ key: string; data: FolderStats | "loading" | null }>(() => ({
+    key: targetKey,
+    data: initialCachedStats?.data ?? null,
+  }));
+  const stats =
+    statsState.key === targetKey
+      ? statsState.data
+      : targetKey
+        ? (statsMemo.get(targetKey)?.data ?? null)
+        : null;
+  const statsRef = useRef<FolderStats | "loading" | null>(stats);
   statsRef.current = stats;
+  const details =
+    detailsState.key === targetKey && detailsState.data
+      ? detailsState.data
+      : targetKey
+        ? (detailsMemo.get(targetKey)?.data ??
+          (target ? seedDetailsFromListing(target, loc.kind, loc.kind === "folder" ? loc.path : "", showHidden, drives) : null))
+        : null;
   const [hash, setHash] = useState<string | "loading" | null>(null);
-  const devices = useStore((s) => s.devices);
-  const drives = useStore((s) => s.drives);
-  const os = useStore((s) => s.info?.os);
-  const devicesLoaded = useStore((s) => s.devicesLoaded);
-  const drivesLoaded = useStore((s) => s.drivesLoaded);
   const deviceSnap = { devices, drives, os, devicesLoaded, drivesLoaded };
   const targetDisconnected = disconnectedDeviceForPath(target, deviceSnap);
   const multiSummaryBanner = useMemo(() => {
@@ -463,37 +596,53 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection.join("\n"), devices, drives, os, devicesLoaded, drivesLoaded]);
 
-  // A different item: start clean. The same item changing on disk: keep showing it and swap the numbers in place.
+  // A different item: seed synchronously from memory cache/listing on frame 0 without flashing empty.
   useEffect(() => {
-    setDetails(null);
+    statsInFlightFor.current = "";
+    const memoD = targetKey ? detailsMemo.get(targetKey) : undefined;
+    const memoS = targetKey ? statsMemo.get(targetKey) : undefined;
+    const seed =
+      target && !memoD
+        ? seedDetailsFromListing(target, loc.kind, loc.kind === "folder" ? loc.path : "", showHidden, drives)
+        : null;
+    setDetailsState({ key: targetKey, data: memoD?.data ?? seed });
     setDetailsError(null);
     setMissingTarget(null);
-    setStats(null);
+    setStatsState({ key: targetKey, data: memoS?.data ?? null });
     setHash(null);
     setManualNonce(0);
     seenManualNonce.current = 0;
     setManualRefreshing(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
 
-  const settings = useStore((st) => st.settings);
-  // With folder sizes switched on (the performance presets do that), a folder's size and contents are measured as
-  // soon as its details arrive; with it off, the button below still does it on request.
+  // With folder sizes switched on (the performance presets do that), a folder's size and contents are measured in
+  // parallel right away; with it off, the button below still measures on request.
   const autoSizes = !!settings && adv<boolean>(settings, "files.folderSizes");
   const autoKind = details?.kind;
   const autoPath = details?.path;
+  // Handle enabling "Show folder sizes" while already viewing an unmeasured folder.
   useEffect(() => {
     if (!autoSizes || !target || autoPath !== target || autoKind !== "folder" || isRemote(target) || isArchiveLoc(target)) return;
-    if (statsRef.current !== null) return;
+    if (stats !== null || statsInFlightFor.current === targetKey) return;
     let alive = true;
-    setStats("loading");
+    statsInFlightFor.current = targetKey;
+    setStatsState({ key: targetKey, data: "loading" });
     api
       .folderStats(target, true)
-      .then((r) => alive && setStats(r))
-      .catch(() => alive && setStats(null));
+      .then((r) => {
+        if (!alive) return;
+        if (r.complete) memoPut(statsMemo, targetKey, { version, at: Date.now(), data: r });
+        setStatsState({ key: targetKey, data: r });
+      })
+      .catch(() => alive && setStatsState({ key: targetKey, data: null }))
+      .finally(() => {
+        if (statsInFlightFor.current === targetKey) statsInFlightFor.current = "";
+      });
     return () => {
       alive = false;
     };
-  }, [autoSizes, target, autoPath, autoKind]);
+  }, [autoSizes, target, targetKey, autoPath, autoKind, version, stats]);
   const liveOn = !!settings && adv<boolean>(settings, "live.enabled") && adv<boolean>(settings, "live.details");
   const growing = useGrowing(target ? [target] : [], liveOn);
   const live = growing[0];
@@ -513,6 +662,14 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
 
   useEffect(() => {
     if (!target) return;
+    const now = Date.now();
+    const switchedTarget = lastTargetKey.current !== targetKey;
+    const sincePrevSwitch = now - prevTargetAt.current;
+    if (switchedTarget) {
+      lastTargetKey.current = targetKey;
+      prevTargetAt.current = now;
+    }
+
     if (targetDisconnected) {
       setDetailsError(attributeDeviceError("The device is disconnected.", [target], deviceSnap, "read details"));
       setManualRefreshing(false);
@@ -523,38 +680,85 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     seenManualNonce.current = manualNonce;
     setDetailsError(null);
     if (isManual) setManualRefreshing(true);
-    // Brief delay on non-manual changes so arrowing quickly through a list does not stat every row.
-    const delay = isManual ? 0 : 60;
+
+    const memoD = detailsMemo.get(targetKey);
+    const memoS = statsMemo.get(targetKey);
+    const seed = !memoD
+      ? seedDetailsFromListing(target, loc.kind, loc.kind === "folder" ? loc.path : "", showHidden, drives)
+      : null;
+    const knownKind = memoD?.data.kind ?? seed?.kind ?? null;
+    const statsFreshEnough =
+      !isManual &&
+      !!memoS &&
+      memoS.version === version &&
+      now - memoS.at < FRESH_STATS_MS;
+
+    // Zero wait on folder switches, manual refresh, or single clicks; only micro-debounce rapid keyboard bursts.
+    const isBurst = !isManual && switchedTarget && selection.length > 0 && sincePrevSwitch < 90;
+    const delay = isBurst ? 20 : 0;
+
+    const launchStats = (folderPath: string) => {
+      if (statsFreshEnough && !isManual) return;
+      statsInFlightFor.current = targetKey;
+      if (!memoS) setStatsState({ key: targetKey, data: "loading" });
+      void api
+        .folderStats(folderPath, !isManual && autoSizes, isManual)
+        .then((r) => {
+          if (!alive) return;
+          if (r.complete) memoPut(statsMemo, targetKey, { version, at: Date.now(), data: r });
+          setStatsState({ key: targetKey, data: r });
+          if (isManual) setManualRefreshing(false);
+        })
+        .catch(() => {
+          if (!alive) return;
+          if (!memoS) setStatsState({ key: targetKey, data: null });
+          if (isManual) setManualRefreshing(false);
+        })
+        .finally(() => {
+          if (statsInFlightFor.current === targetKey) statsInFlightFor.current = "";
+        });
+    };
+
     const t = setTimeout(() => {
+      let statsStartedInParallel = false;
+      if (
+        knownKind === "folder" &&
+        !isRemote(target) &&
+        !isArchiveLoc(target) &&
+        (isManual || autoSizes || !!memoS)
+      ) {
+        statsStartedInParallel = true;
+        launchStats(target);
+      }
+
       api
         .getDetails(target)
         .then((d) => {
           if (!alive) return;
-          setDetails(d);
+          memoPut(detailsMemo, targetKey, { version, data: d });
+          setDetailsState({ key: targetKey, data: d });
           setDetailsError(null);
           setMissingTarget(null);
-          if (d.kind === "folder" && !isRemote(d.path) && !isArchiveLoc(d.path) && (isManual || autoSizes || (statsRef.current && statsRef.current !== "loading"))) {
-            void api
-              .folderStats(d.path, !isManual && autoSizes, isManual)
-              .then((r) => {
-                if (alive) {
-                  setStats(r);
-                  if (isManual) setManualRefreshing(false);
-                }
-              })
-              .catch(() => {
-                if (alive && isManual) setManualRefreshing(false);
-              });
-          } else {
-            if (isManual) setManualRefreshing(false);
+          if (
+            !statsStartedInParallel &&
+            d.kind === "folder" &&
+            !isRemote(d.path) &&
+            !isArchiveLoc(d.path) &&
+            (isManual || autoSizes || !!memoS)
+          ) {
+            launchStats(d.path);
+          } else if (!statsStartedInParallel && isManual) {
+            setManualRefreshing(false);
           }
         })
         .catch((e) => {
           if (!alive) return;
           const msg = String(e);
           if (looksLikeRemovedError(msg)) {
-            setDetails(null);
-            setStats(null);
+            detailsMemo.delete(targetKey);
+            statsMemo.delete(targetKey);
+            setDetailsState({ key: targetKey, data: null });
+            setStatsState({ key: targetKey, data: null });
             setHash(null);
             setDetailsError(null);
             setMissingTarget(target);
@@ -572,6 +776,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     return () => {
       alive = false;
       clearTimeout(t);
+      if (statsInFlightFor.current === targetKey) statsInFlightFor.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, version, manualNonce, retryTick, targetDisconnected?.root]);
@@ -626,8 +831,14 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const d = details;
   const isDir = d.kind === "folder";
   const calcStats = () => {
-    setStats("loading");
-    api.folderStats(d.path).then(setStats).catch(() => setStats(null));
+    setStatsState({ key: targetKey, data: "loading" });
+    api
+      .folderStats(d.path)
+      .then((r) => {
+        if (r.complete) memoPut(statsMemo, targetKey, { version, at: Date.now(), data: r });
+        setStatsState({ key: targetKey, data: r });
+      })
+      .catch(() => setStatsState({ key: targetKey, data: null }));
   };
   const calcHash = () => {
     setHash("loading");

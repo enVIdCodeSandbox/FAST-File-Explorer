@@ -2,7 +2,7 @@
 //! computed off the UI thread.
 
 use crate::drives::{self, Drive};
-use crate::index::{Index, ScanOptions, NO_PARENT};
+use crate::index::{Index, NO_PARENT};
 use crate::{to_millis, CoreError, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -70,7 +70,7 @@ pub fn details(path: &Path, drives: &[Drive]) -> Result<Details> {
         Some(m) if m.starts_with("image/") => imagesize::size(path).ok().map(|s| (s.width, s.height)),
         _ => None,
     };
-    let item_count = if is_dir { fs::read_dir(path).ok().map(|rd| rd.count() as u64) } else { None };
+    let item_count = if is_dir { crate::entry::count_dir(path).ok() } else { None };
 
     Ok(Details {
         hidden: crate::entry::is_hidden(&name, Some(&meta)),
@@ -576,12 +576,299 @@ pub struct FolderStats {
     pub complete: bool,
 }
 
+const MAX_LARGEST: usize = 10;
+
+#[derive(Default)]
+struct StatsAccum {
+    files: u64,
+    folders: u64,
+    total_bytes: u64,
+    max_depth: u32,
+    empty_folders: u64,
+    by_ext: HashMap<String, (u64, u64)>,
+    newest: Option<PathStat>,
+    oldest: Option<PathStat>,
+    largest: Vec<(u64, String)>,
+    min_largest: u64,
+    cancelled: bool,
+}
+
+impl StatsAccum {
+    fn push_largest(&mut self, size: u64, build_path: &mut dyn FnMut() -> String) {
+        if self.largest.len() < MAX_LARGEST || size > self.min_largest {
+            self.largest.push((size, build_path()));
+            if self.largest.len() > MAX_LARGEST {
+                self.largest.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                self.largest.truncate(MAX_LARGEST);
+                self.min_largest = self.largest.last().map(|x| x.0).unwrap_or(0);
+            } else if self.largest.len() == MAX_LARGEST {
+                self.min_largest = self.largest.iter().map(|x| x.0).min().unwrap_or(0);
+            }
+        }
+    }
+
+    fn merge(&mut self, other: StatsAccum) {
+        self.files += other.files;
+        self.folders += other.folders;
+        self.total_bytes += other.total_bytes;
+        self.empty_folders += other.empty_folders;
+        self.max_depth = self.max_depth.max(other.max_depth);
+        self.cancelled |= other.cancelled;
+        for (ext, (cnt, bytes)) in other.by_ext {
+            let e = self.by_ext.entry(ext).or_default();
+            e.0 += cnt;
+            e.1 += bytes;
+        }
+        if let Some(n) = other.newest {
+            update_max(&mut self.newest, &n.path, n.value);
+        }
+        if let Some(o) = other.oldest {
+            update_min(&mut self.oldest, &o.path, o.value);
+        }
+        for (sz, p) in other.largest {
+            self.push_largest(sz, &mut || p.clone());
+        }
+    }
+}
+
+fn walk_folder_stats(
+    dir: &Path,
+    depth: u32,
+    threads: usize,
+    skip: &[std::path::PathBuf],
+    cancel: Option<&AtomicBool>,
+) -> (StatsAccum, bool) {
+    use rayon::prelude::*;
+    use std::sync::atomic::Ordering;
+
+    let mut acc = StatsAccum::default();
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        acc.cancelled = true;
+        return (acc, false);
+    }
+
+    let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
+    let mut folders_here = 0u64;
+    let child_depth = depth + 1;
+    let Ok(any) = crate::entry::scan_dir_stats(
+        dir,
+        &mut |name, is_symlink| {
+            folders_here += 1;
+            if !is_symlink {
+                let child = dir.join(&name);
+                if !skip.iter().any(|s| s == &child) {
+                    subdirs.push(child);
+                }
+            }
+        },
+        &mut |ext, size, mtime, build_name| {
+            acc.files += 1;
+            acc.total_bytes += size;
+            acc.max_depth = acc.max_depth.max(child_depth);
+            if let Some(slot) = acc.by_ext.get_mut(ext) {
+                slot.0 += 1;
+                slot.1 += size;
+            } else {
+                acc.by_ext.insert(ext.to_string(), (1, size));
+            }
+            let mut full_cached: Option<String> = None;
+            let mut full_path = || -> String {
+                if let Some(s) = &full_cached {
+                    return s.clone();
+                }
+                let s = dir.join(build_name()).to_string_lossy().into_owned();
+                full_cached = Some(s.clone());
+                s
+            };
+            if let Some(ms) = mtime.filter(|&v| v > 0) {
+                if acc.newest.as_ref().is_none_or(|cur| ms > cur.value) {
+                    acc.newest = Some(PathStat { path: full_path(), value: ms });
+                }
+                if acc.oldest.as_ref().is_none_or(|cur| ms < cur.value) {
+                    acc.oldest = Some(PathStat { path: full_path(), value: ms });
+                }
+            }
+            acc.push_largest(size, &mut full_path);
+        },
+    ) else {
+        return (acc, false);
+    };
+    if folders_here > 0 {
+        acc.folders += folders_here;
+        acc.max_depth = acc.max_depth.max(child_depth);
+    }
+
+    if subdirs.is_empty() {
+        return (acc, !any);
+    }
+
+    let children: Vec<(StatsAccum, bool)> = if threads > 1 && subdirs.len() > 1 && depth < 4 {
+        subdirs
+            .par_iter()
+            .map(|sub| walk_folder_stats(sub, child_depth, threads, skip, cancel))
+            .collect()
+    } else {
+        subdirs
+            .iter()
+            .map(|sub| walk_folder_stats(sub, child_depth, threads, skip, cancel))
+            .collect()
+    };
+
+    for (child_acc, child_empty) in children {
+        if child_empty {
+            acc.empty_folders += 1;
+        }
+        acc.merge(child_acc);
+    }
+    (acc, false)
+}
+
+/// Fast single-pass parallel folder statistics without constructing a search `Index` or spawning per-call thread pools.
 pub fn folder_stats(path: &Path, threads: usize, cancel: Option<&AtomicBool>) -> FolderStats {
-    let idx = Index::scan(
-        &[path.to_path_buf()],
-        &ScanOptions { threads, cancel, ..Default::default() },
-    );
-    stats_from_index(&idx, 0)
+    let skip = crate::index::default_skip_list();
+    let (mut acc, _) = walk_folder_stats(path, 0, threads.max(1), &skip, cancel);
+    acc.largest.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    acc.largest.truncate(MAX_LARGEST);
+
+    let mut by_type: Vec<TypeUsage> = acc
+        .by_ext
+        .into_iter()
+        .map(|(extension, (count, bytes))| TypeUsage { extension, count, bytes })
+        .collect();
+    by_type.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
+    by_type.truncate(12);
+
+    FolderStats {
+        files: acc.files,
+        folders: acc.folders,
+        total_bytes: acc.total_bytes,
+        max_depth: acc.max_depth,
+        largest: acc
+            .largest
+            .into_iter()
+            .map(|(size, p)| PathStat { path: p, value: size as i64 })
+            .collect(),
+        by_type,
+        newest: acc.newest,
+        oldest: acc.oldest,
+        empty_folders: acc.empty_folders,
+        complete: !acc.cancelled,
+    }
+}
+
+fn stats_cache_key(path: &Path) -> String {
+    crate::foldercache::norm_key(&path.to_string_lossy())
+}
+
+fn key_is_under(path_key: &str, rule_key: &str) -> bool {
+    if rule_key.is_empty() {
+        return false;
+    }
+    if path_key == rule_key {
+        return true;
+    }
+    let sep_ok = rule_key.ends_with('/');
+    path_key.starts_with(rule_key) && (sep_ok || path_key[rule_key.len()..].starts_with('/'))
+}
+
+/// Bounded in-memory cache of recently computed [`FolderStats`] so reopening or re-selecting a folder
+/// renders instantly without re-walking the filesystem.
+pub struct FolderStatsCache {
+    map: HashMap<String, (FolderStats, u64)>,
+    order: std::collections::VecDeque<String>,
+    max_entries: usize,
+}
+
+impl Default for FolderStatsCache {
+    fn default() -> Self {
+        Self::with_capacity(96)
+    }
+}
+
+impl FolderStatsCache {
+    pub fn with_capacity(max_entries: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    pub fn get(&self, path: &Path, now_secs: u64, ttl_secs: u64) -> Option<FolderStats> {
+        let key = stats_cache_key(path);
+        let (stats, saved_at) = self.map.get(&key)?;
+        if now_secs.saturating_sub(*saved_at) > ttl_secs {
+            return None;
+        }
+        Some(stats.clone())
+    }
+
+    pub fn put(&mut self, path: &Path, stats: FolderStats, now_secs: u64) {
+        if !stats.complete {
+            return;
+        }
+        let key = stats_cache_key(path);
+        if self.map.contains_key(&key) {
+            self.order.retain(|k| k != &key);
+        }
+        self.map.insert(key.clone(), (stats, now_secs));
+        self.order.push_back(key);
+        while self.map.len() > self.max_entries {
+            if let Some(evicted) = self.order.pop_front() {
+                self.map.remove(&evicted);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Invalidate any cached entry that either contains `dir` (ancestors) or lies inside `dir`.
+    pub fn invalidate_affecting(&mut self, dir: &Path) {
+        let key = stats_cache_key(dir);
+        let keys_to_drop: Vec<String> = self
+            .map
+            .keys()
+            .filter(|k| key_is_under(k.as_str(), &key) || key_is_under(&key, k.as_str()))
+            .cloned()
+            .collect();
+        if !keys_to_drop.is_empty() {
+            for k in &keys_to_drop {
+                self.map.remove(k);
+            }
+            self.order.retain(|k| !keys_to_drop.iter().any(|d| d == k));
+        }
+    }
+
+    pub fn remove_under(&mut self, prefix: &Path) {
+        let rule = stats_cache_key(prefix);
+        let keys_to_drop: Vec<String> = self
+            .map
+            .keys()
+            .filter(|k| key_is_under(k.as_str(), &rule))
+            .cloned()
+            .collect();
+        if !keys_to_drop.is_empty() {
+            for k in &keys_to_drop {
+                self.map.remove(k);
+            }
+            self.order.retain(|k| !keys_to_drop.iter().any(|d| d == k));
+        }
+    }
+
+    pub fn trim(&mut self, keep: usize) {
+        while self.map.len() > keep {
+            if let Some(evicted) = self.order.pop_front() {
+                self.map.remove(&evicted);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
 }
 
 /// Compute stats for the subtree rooted at `root` in an existing index.
@@ -690,6 +977,7 @@ pub fn sha256(path: &Path, cancel: Option<&AtomicBool>) -> Result<Option<String>
 mod tests {
     use super::*;
     use crate::index::tests::sample_tree;
+    use crate::index::ScanOptions;
 
     #[test]
     fn file_and_folder_details() {
@@ -766,5 +1054,26 @@ mod tests {
         assert!(!stats.by_type.is_empty());
         assert!(stats.largest[0].path.ends_with("Beach.JPG"));
         assert_eq!(stats.common_parent.as_deref(), Some(d.path().to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn folder_stats_cache_bounds_and_invalidates_ancestors() {
+        let d = sample_tree();
+        let sub = d.path().join("docs");
+        let stats_root = folder_stats(d.path(), 1, None);
+        let stats_sub = folder_stats(&sub, 1, None);
+        let mut cache = FolderStatsCache::with_capacity(2);
+        cache.put(d.path(), stats_root.clone(), 100);
+        cache.put(&sub, stats_sub.clone(), 100);
+        assert!(cache.get(d.path(), 110, 60).is_some());
+        assert!(cache.get(&sub, 110, 60).is_some());
+        // Adding a 3rd evicts oldest (root).
+        cache.put(&d.path().join("photos"), stats_sub.clone(), 100);
+        assert!(cache.get(d.path(), 110, 60).is_none());
+        // Re-insert root and invalidate a child dir: root (ancestor) and child must both drop.
+        cache.put(d.path(), stats_root, 100);
+        cache.invalidate_affecting(&d.path().join("photos/sub"));
+        assert!(cache.get(d.path(), 110, 60).is_none());
+        assert!(cache.get(&d.path().join("photos"), 110, 60).is_none());
     }
 }
