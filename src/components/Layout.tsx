@@ -8,6 +8,7 @@ import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
 import { Icon } from "./Icons";
 import { useStore } from "../store";
 import { NARROW_WINDOW, SIDEBAR_LIMITS, clampFloat, clampPanelSize, panelRange } from "../util/limits";
+import { Select } from "./CustomSelect";
 
 export function useLayout(): [Layout, (next: Layout) => void] {
   const saved = useStore((s) => s.settings?.appearance.layout);
@@ -297,14 +298,16 @@ export function Shell({ render, content }: ShellProps) {
         <div className="layout-banner" role="status">
           <Icon name="more" size={14} />
           <span>Drag a panel's handle to an edge to dock it, or to the middle to float it. Right-click a handle for more.</span>
-          <select aria-label="Layout preset" value="" onChange={(e) => e.target.value && setLayout(structuredClone(PRESETS.find((p) => p.id === e.target.value)!.layout))}>
-            <option value="">Preset…</option>
-            {PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          <Select
+            ariaLabel="Layout preset"
+            value=""
+            placeholder="Preset…"
+            options={[
+              { value: "", label: "Preset…" },
+              ...PRESETS.map((p) => ({ value: p.id, label: p.name })),
+            ]}
+            onChange={(v) => v && setLayout(structuredClone(PRESETS.find((p) => p.id === v)!.layout))}
+          />
           <button className="secondary" onClick={() => setLayout(structuredClone(PRESETS[0].layout))}>
             Reset
           </button>

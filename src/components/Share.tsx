@@ -5,6 +5,7 @@ import { api, type ShareInfo } from "../api";
 import { useStore } from "../store";
 import { formatSize } from "../util/format";
 import { Icon } from "./Icons";
+import { Select } from "./CustomSelect";
 
 const DURATIONS: [number, string][] = [
   [10, "10 minutes"],
@@ -74,23 +75,34 @@ export function ShareDialog() {
         <div className="share-options">
           <label>
             <span className="muted">Works for</span>
-            <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
-              {DURATIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
+            <Select
+              ariaLabel="Works for"
+              value={minutes}
+              options={DURATIONS.map(([v, l]) => ({ value: v, label: l }))}
+              onChange={(v) => setMinutes(Number(v))}
+            />
           </label>
           <label>
             <span className="muted">Limit</span>
-            <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-              {LIMITS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
+            <Select
+              ariaLabel="Limit"
+              value={limit}
+              options={LIMITS.map(([v, l]) => ({ value: v, label: l }))}
+              onChange={(v) => setLimit(Number(v))}
+            />
           </label>
           <label>
             <span className="muted">Reachable from</span>
-            <select value={reach} onChange={(e) => setReach(e.target.value as "lan" | "me" | "internet")}>
-              <option value="lan">Devices on this network</option>
-              <option value="me">This computer only</option>
-              <option value="internet">Anyone with the link (internet)</option>
-            </select>
+            <Select
+              ariaLabel="Reachable from"
+              value={reach}
+              options={[
+                { value: "lan", label: "Devices on this network" },
+                { value: "me", label: "This computer only" },
+                { value: "internet", label: "Anyone with the link (internet)" },
+              ]}
+              onChange={(v) => setReach(v as "lan" | "me" | "internet")}
+            />
           </label>
         </div>
         {reach === "internet" ? (

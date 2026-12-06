@@ -11,6 +11,7 @@ import {
   type Enc,
 } from "../util/viewerCore";
 import { Icon } from "./Icons";
+import { Select } from "./CustomSelect";
 
 type Mode = "text" | "hex" | "bin" | "media";
 
@@ -373,14 +374,23 @@ function ViewerBody() {
         {mode !== "media" && !error && (
           <div className="viewer-tools">
             {mode !== "bin" && (
-              <select aria-label="Encoding" value={enc} onChange={(e) => setEnc(e.target.value as Enc)}>
-                {ENCODINGS.map(([k, label]) => <option key={k} value={k}>{k === "auto" ? `Automatic (${ENCODINGS.find(([x]) => x === auto.enc)?.[1] ?? auto.enc})` : label}</option>)}
-              </select>
+              <Select
+                ariaLabel="Encoding"
+                value={enc}
+                options={ENCODINGS.map(([k, label]) => ({
+                  value: k,
+                  label: k === "auto" ? `Automatic (${ENCODINGS.find(([x]) => x === auto.enc)?.[1] ?? auto.enc})` : label,
+                }))}
+                onChange={(v) => setEnc(v as Enc)}
+              />
             )}
             {mode !== "text" && (
-              <select aria-label="Bytes per row" value={perRow} onChange={(e) => setPerRow(Number(e.target.value))}>
-                {[8, 16, 24, 32].map((n) => <option key={n} value={n}>{mode === "bin" ? Math.max(4, n / 2) : n} bytes per row</option>)}
-              </select>
+              <Select
+                ariaLabel="Bytes per row"
+                value={perRow}
+                options={[8, 16, 24, 32].map((n) => ({ value: n, label: `${mode === "bin" ? Math.max(4, n / 2) : n} bytes per row` }))}
+                onChange={(v) => setPerRow(Number(v))}
+              />
             )}
             {mode === "text" && <label className="viewer-check"><input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines</label>}
             <button className="icon-button" aria-label="Smaller text" title="Smaller text (−)" onClick={() => setFont((f) => Math.max(8, f - 1))}>A−</button>

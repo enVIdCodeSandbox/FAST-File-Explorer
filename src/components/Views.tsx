@@ -10,6 +10,7 @@ import { levelHits } from "../util/levelSearch";
 import { api, on, type Device, type Drive, type Hit, type SearchResponse, type ServerProtocol } from "../api";
 import { NO_FILTER, ask, compressPaths, deletePaths, extractArchive, isArchiveName, openFile, promptText, renamePath, thisPcLabel, useStore, type FilterState } from "../store";
 import { sameShell, useShellItems } from "./shellMenu";
+import { Select } from "./CustomSelect";
 import { driveLetter, driveName, driveRemote, hidesAddress, visibleDrives, withoutLetter } from "../util/drives";
 import { iconMenuItems } from "./IconPicker";
 import { driveSlot } from "../util/customIcons";
@@ -889,83 +890,77 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
       <div className="search-controls">
         <label>
           Sort
-          <select value={sort.key} onChange={(e) => setSort({ key: e.target.value as HitSortKey, asc: true })}>
-            {HIT_SORTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-          </select>
+          <Select
+            ariaLabel="Sort"
+            value={sort.key}
+            options={HIT_SORTS.map(([k, l]) => ({ value: k, label: l }))}
+            onChange={(v) => setSort({ key: v as HitSortKey, asc: true })}
+          />
         </label>
         <button className="icon-button" aria-label={sort.asc ? "Ascending" : "Descending"} title={sort.asc ? "Ascending (click for descending)" : "Descending (click for ascending)"} onClick={() => setSort({ ...sort, asc: !sort.asc })}>
           {sort.asc ? "▲" : "▼"}
         </button>
         <label>
           Type
-          <select
+          <Select
+            ariaLabel="Type"
             value={filter.notKinds[0] ? `!${filter.notKinds[0]}` : filter.kinds[0] ?? ""}
-            onChange={(e) => {
-              const v = e.target.value;
+            options={[
+              { value: "", label: "All" },
+              ...kindFacets.map(([k, n]) => ({ value: k, label: `${k} (${n})`, group: "Is" })),
+              ...kindFacets.map(([k, n]) => ({ value: `!${k}`, label: `not ${k} (${all.length - n})`, group: "Is not" })),
+            ]}
+            onChange={(v) => {
               if (v.startsWith("!")) setFilter({ kinds: [], notKinds: [v.slice(1)] });
               else setFilter({ kinds: v ? [v] : [], notKinds: [] });
             }}
-          >
-            <option value="">All</option>
-            <optgroup label="Is">
-              {kindFacets.map(([k, n]) => <option key={k} value={k}>{k} ({n})</option>)}
-            </optgroup>
-            <optgroup label="Is not">
-              {kindFacets.map(([k, n]) => <option key={`!${k}`} value={`!${k}`}>not {k} ({all.length - n})</option>)}
-            </optgroup>
-          </select>
+          />
         </label>
         <label>
           Size
-          <select
+          <Select
+            ariaLabel="Size"
             value={filter.notSize !== "any" ? `!${filter.notSize}` : filter.size}
-            onChange={(e) => {
-              const v = e.target.value;
+            options={[
+              { value: "any", label: "Any" },
+              { value: "empty", label: "Empty", group: "Is" },
+              { value: "small", label: "Under 1 MB", group: "Is" },
+              { value: "medium", label: "1 – 100 MB", group: "Is" },
+              { value: "large", label: "Over 100 MB", group: "Is" },
+              { value: "!empty", label: "Not empty", group: "Is not" },
+              { value: "!small", label: "Not under 1 MB", group: "Is not" },
+              { value: "!medium", label: "Not 1 – 100 MB", group: "Is not" },
+              { value: "!large", label: "Not over 100 MB", group: "Is not" },
+            ]}
+            onChange={(v) => {
               if (v.startsWith("!")) setFilter({ size: "any", notSize: v.slice(1) });
               else setFilter({ size: v, notSize: "any" });
             }}
-          >
-            <option value="any">Any</option>
-            <optgroup label="Is">
-              <option value="empty">Empty</option>
-              <option value="small">Under 1 MB</option>
-              <option value="medium">1 – 100 MB</option>
-              <option value="large">Over 100 MB</option>
-            </optgroup>
-            <optgroup label="Is not">
-              <option value="!empty">Not empty</option>
-              <option value="!small">Not under 1 MB</option>
-              <option value="!medium">Not 1 – 100 MB</option>
-              <option value="!large">Not over 100 MB</option>
-            </optgroup>
-          </select>
+          />
         </label>
         <label>
           Modified
-          <select
+          <Select
+            ariaLabel="Modified"
             value={filter.notModified !== "any" ? `!${filter.notModified}` : filter.modified}
-            onChange={(e) => {
-              const v = e.target.value;
+            options={[
+              { value: "any", label: "Any time" },
+              { value: "today", label: "Today", group: "Is" },
+              { value: "week", label: "Past week", group: "Is" },
+              { value: "month", label: "Past month", group: "Is" },
+              { value: "year", label: "Past year", group: "Is" },
+              { value: "older", label: "Older than a year", group: "Is" },
+              { value: "!today", label: "Not today", group: "Is not" },
+              { value: "!week", label: "Not in the past week", group: "Is not" },
+              { value: "!month", label: "Not in the past month", group: "Is not" },
+              { value: "!year", label: "Not in the past year", group: "Is not" },
+              { value: "!older", label: "Not older than a year", group: "Is not" },
+            ]}
+            onChange={(v) => {
               if (v.startsWith("!")) setFilter({ modified: "any", notModified: v.slice(1) });
               else setFilter({ modified: v, notModified: "any" });
             }}
-          >
-            <option value="any">Any time</option>
-            <optgroup label="Is">
-              <option value="today">Today</option>
-              <option value="week">Past week</option>
-              <option value="month">Past month</option>
-              <option value="year">Past year</option>
-              <option value="older">Older than a year</option>
-            </optgroup>
-            <optgroup label="Is not">
-              <option value="!today">Not today</option>
-              <option value="!week">Not in the past week</option>
-              <option value="!month">Not in the past month</option>
-              <option value="!year">Not in the past year</option>
-              <option value="!older">Not older than a year</option>
-            </optgroup>
-          </select>
+          />
         </label>
         <label>
           Name is not

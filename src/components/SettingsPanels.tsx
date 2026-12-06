@@ -7,6 +7,7 @@ import { api, type AccessProfileSummary, type CopyMethod, type DirectoryStorageP
 import { KEYS_OFF, KEY_COMMANDS, KEY_GROUPS, MOUSE_BINDABLE, PICKER_KEYS, clashesOf, comboFrom, comboOf, commandById, keyFor, mouseComboOf, offList, piecesOf, type KeyCommand, type Pieces } from "../settings/keys";
 import { adv } from "../settings/advanced";
 import { ask, useStore } from "../store";
+import { Select } from "./CustomSelect";
 import { saveViews } from "../folderViews";
 import { MEMORY_ASPECTS, scopeKey, scopeOf, type MemoryScope } from "../util/folderMemory";
 import { formatCount, formatSize } from "../util/format";
@@ -98,31 +99,14 @@ export function FontPicker() {
   const { assets } = useAssets("font");
   const installed = useInstalledFonts();
   const set = (v: string) => useStore.getState().updateSettings((s) => void (s.appearance.style.font = v));
-  return (
-    <select aria-label="Font" value={font} onChange={(e) => set(e.target.value)}>
-      {FONTS.map((f) => (
-        <option key={f.id} value={f.id}>
-          {f.name}
-        </option>
-      ))}
-      {assets.map((a) => (
-        <option key={a.name} value={`imported:${a.name}`}>
-          {a.name} (imported)
-        </option>
-      ))}
-      {installed.length > 0 && (
-        <optgroup label="Installed on this computer">
-          {installed.map((f) => (
-            <option key={f.name} value={`installed:${f.name}`}>
-              {f.name}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {font.startsWith("installed:") && !installed.some((f) => `installed:${f.name}` === font) && <option value={font}>{font.slice(10)}</option>}
-      {font.startsWith("imported:") && !assets.some((a) => `imported:${a.name}` === font) && <option value={font}>{font.slice(9)} (missing)</option>}
-    </select>
-  );
+  const options = [
+    ...FONTS.map((f) => ({ value: f.id, label: f.name })),
+    ...assets.map((a) => ({ value: `imported:${a.name}`, label: `${a.name} (imported)`, group: "Imported" })),
+    ...installed.map((f) => ({ value: `installed:${f.name}`, label: f.name, group: "Installed on this device" })),
+    ...(font.startsWith("installed:") && !installed.some((f) => `installed:${f.name}` === font) ? [{ value: font, label: font.slice(10) }] : []),
+    ...(font.startsWith("imported:") && !assets.some((a) => `imported:${a.name}` === font) ? [{ value: font, label: `${font.slice(9)} (missing)` }] : []),
+  ];
+  return <Select ariaLabel="Font" value={font} options={options} onChange={set} />;
 }
 
 /** A drop-down of fonts: the default, the installed ones (only fixed-width ones when asked) and the imported ones. */
@@ -131,30 +115,13 @@ export function FontSelect({ id, label, value, onChange, fixedWidth, defaultLabe
   const { assets } = useAssets("font");
   const list = installed.filter((f) => !fixedWidth || f.fixedWidth);
   const known = !value || list.some((f) => f.name === value) || assets.some((a) => `imported:${a.name}` === value);
-  return (
-    <select id={id} aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">{defaultLabel}</option>
-      {!known && <option value={value}>{value.startsWith("imported:") ? `${value.slice(9)} (missing)` : `${value} (not found on this computer)`}</option>}
-      {assets.length > 0 && (
-        <optgroup label="Imported">
-          {assets.map((a) => (
-            <option key={a.name} value={`imported:${a.name}`}>
-              {a.name}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {list.length > 0 && (
-        <optgroup label={fixedWidth ? "Installed fixed-width fonts" : "Installed on this computer"}>
-          {list.map((f) => (
-            <option key={f.name} value={f.name}>
-              {f.name}
-            </option>
-          ))}
-        </optgroup>
-      )}
-    </select>
-  );
+  const options = [
+    { value: "", label: defaultLabel },
+    ...(!known ? [{ value, label: value.startsWith("imported:") ? `${value.slice(9)} (missing)` : `${value} (not found)` }] : []),
+    ...assets.map((a) => ({ value: `imported:${a.name}`, label: a.name, group: "Imported" })),
+    ...list.map((f) => ({ value: f.name, label: f.name, group: fixedWidth ? "Fixed-width fonts" : "Installed fonts" })),
+  ];
+  return <Select id={id} ariaLabel={label} value={value} options={options} onChange={onChange} />;
 }
 
 /** A font for each major part of the app, from the installed fonts or the imported ones. */
@@ -331,13 +298,12 @@ export function LayoutEditor() {
               <tr key={info.id}>
                 <th scope="row">{info.label}</th>
                 <td>
-                  <select aria-label={`${info.label} position`} value={st.dock} onChange={(e) => setLayout(moveTo(layout, info.id, e.target.value as Dock, e.target.value === "float" ? { x: 140, y: 140 } : undefined))}>
-                    {info.docks.map((d) => (
-                      <option key={d} value={d}>
-                        {DOCK_LABEL[d]}
-                      </option>
-                    ))}
-                  </select>
+                  <Select
+                    ariaLabel={`${info.label} position`}
+                    value={st.dock}
+                    options={info.docks.map((d) => ({ value: d, label: DOCK_LABEL[d] }))}
+                    onChange={(v) => setLayout(moveTo(layout, info.id, v as Dock, v === "float" ? { x: 140, y: 140 } : undefined))}
+                  />
                 </td>
                 <td>
                   <button className="icon-button" aria-label={`Move ${info.label} earlier`} title="Earlier" onClick={() => setLayout(nudge(layout, info.id, -1))}>
@@ -1267,18 +1233,15 @@ function CacheLocations({ onChanged }: { onChanged: () => void }) {
         Clear what is saved about one place, inspect its storage profile across every feature, or stop saving anything about it. A folder covers everything inside it. Searching still works there; it just reads the folder each time.
       </p>
       <div className="loc-pick">
-        <select
-          aria-label="Pick a drive"
+        <Select
+          ariaLabel="Pick a drive"
           value={drives.some((d) => samePlace(d.mount, place)) ? drives.find((d) => samePlace(d.mount, place))!.mount : ""}
-          onChange={(e) => e.target.value && setTarget(e.target.value)}
-        >
-          <option value="">Pick a drive…</option>
-          {drives.map((d) => (
-            <option key={d.mount} value={d.mount}>
-              {d.name && d.name !== d.mount ? `${d.name} (${d.mount})` : d.mount}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "Pick a drive…" },
+            ...drives.map((d) => ({ value: d.mount, label: d.name && d.name !== d.mount ? `${d.name} (${d.mount})` : d.mount })),
+          ]}
+          onChange={(v) => v && setTarget(v)}
+        />
         <button className="secondary" onClick={() => void browse()}>
           Choose folder…
         </button>
@@ -1589,19 +1552,16 @@ function KeyPicker({ value, mouse, onChange }: { value: string; mouse: boolean; 
           <input type="checkbox" checked={p[m]} onChange={(e) => set({ [m]: e.target.checked })} /> {m === "ctrl" ? "Ctrl" : m === "alt" ? "Alt" : "Shift"}
         </label>
       ))}
-      <select className="text-input" aria-label="Key" value={p.key} onChange={(e) => set({ key: e.target.value })}>
-        <option value="">(none)</option>
-        {PICKER_KEYS.filter((g) => mouse || g.group !== "Mouse side buttons").map((g) => (
-          <optgroup key={g.group} label={g.group}>
-            {g.keys.map((k) => (
-              <option key={k} value={k}>
-                {k}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-        {p.key && !PICKER_KEYS.some((g) => g.keys.includes(p.key)) && <option value={p.key}>{p.key}</option>}
-      </select>
+      <Select
+        ariaLabel="Key"
+        value={p.key}
+        options={[
+          { value: "", label: "(none)" },
+          ...PICKER_KEYS.filter((g) => mouse || g.group !== "Mouse side buttons").flatMap((g) => g.keys.map((k) => ({ value: k, label: k, group: g.group }))),
+          ...(p.key && !PICKER_KEYS.some((g) => g.keys.includes(p.key)) ? [{ value: p.key, label: p.key }] : []),
+        ]}
+        onChange={(v) => set({ key: v })}
+      />
       {isMouse && <span className="muted">A mouse button.</span>}
     </div>
   );
@@ -1633,11 +1593,16 @@ export function CustomActionsPanel() {
             </label>
             <label>
               <span className="muted">Shows for</span>
-              <select value={a.appliesTo} onChange={(e) => change(a.id, { appliesTo: e.target.value as CustomAction["appliesTo"] })}>
-                <option value="any">Files and folders</option>
-                <option value="file">Files only</option>
-                <option value="folder">Folders only</option>
-              </select>
+              <Select
+                ariaLabel="Shows for"
+                value={a.appliesTo}
+                options={[
+                  { value: "any", label: "Files and folders" },
+                  { value: "file", label: "Files only" },
+                  { value: "folder", label: "Folders only" },
+                ]}
+                onChange={(v) => change(a.id, { appliesTo: v as CustomAction["appliesTo"] })}
+              />
             </label>
             <label>
               <span className="muted">Only these extensions</span>
@@ -1691,10 +1656,15 @@ export function UserCommandsPanel() {
             <label><span className="muted">Start in</span><input className="text-input" value={a.startDir} placeholder="(the folder you are viewing)" onChange={(e) => change(a.id, { startDir: e.target.value })} /></label>
             <label>
               <span className="muted">Run</span>
-              <select value={a.runIn} onChange={(e) => change(a.id, { runIn: e.target.value as UserCommand["runIn"] })}>
-                <option value="program">Start the program</option>
-                <option value="terminal">In a new terminal tab (for console programs)</option>
-              </select>
+              <Select
+                ariaLabel="Run"
+                value={a.runIn}
+                options={[
+                  { value: "program", label: "Start the program" },
+                  { value: "terminal", label: "In a new terminal tab (for console programs)" },
+                ]}
+                onChange={(v) => change(a.id, { runIn: v as UserCommand["runIn"] })}
+              />
             </label>
             <label className="inline-toggle"><input type="checkbox" checked={a.onButtonBar} onChange={(e) => change(a.id, { onButtonBar: e.target.checked })} /> On the button bar</label>
             <label className="inline-toggle"><input type="checkbox" checked={a.inMenu} onChange={(e) => change(a.id, { inMenu: e.target.checked })} /> In the Commands menu</label>

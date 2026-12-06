@@ -9,6 +9,7 @@ import { joinPath } from "../util/userCommands";
 import { archiveUrl } from "../util/path";
 import { parseSize } from "../util/selectGroup";
 import { Icon } from "./Icons";
+import { Select } from "./CustomSelect";
 import { createDoublePressTracker } from "../util/doublePress";
 import type { ToolTab } from "./toolsOpen";
 
@@ -234,10 +235,15 @@ function CompareDirs({ folder, paths, go, busy, setError }: Ctx) {
           <div className="tools-row">
             <span className="tools-result">{out.entries.length === 0 ? `The folders are the same (${out.same.toLocaleString()} items).` : `${out.entries.length.toLocaleString()} differences, ${out.same.toLocaleString()} items the same.${out.truncated ? " Only the first part is listed." : ""}`}</span>
             <span className="grow" />
-            <select aria-label="Show" value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)}>
-              <option value="all">Show all differences</option>
-              {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
+            <Select
+              ariaLabel="Show"
+              value={filter}
+              options={[
+                { value: "all", label: "Show all differences" },
+                ...Object.entries(STATUS).map(([k, v]) => ({ value: k, label: v })),
+              ]}
+              onChange={(v) => setFilter(v as typeof filter)}
+            />
           </div>
           <div className="tools-list" role="table" aria-label="Differences between the folders">
             {shown.map((e) => (
@@ -295,7 +301,19 @@ function Duplicates({ folder, paths, go, busy, setError }: Ctx) {
     <>
       <div className="tools-grid"><Field label="Search in (separate several folders with ;)" value={roots} onChange={setRoots} wide /></div>
       <div className="tools-row">
-        <label className="field-inline">Same <select value={by} onChange={(e) => setBy(e.target.value as typeof by)}><option value="content">content</option><option value="nameSize">name and size</option><option value="size">size</option></select></label>
+        <label className="field-inline">
+          Same{" "}
+          <Select
+            ariaLabel="Compare by"
+            value={by}
+            options={[
+              { value: "content", label: "content" },
+              { value: "nameSize", label: "name and size" },
+              { value: "size", label: "size" },
+            ]}
+            onChange={(v) => setBy(v as typeof by)}
+          />
+        </label>
         <label className="field-inline">Files of at least <input className="text-input tools-short" value={min} onChange={(e) => setMin(e.target.value)} /></label>
         <Check label="Include hidden items" value={hidden} onChange={setHidden} />
         <span className="grow" />
@@ -367,7 +385,16 @@ function SplitJoin({ folder, paths, go, busy }: Ctx) {
       {mode === "split" && (
         <div className="tools-row">
           <label className="field-inline">Part size <input className="text-input tools-short" value={size} onChange={(e) => setSize(e.target.value)} /></label>
-          <select aria-label="Common sizes" value="" onChange={(e) => e.target.value && setSize(e.target.value)}><option value="">Common sizes…</option>{PART_SIZES.map(([l, v]) => <option key={l} value={v}>{l}</option>)}</select>
+          <Select
+            ariaLabel="Common sizes"
+            value=""
+            placeholder="Common sizes…"
+            options={[
+              { value: "", label: "Common sizes…" },
+              ...PART_SIZES.map(([l, v]) => ({ value: v, label: l })),
+            ]}
+            onChange={(v) => v && setSize(v)}
+          />
           <span className="muted">Writes name.001, name.002… and name.crc to check them when combining.</span>
         </div>
       )}
@@ -403,7 +430,19 @@ function EncodeDecode({ folder, paths, go, busy }: Ctx) {
       </div>
       {mode === "encode" && (
         <div className="tools-row">
-          <label className="field-inline">Format <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}><option value="uue">UUE</option><option value="xxe">XXE</option><option value="base64">MIME (base64)</option></select></label>
+          <label className="field-inline">
+            Format{" "}
+            <Select
+              ariaLabel="Format"
+              value={kind}
+              options={[
+                { value: "uue", label: "UUE" },
+                { value: "xxe", label: "XXE" },
+                { value: "base64", label: "MIME (base64)" },
+              ]}
+              onChange={(v) => setKind(v as typeof kind)}
+            />
+          </label>
         </div>
       )}
       <div className="tools-row"><span className="grow" /><button className="primary" disabled={busy || !src || !dest} onClick={run}>{mode === "encode" ? "Encode" : "Decode"}</button></div>
@@ -432,11 +471,37 @@ function Convert({ paths, go, busy }: Ctx) {
     <>
       <div className="tools-grid"><Field label="Pictures (separate with ;)" value={files} onChange={setFiles} wide /></div>
       <div className="tools-row">
-        <label className="field-inline">Convert to <select value={format} onChange={(e) => setFormat(e.target.value)}><option value="jpeg">JPEG</option><option value="png">PNG</option><option value="webp">WebP</option><option value="bmp">BMP</option><option value="gif">GIF</option></select></label>
+        <label className="field-inline">
+          Convert to{" "}
+          <Select
+            ariaLabel="Convert to"
+            value={format}
+            options={[
+              { value: "jpeg", label: "JPEG" },
+              { value: "png", label: "PNG" },
+              { value: "webp", label: "WebP" },
+              { value: "bmp", label: "BMP" },
+              { value: "gif", label: "GIF" },
+            ]}
+            onChange={setFormat}
+          />
+        </label>
         {(format === "jpeg" || format === "webp") && <label className="field-inline">Quality <input type="range" min={10} max={100} value={quality} onChange={(e) => setQuality(Number(e.target.value))} /> {quality}</label>}
       </div>
       <div className="tools-row">
-        <label className="field-inline">Size <select value={resize} onChange={(e) => setResize(e.target.value as typeof resize)}><option value="none">Keep as is</option><option value="percent">Scale by a percentage</option><option value="fit">Fit inside a width and height</option></select></label>
+        <label className="field-inline">
+          Size{" "}
+          <Select
+            ariaLabel="Resize mode"
+            value={resize}
+            options={[
+              { value: "none", label: "Keep as is" },
+              { value: "percent", label: "Scale by a percentage" },
+              { value: "fit", label: "Fit inside a width and height" },
+            ]}
+            onChange={(v) => setResize(v as typeof resize)}
+          />
+        </label>
         {resize === "percent" && <label className="field-inline"><input className="text-input tools-short" type="number" min={1} max={400} value={percent} onChange={(e) => setPercent(Number(e.target.value))} /> %</label>}
         {resize === "fit" && <><input className="text-input tools-short" aria-label="Largest width" value={maxW} onChange={(e) => setMaxW(e.target.value)} /> × <input className="text-input tools-short" aria-label="Largest height" value={maxH} onChange={(e) => setMaxH(e.target.value)} /> pixels</>}
       </div>

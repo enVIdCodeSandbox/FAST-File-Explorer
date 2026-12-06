@@ -23,6 +23,7 @@ import {
   type Platform,
 } from "../settings/presets";
 import { LANGUAGES, useT } from "../i18n";
+import { Select } from "./CustomSelect";
 import { useStore } from "../store";
 import { THEMES } from "../util/themes";
 import { CaptionStrip } from "./Chrome";
@@ -285,14 +286,15 @@ export function Setup() {
                 <p className="lead">{t("A few quick choices to make it yours, one topic at a time. Use Next and Back or the arrow keys. At the end you will see everything you chose before it is saved.")}</p>
                 <label className="setup-lang">
                   <span>{t("Language")}</span>
-                  <select value={adv<string>(settings, "ui.language")} onChange={(e) => set("ui.language", e.target.value)} aria-label={t("Language")}>
-                    <option value="auto">{t("Automatic (system language)")}</option>
-                    {LANGUAGES.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.name}
-                      </option>
-                    ))}
-                  </select>
+                  <Select
+                    ariaLabel={t("Language")}
+                    value={adv<string>(settings, "ui.language")}
+                    options={[
+                      { value: "auto", label: t("Automatic (system language)") },
+                      ...LANGUAGES.map((l) => ({ value: l.code, label: l.name })),
+                    ]}
+                    onChange={(v) => set("ui.language", v)}
+                  />
                 </label>
                 {hw && (
                   <>

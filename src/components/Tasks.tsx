@@ -6,6 +6,7 @@
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { api, on } from "../api";
+import { Select } from "./CustomSelect";
 import { ask, useStore } from "../store";
 import {
   ACTION_TYPES,
@@ -581,15 +582,12 @@ function Editor({ task, isNew, onChange, onSaved, onDiscard }: { task: Task; isN
         <div className="step" key={i}>
           <div className="step-head">
             <span className="step-num">{i + 1}</span>
-            <select
+            <Select
+              ariaLabel={`Step ${i + 1} kind`}
               value={a.type}
-              aria-label={`Step ${i + 1} kind`}
-              onChange={(e) => set({ actions: task.actions.map((x, j) => (j === i ? carryOver(x, e.target.value as ActionType) : x)) })}
-            >
-              {ACTION_TYPES.map((t) => (
-                <option key={t.type} value={t.type}>{t.label}</option>
-              ))}
-            </select>
+              options={ACTION_TYPES.map((t) => ({ value: t.type, label: t.label }))}
+              onChange={(v) => set({ actions: task.actions.map((x, j) => (j === i ? carryOver(x, v as ActionType) : x)) })}
+            />
             <span className="muted step-hint">{ACTION_TYPES.find((t) => t.type === a.type)?.hint}</span>
             <span className="step-tools">
               <button className="icon-button" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}><Icon name="up" size={13} /></button>
@@ -675,22 +673,28 @@ function TriggerEditor({ trigger, onChange, onRemove }: { trigger: Trigger; onCh
   const unit = every ? (every.minutes % 1440 === 0 ? 1440 : every.minutes % 60 === 0 ? 60 : 1) : 1;
   return (
     <div className="trigger">
-      <select value={trigger.type} aria-label="Trigger kind" onChange={(e) => switchTo(e.target.value as TriggerType)}>
-        {TRIGGER_TYPES.map((t) => (
-          <option key={t.type} value={t.type}>{t.label}</option>
-        ))}
-      </select>
+      <Select
+        ariaLabel="Trigger kind"
+        value={trigger.type}
+        options={TRIGGER_TYPES.map((t) => ({ value: t.type, label: t.label }))}
+        onChange={(v) => switchTo(v as TriggerType)}
+      />
       <div className="trigger-fields">
         {trigger.type === "once" && <input type="datetime-local" value={toLocalInput(trigger.at)} aria-label="Date and time" onChange={(e) => onChange({ ...trigger, at: fromLocalInput(e.target.value) })} />}
         {every && (
           <>
             <span>every</span>
             <NumInput label="How many" min={1} value={every.minutes / unit} onChange={(v) => onChange({ ...every, minutes: Math.max(1, Math.round((v ?? 1) * unit)) })} />
-            <select value={unit} aria-label="Unit" onChange={(e) => onChange({ ...every, minutes: (every.minutes / unit) * Number(e.target.value) })}>
-              <option value={1}>minutes</option>
-              <option value={60}>hours</option>
-              <option value={1440}>days</option>
-            </select>
+            <Select
+              ariaLabel="Unit"
+              value={unit}
+              options={[
+                { value: 1, label: "minutes" },
+                { value: 60, label: "hours" },
+                { value: 1440, label: "days" },
+              ]}
+              onChange={(v) => onChange({ ...every, minutes: (every.minutes / unit) * Number(v) })}
+            />
             <span className="muted">counting from</span>
             <input type="datetime-local" value={toLocalInput(every.anchor)} aria-label="Counting from" onChange={(e) => onChange({ ...every, anchor: fromLocalInput(e.target.value) })} />
           </>
@@ -813,9 +817,12 @@ function ActionEditor({ action: a, onChange }: { action: Action; onChange: (a: A
           <Field label="From (files and folders)"><PathList label="Source" value={a.from} onChange={(from) => patch({ from })} /></Field>
           <Field label="To (folder)"><PathBox value={a.to} folder placeholder="Destination folder" onChange={(to) => patch({ to })} /></Field>
           <Field label="If a file with that name is already there">
-            <select value={a.conflict} onChange={(e) => patch({ conflict: e.target.value as Conflict })}>
-              {CONFLICTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
+            <Select
+              ariaLabel="Conflict handling"
+              value={a.conflict}
+              options={CONFLICTS.map(([v, l]) => ({ value: v, label: l }))}
+              onChange={(v) => patch({ conflict: v as Conflict })}
+            />
           </Field>
           <label className="check"><input type="checkbox" checked={a.keepStructure} onChange={(e) => patch({ keepStructure: e.target.checked })} /> Keep the folder structure (otherwise all files land directly in the destination)</label>
         </>
@@ -903,10 +910,15 @@ function OptionsEditor({ options: o, onChange }: { options: Options; onChange: (
       <label className="check"><input type="checkbox" checked={o.lowPriority} onChange={(e) => set({ lowPriority: e.target.checked })} /> Run quietly (low priority, so it does not slow other work)</label>
       <label className="check"><input type="checkbox" checked={o.runAsAdmin} onChange={(e) => set({ runAsAdmin: e.target.checked })} /> Always run as administrator (the system asks you to approve each run)</label>
       <Field label="When the computer sleeps or shuts down in the middle of a run" hint="After a shutdown, “Carry on” resumes it at the next start (files that were not finished are done again). “Cancel” leaves it until the next scheduled run.">
-        <select value={o.onSleep} onChange={(e) => set({ onSleep: e.target.value as Options["onSleep"] })}>
-          <option value="resume">Carry on afterwards</option>
-          <option value="cancel">Cancel the run; wait for the next one</option>
-        </select>
+        <Select
+          ariaLabel="Sleep handling"
+          value={o.onSleep}
+          options={[
+            { value: "resume", label: "Carry on afterwards" },
+            { value: "cancel", label: "Cancel the run; wait for the next one" },
+          ]}
+          onChange={(v) => set({ onSleep: v as Options["onSleep"] })}
+        />
       </Field>
       <Field label="Retry a failed file">
         <span className="inline">
@@ -915,11 +927,16 @@ function OptionsEditor({ options: o, onChange }: { options: Options; onChange: (
       </Field>
       <Field label="Stop a run that takes longer than (minutes, 0 = no limit)"><NumInput value={o.timeoutMinutes} min={0} onChange={(v) => set({ timeoutMinutes: v ?? 0 })} /></Field>
       <Field label="Tell me when it finishes">
-        <select value={o.notify} onChange={(e) => set({ notify: e.target.value as Options["notify"] })}>
-          <option value="failure">Only if something went wrong</option>
-          <option value="always">Every time</option>
-          <option value="never">Never</option>
-        </select>
+        <Select
+          ariaLabel="Completion notification"
+          value={o.notify}
+          options={[
+            { value: "failure", label: "Only if something went wrong" },
+            { value: "always", label: "Every time" },
+            { value: "never", label: "Never" },
+          ]}
+          onChange={(v) => set({ notify: v as Options["notify"] })}
+        />
       </Field>
       <button className="linklike" onClick={() => onChange(defaultOptions())}>Back to the defaults</button>
     </div>

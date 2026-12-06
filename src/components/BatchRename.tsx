@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyRenames, useStore } from "../store";
 import { DEFAULT_RULES, PROBLEM_TEXT, planRenames, type RenameRules } from "../util/batchRename";
+import { Select } from "./CustomSelect";
 
 /** The Rename dialog for several items at once, with a live preview. */
 export function BatchRename() {
@@ -80,12 +81,17 @@ export function BatchRename() {
           </label>
           <label className="batch-field">
             <span>Letters</span>
-            <select value={rules.letters} onChange={(e) => set("letters", e.target.value as RenameRules["letters"])}>
-              <option value="keep">Leave as they are</option>
-              <option value="lower">all lowercase</option>
-              <option value="upper">ALL UPPERCASE</option>
-              <option value="title">Each Word Capitalised</option>
-            </select>
+            <Select
+              ariaLabel="Letters"
+              value={rules.letters}
+              options={[
+                { value: "keep", label: "Leave as they are" },
+                { value: "lower", label: "all lowercase" },
+                { value: "upper", label: "ALL UPPERCASE" },
+                { value: "title", label: "Each Word Capitalised" },
+              ]}
+              onChange={(v) => set("letters", v as RenameRules["letters"])}
+            />
           </label>
         </div>
 

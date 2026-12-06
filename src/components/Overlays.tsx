@@ -13,6 +13,7 @@ import { baseName } from "../util/path";
 import { pickFile } from "../util/pickFile";
 import { DetailsPane } from "./DetailsPane";
 import { Icon } from "./Icons";
+import { Select } from "./CustomSelect";
 
 /** Both versions of a file that exists on both sides: a picture (when there is one), size and date, and which is newer or bigger. */
 function ConflictPreview({ c }: { c: NonNullable<DialogRequest["compare"]> }) {
@@ -87,11 +88,12 @@ export function Dialog() {
         {dialog.select && (
           <label className="dialog-select">
             <span className="muted">{dialog.select.label}</span>
-            <select value={selected} onChange={(e) => setSelected(e.target.value)}>
-              {dialog.select.options.map((o) => (
-                <option key={o.value} value={o.value}>{o.label}</option>
-              ))}
-            </select>
+            <Select
+              ariaLabel={dialog.select.label}
+              value={selected}
+              options={dialog.select.options.map((o) => ({ value: o.value, label: o.label }))}
+              onChange={setSelected}
+            />
           </label>
         )}
         <div className="dialog-buttons">

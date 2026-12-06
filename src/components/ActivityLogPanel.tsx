@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type ActivityActive, type ActivityEvent } from "../api";
 import { useStore } from "../store";
+import { Select } from "./CustomSelect";
 
 export type LogFilter = "all" | "problems" | "hung";
 
@@ -121,11 +122,16 @@ export function ActivityLogPanel() {
         )}
       </div>
       <div className="activity-tools">
-        <select value={filter} onChange={(e) => setFilter(e.target.value as LogFilter)} aria-label="Show">
-          <option value="all">Everything</option>
-          <option value="problems">Problems and hangs</option>
-          <option value="hung">Only hangs</option>
-        </select>
+        <Select
+          ariaLabel="Show"
+          value={filter}
+          options={[
+            { value: "all", label: "Everything" },
+            { value: "problems", label: "Problems and hangs" },
+            { value: "hung", label: "Only hangs" },
+          ]}
+          onChange={(v) => setFilter(v as LogFilter)}
+        />
         <input type="search" placeholder="Filter the list" value={text} onChange={(e) => setText(e.target.value)} />
         <label className="check">
           <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} /> Hold scrolling

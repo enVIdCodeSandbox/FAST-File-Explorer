@@ -6,6 +6,7 @@ import { api, on } from "../api";
 import { safeSvg } from "../util/customIcons";
 import { formatSize } from "../util/format";
 import { matchesQuery, packIconLabel, parsePack, packFraction, packProgressText, type PackIcon, type PackList, type PackProgress, type PackState } from "../util/iconPacks";
+import { Select } from "./CustomSelect";
 
 /** Draw one already-checked icon. */
 export function PackSvg({ svg }: { svg: string }) {
@@ -327,14 +328,19 @@ export function PackPicker({ filter, packs, onPick }: { filter: string; packs: P
     <div className="icon-packs">
       <div className="icon-packs-bar">
         <label htmlFor="icon-pack">More icons</label>
-        <select id="icon-pack" className="text-input" value={id} onChange={(e) => setId(e.target.value)}>
-          <option value="">Search every collection</option>
-          {(packs.list?.packs ?? []).map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label} — {p.about} ({p.installed ? "installed, " : ""}{sizeNote(p)})
-            </option>
-          ))}
-        </select>
+        <Select
+          id="icon-pack"
+          ariaLabel="More icons"
+          value={id}
+          options={[
+            { value: "", label: "Search every collection" },
+            ...(packs.list?.packs ?? []).map((p) => ({
+              value: p.id,
+              label: `${p.label} — ${p.about} (${p.installed ? "installed, " : ""}${sizeNote(p)})`,
+            })),
+          ]}
+          onChange={setId}
+        />
       </div>
       {!id && wanted.length >= 2 && packs.list && <AllCollections query={wanted} packs={packs} onPick={onPick} />}
       {!id && wanted.length < 2 && <p className="muted icon-packs-note">Type in "Find an icon" to look in every collection at once, with a heading for each one. Or pick a collection here to browse it. Extra collections are not part of the app, so it stays small: the ones you have not installed show as a preview from the internet, and you can install them if you like. {EXPLAIN}</p>}

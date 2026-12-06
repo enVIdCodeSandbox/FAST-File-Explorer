@@ -10,6 +10,7 @@ import { formatCount, formatSize } from "../util/format";
 import { clearLocation, parentPath } from "../util/path";
 import { KINDS, NO_FILTER, idleText, initialSelection, isFiltered, matching, pathsToDelete, percentOf, pickPercent, totalBytes, type ClearFilter } from "../util/smartClear";
 import { Icon } from "./Icons";
+import { Select } from "./CustomSelect";
 
 const AGES = [
   { days: 0, label: "Any age" },
@@ -148,14 +149,15 @@ export function SmartClearView({ drive }: { drive: string | null }) {
       <div className="section-head sc-head">
         <h2>Smart Clear</h2>
         <div className="sc-scope">
-          <select aria-label="Where to look" value={drive ?? ""} onChange={(e) => navigate(clearLocation(e.target.value || null), { replace: true })}>
-            <option value="">The whole device</option>
-            {clearable.map((d) => (
-              <option key={d.mount} value={d.mount}>
-                {d.name ? `${d.name} (${d.mount})` : d.mount}
-              </option>
-            ))}
-          </select>
+          <Select
+            ariaLabel="Where to look"
+            value={drive ?? ""}
+            options={[
+              { value: "", label: "The whole device" },
+              ...clearable.map((d) => ({ value: d.mount, label: d.name ? `${d.name} (${d.mount})` : d.mount })),
+            ]}
+            onChange={(v) => navigate(clearLocation(v || null), { replace: true })}
+          />
           <button className="secondary" disabled={scanning || busy} onClick={() => setNonce((n) => n + 1)}>
             Look again
           </button>
@@ -213,16 +215,18 @@ export function SmartClearView({ drive }: { drive: string | null }) {
                   <span className="muted">Starts with what is safest to remove. Your own files come last.</span>
                 </label>
                 <div className="sc-filters">
-                  <select aria-label="Age" value={filter.olderDays} onChange={(e) => setFilter({ ...filter, olderDays: Number(e.target.value) })}>
-                    {AGES.map((a) => (
-                      <option key={a.days} value={a.days}>{a.label}</option>
-                    ))}
-                  </select>
-                  <select aria-label="Size" value={filter.minBytes} onChange={(e) => setFilter({ ...filter, minBytes: Number(e.target.value) })}>
-                    {SIZES.map((s) => (
-                      <option key={s.bytes} value={s.bytes}>{s.label}</option>
-                    ))}
-                  </select>
+                  <Select
+                    ariaLabel="Age"
+                    value={filter.olderDays}
+                    options={AGES.map((a) => ({ value: a.days, label: a.label }))}
+                    onChange={(v) => setFilter({ ...filter, olderDays: Number(v) })}
+                  />
+                  <Select
+                    ariaLabel="Size"
+                    value={filter.minBytes}
+                    options={SIZES.map((s) => ({ value: s.bytes, label: s.label }))}
+                    onChange={(v) => setFilter({ ...filter, minBytes: Number(v) })}
+                  />
                   <input value={filter.text} placeholder="Name or folder contains…" aria-label="Name or folder contains" onChange={(e) => setFilter({ ...filter, text: e.target.value })} />
                   <label className="sc-check">
                     <input type="checkbox" checked={duplicates} onChange={(e) => setDuplicates(e.target.checked)} /> Look for exact copies (slower)

@@ -13,6 +13,7 @@ import { adv } from "../settings/advanced";
 import { metricOn } from "../settings/transferMetrics";
 import { METHOD_NAME } from "../util/methods";
 import { finishMark } from "../util/finishMarker";
+import { Select } from "./CustomSelect";
 import { MIN_SPAN, filesLabel, graphEnd, niceMax, panView, robustMax, timeLabel, viewRange, zoomView, type View } from "../util/graphScale";
 import { attributeDeviceError } from "../util/deviceConnection";
 import { Icon } from "./Icons";
@@ -505,11 +506,16 @@ function TransferControls({ p }: { p: Progress }) {
     <dl className="details-list transfer-facts transfer-controls">
       <dt>Priority</dt>
       <dd>
-        <select aria-label="Priority of this transfer" value={PRIORITY[p.priority ?? 1]} onChange={(e) => void api.transferAdjust(p.id, "priority", e.target.value)}>
-          <option value="high">High: first in the queue</option>
-          <option value="normal">Normal</option>
-          <option value="low">Low: last, and gives way to other programs</option>
-        </select>
+        <Select
+          ariaLabel="Priority of this transfer"
+          value={PRIORITY[p.priority ?? 1]}
+          options={[
+            { value: "high", label: "High: first in the queue" },
+            { value: "normal", label: "Normal" },
+            { value: "low", label: "Low: last, and gives way to other programs" },
+          ]}
+          onChange={(v) => void api.transferAdjust(p.id, "priority", v)}
+        />
       </dd>
       <dt>Speed limit</dt>
       <dd>
@@ -520,10 +526,18 @@ function TransferControls({ p }: { p: Progress }) {
       <dd>
         <input type="number" min={0} aria-label="Time limit in minutes" value={minutes} onChange={(e) => setMinutes(e.target.value)} onBlur={() => apply("time", minutes)} onKeyDown={(e) => e.key === "Enter" && apply("time", minutes)} />
         <span className="muted"> min, then </span>
-        <select aria-label="At the time limit" value={stop ? "stop" : "pause"} onChange={(e) => { setStop(e.target.value === "stop"); void api.transferAdjust(p.id, "time", String(Math.round(Number(minutes) || 0)), e.target.value === "stop"); }}>
-          <option value="pause">pause</option>
-          <option value="stop">stop</option>
-        </select>
+        <Select
+          ariaLabel="At the time limit"
+          value={stop ? "stop" : "pause"}
+          options={[
+            { value: "pause", label: "pause" },
+            { value: "stop", label: "stop" },
+          ]}
+          onChange={(v) => {
+            setStop(v === "stop");
+            void api.transferAdjust(p.id, "time", String(Math.round(Number(minutes) || 0)), v === "stop");
+          }}
+        />
         {p.timedOut && <span className="muted"> · limit reached</span>}
       </dd>
     </dl>

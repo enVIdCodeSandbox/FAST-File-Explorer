@@ -6,6 +6,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ScanActivity } from "./ScanActivity";
 import { MacAccessHelp, MacAccessNote } from "./MacAccess";
+import { Select } from "./CustomSelect";
 import { api, on, type Analysis, type AnalysisProgress, type SizeNode } from "../api";
 import { deletePaths, openFile, showPermissions, showProperties, useStore } from "../store";
 import {
@@ -308,18 +309,15 @@ export function AnalyzerView({ path }: { path: string }) {
     <div className="analyzer-scope">
       <label>
         <span className="muted">Measure</span>
-        <select
-          aria-label="Drive to measure"
+        <Select
+          ariaLabel="Drive to measure"
           value={currentDrive && path === currentDrive.mount ? currentDrive.mount : "__folder"}
-          onChange={(e) => e.target.value !== "__folder" && scan(e.target.value)}
-        >
-          {currentDrive && path !== currentDrive.mount && <option value="__folder">Folder: {baseName(path)}</option>}
-          {drives.map((d) => (
-            <option key={d.mount} value={d.mount}>
-              {d.name}
-            </option>
-          ))}
-        </select>
+          options={[
+            ...(currentDrive && path !== currentDrive.mount ? [{ value: "__folder", label: `Folder: ${baseName(path)}` }] : []),
+            ...drives.map((d) => ({ value: d.mount, label: d.name })),
+          ]}
+          onChange={(v) => v !== "__folder" && scan(v)}
+        />
       </label>
       <button className="secondary" onClick={() => void chooseFolder()}>
         Choose folder…
@@ -428,12 +426,17 @@ export function AnalyzerView({ path }: { path: string }) {
 
   const sortControl = (
     <div className="analyzer-sort">
-      <select aria-label="Sort by" value={sort.key} onChange={(e) => setSort({ ...sort, key: e.target.value as ListSort })}>
-        <option value="size">Size</option>
-        <option value="name">Name</option>
-        <option value="type">Type</option>
-        {tab === "largest" && <option value="modified">Date modified</option>}
-      </select>
+      <Select
+        ariaLabel="Sort by"
+        value={sort.key}
+        options={[
+          { value: "size", label: "Size" },
+          { value: "name", label: "Name" },
+          { value: "type", label: "Type" },
+          ...(tab === "largest" ? [{ value: "modified" as ListSort, label: "Date modified" }] : []),
+        ]}
+        onChange={(v) => setSort({ ...sort, key: v as ListSort })}
+      />
       <button className="icon-button" aria-label={sort.asc ? "Ascending" : "Descending"} title={sort.asc ? "Smallest first" : "Largest first"} onClick={() => setSort({ ...sort, asc: !sort.asc })}>
         <Icon name="sort" size={14} />
       </button>
@@ -484,13 +487,12 @@ export function AnalyzerView({ path }: { path: string }) {
           <Icon name="filter" size={14} />
           <input value={notText} placeholder="Name is not…" aria-label="Name does not contain" onChange={(e) => setNotText(e.target.value)} />
         </div>
-        <select aria-label="Hide small files" value={minBytes} onChange={(e) => setMinBytes(Number(e.target.value))}>
-          {minSizes().map(([v, label]) => (
-            <option key={v} value={v}>
-              {label}
-            </option>
-          ))}
-        </select>
+        <Select
+          ariaLabel="Hide small files"
+          value={minBytes}
+          options={minSizes().map(([v, label]) => ({ value: v, label }))}
+          onChange={(v) => setMinBytes(Number(v))}
+        />
         {[...exts].map((x) => (
           <button key={x} className="chip" data-on onClick={() => toggleExt(x, true)} title="Stop isolating this type">
             {x === NO_EXT ? x : `.${x}`} ✕

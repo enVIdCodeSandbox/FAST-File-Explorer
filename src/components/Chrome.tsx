@@ -6,6 +6,7 @@ import { shellFor } from "../util/shellWords";
 import { viewLevelOf } from "../util/viewLevel";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Select } from "./CustomSelect";
 import { createPortal } from "react-dom";
 import { api, type Drive, type TerminalMode } from "../api";
 import {
@@ -1582,15 +1583,21 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
         <div className="filter-row">
           <label>
             <span>Date modified</span>
-            <select value={filter.modified} onChange={(e) => change({ modified: e.target.value })}>
-              {MODIFIED.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
+            <Select
+              ariaLabel="Date modified"
+              value={filter.modified}
+              options={MODIFIED.map(([v, l]) => ({ value: v, label: l }))}
+              onChange={(v) => change({ modified: v })}
+            />
           </label>
           <label>
             <span>Size</span>
-            <select value={filter.size} onChange={(e) => change({ size: e.target.value })}>
-              {SIZES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
+            <Select
+              ariaLabel="Size"
+              value={filter.size}
+              options={SIZES.map(([v, l]) => ({ value: v, label: l }))}
+              onChange={(v) => change({ size: v })}
+            />
           </label>
         </div>
         <div className="filter-not" role="group" aria-label="Leave out (is not)">
@@ -1626,15 +1633,21 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
           <div className="filter-row">
             <label>
               <span>Date modified is not</span>
-              <select value={filter.notModified} onChange={(e) => change({ notModified: e.target.value })}>
-                {MODIFIED.map(([v, l]) => <option key={v} value={v}>{v === "any" ? "(nothing left out)" : l}</option>)}
-              </select>
+              <Select
+                ariaLabel="Date modified is not"
+                value={filter.notModified}
+                options={MODIFIED.map(([v, l]) => ({ value: v, label: v === "any" ? "(nothing left out)" : l }))}
+                onChange={(v) => change({ notModified: v })}
+              />
             </label>
             <label>
               <span>Size is not</span>
-              <select value={filter.notSize} onChange={(e) => change({ notSize: e.target.value })}>
-                {SIZES.map(([v, l]) => <option key={v} value={v}>{v === "any" ? "(nothing left out)" : l}</option>)}
-              </select>
+              <Select
+                ariaLabel="Size is not"
+                value={filter.notSize}
+                options={SIZES.map(([v, l]) => ({ value: v, label: v === "any" ? "(nothing left out)" : l }))}
+                onChange={(v) => change({ notSize: v })}
+              />
             </label>
           </div>
         </div>
