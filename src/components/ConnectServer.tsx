@@ -129,34 +129,14 @@ export function ConnectServer() {
 
   const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setF((x) => ({ ...x, [key]: value }));
   const close = () => useStore.getState().closeConnect();
-  const os = useStore((s) => s.info?.os);
   const port = f.port.trim() ? Number(f.port) : DEFAULT_PORT(f.protocol, f.tls);
-  const smbReady = f.protocol !== "smb" || f.path.trim().length > 0;
-  const valid = f.host.trim().length > 0 && isValidServerPort(port) && smbReady;
+  const valid = f.host.trim().length > 0 && isValidServerPort(port);
   const plain = f.protocol === "ftp" || (f.protocol === "dav" && !f.tls);
 
   const connect = async (trust?: string) => {
     if (busy || !valid) return;
     setBusy(true);
     setError(null);
-    if (f.protocol === "smb") {
-      if (os === "android" || os === "ios") {
-        setError("Direct SMB share mounting is only available on desktop (Windows/macOS/Linux). On mobile, use SFTP or WebDAV.");
-        setBusy(false);
-        return;
-      }
-      const cleanShare = f.path.trim().replace(/^[/\\]+/, "").replace(/\//g, "\\");
-      const target = os === "windows" ? `\\\\${f.host.trim()}\\${cleanShare}` : `smb://${f.host.trim()}/${cleanShare.replace(/\\/g, "/")}`;
-      try {
-        const opened = await api.networkMap(target, null, f.user.trim() || undefined, f.password || undefined);
-        close();
-        if (opened) useStore.getState().navigate(opened);
-      } catch (e) {
-        setError(String(e instanceof Error ? e.message : e));
-        setBusy(false);
-      }
-      return;
-    }
     const usesSshKey = f.protocol === "sftp" || f.protocol === "ssh";
     const server: Server = { protocol: f.protocol, host: f.host.trim(), port, user: f.user.trim(), password: f.password, keyFile: usesSshKey && f.keyFile.trim() ? f.keyFile.trim() : null, tls: f.protocol === "dav" && f.tls, trust: trust ?? null };
     try {
