@@ -36,15 +36,13 @@ env:
 
 jobs:
   check-version:
-    name: Check version bump
+    name: Check release version
     runs-on: ubuntu-22.04
     outputs:
       should_deploy: ${{ steps.check.outputs.should_deploy }}
       tag: ${{ steps.check.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
       - name: Determine whether to build & publish release
         id: check
         env:
@@ -71,24 +69,23 @@ jobs:
             exit 0
           fi
 
-          PREV_VERSION=""
-          if git rev-parse HEAD~1 >/dev/null 2>&1; then
-            PREV_VERSION="$(git show HEAD~1:package.json 2>/dev/null | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{console.log(JSON.parse(d).version||'')}catch{}})")"
-          fi
-
-          if [ "$VERSION" = "$PREV_VERSION" ]; then
-            echo "package.json version ($VERSION) was not bumped: skipping deployment."
+          LATEST_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name // ""' 2>/dev/null || true)"
+          if [ "$TAG" = "$LATEST_TAG" ]; then
+            echo "Latest GitHub release ($LATEST_TAG) already matches $VERSION: skipping deployment."
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists: skipping deployment."
+          REL_INFO="$(gh release view "$TAG" --json isDraft,assets --jq '"\(.isDraft)|\(.assets | length)"' 2>/dev/null || true)"
+          REL_DRAFT="${REL_INFO%%|*}"
+          REL_ASSETS="${REL_INFO##*|}"
+          if [ -n "$REL_INFO" ] && [ "$REL_DRAFT" = "false" ] && [ "${REL_ASSETS:-0}" -gt 0 ]; then
+            echo "Published release $TAG already exists on GitHub ($REL_ASSETS assets): skipping deployment."
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          echo "Version bumped ($PREV_VERSION -> $VERSION): proceeding with build & release ($TAG)."
+          echo "Release $TAG is not yet published (latest on GitHub: ${LATEST_TAG:-none}): proceeding with build & release."
           echo "should_deploy=true" >> "$GITHUB_OUTPUT"
 
   test:
@@ -314,7 +311,7 @@ jobs:
   release:
     name: Publish release
     needs: [check-version, test, bundle, mobile]
-    # Only real builds of the main line when the version was bumped (or a version tag / manual dispatch).
+    # Only real builds of the main line when this release version is not yet published (or a version tag / manual dispatch).
     if: ${{ !cancelled() && needs.check-version.outputs.should_deploy == 'true' && needs.test.result == 'success' && needs.bundle.result == 'success' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-22.04
     permissions:
@@ -369,13 +366,14 @@ jobs:
           mapfile -t FILES < <(find build-files -type f \( -iname '*.exe' -o -iname '*.msi' -o -iname '*.deb' -o -iname '*.rpm' -o -iname '*.AppImage' -o -iname '*.dmg' -o -iname '*.apk' -o -iname '*.ipa' \) | sort)
           echo "Attaching ${#FILES[@]} files:"; printf '  %s\n' "${FILES[@]}"
           if gh release view "$TAG" >/dev/null 2>&1; then
+            draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
             have="$(gh release view "$TAG" --json assets --jq '.assets | length')"
-            if [ "$have" -ge "${#FILES[@]}" ]; then
-              echo "$TAG is already published with its $have files (the version was not raised), so nothing new is posted."
+            if [ "$draft" = "false" ] && [ "$have" -ge "${#FILES[@]}" ]; then
+              echo "$TAG is already published with its $have files, so nothing new is posted."
               exit 0
             fi
-            # A release left half-finished by an earlier run that stopped while attaching files.
-            echo "$TAG exists with only $have of ${#FILES[@]} files: replacing it."
+            # A release left half-finished or still a draft by an earlier run that stopped while attaching files.
+            echo "$TAG exists (draft=$draft, assets=$have of ${#FILES[@]}): replacing it."
             # (A tag that was pushed by hand stays; one the workflow made is made again below.)
             if [ "$GITHUB_REF_TYPE" = "tag" ]; then gh release delete "$TAG" --yes; else gh release delete "$TAG" --yes --cleanup-tag; fi
           fi
