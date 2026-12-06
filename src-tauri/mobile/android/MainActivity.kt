@@ -230,6 +230,18 @@ class MainActivity : TauriActivity() {
     return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
   }
 
+  /** Opens a web URL in the system browser (used for downloading updates cleanly on Android). */
+  fun openUrl(url: String): Boolean {
+    return try {
+      val trimmed = url.trim()
+      if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return false
+      startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      true
+    } catch (e: Exception) {
+      false
+    }
+  }
+
   /** "" when another app took the file, else the reason in words. */
   fun openFile(path: String): String {
     return try {
@@ -308,6 +320,9 @@ class FastNative(private val activity: MainActivity) {
 
   @JavascriptInterface
   fun openAppDefaults() = activity.runOnUiThread { activity.openAppDefaults() }
+
+  @JavascriptInterface
+  fun openUrl(url: String): Boolean = activity.openUrl(url)
 
   @JavascriptInterface
   fun setBars(color: String, lightBackground: Boolean) = activity.setBars(color, lightBackground)

@@ -1415,6 +1415,8 @@ export interface UpdateLatest {
   branch: string;
   createdAt: string;
   size: number;
+  name?: string;
+  downloadUrl?: string;
 }
 
 export interface UpdateInfo {

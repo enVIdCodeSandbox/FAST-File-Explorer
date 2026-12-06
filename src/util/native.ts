@@ -19,6 +19,8 @@ interface NativeBridge {
   takeOpen?(): string;
   /** Opens the system page where "Open by default" for the app is set. */
   openAppDefaults?(): void;
+  /** Opens an external web URL in the system browser. */
+  openUrl?(url: string): boolean;
   /** Colors the strips behind the status and navigation bars, and picks dark or light icons for them. */
   setBars(color: string, lightBackground: boolean): void;
 }
@@ -116,4 +118,31 @@ export function openAppDefaults(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Open an external HTTP(S) URL cleanly on Android, iOS, or desktop fallback. */
+export function openExternalUrl(url: string): boolean {
+  if (!/^https?:\/\//i.test(url.trim())) return false;
+  try {
+    if (bridge()?.openUrl?.(url)) return true;
+  } catch {
+    /* ignore bridge errors and fall back to browser navigation */
+  }
+  try {
+    if (typeof window !== "undefined") {
+      const opened = window.open(url, "_blank", "noopener,noreferrer");
+      if (opened) return true;
+      if (typeof document !== "undefined") {
+        const a = document.createElement("a");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.click();
+        return true;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
 }
