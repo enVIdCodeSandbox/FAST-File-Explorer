@@ -94,6 +94,9 @@ pub fn run() {
             fast_core::openwith::load_app_defaults(&paths.open_defaults);
             let budget = resources::compute(&settings.performance, &resources::snapshot());
             fast_core::proc::apply_process_priority(&settings.performance.process_priority, budget.intensity, false);
+            if budget.intensity < 85 {
+                webview_perf::set_memory_target(app.handle(), true);
+            }
             let pools = fast_core::pools::WorkerPools::new(&budget);
 
             let temp_max = settings

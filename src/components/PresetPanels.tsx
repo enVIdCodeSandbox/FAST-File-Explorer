@@ -461,6 +461,17 @@ export function ResourcesPanel() {
                 <dd>{now.threads}</dd>
               </div>
             )}
+            {now.webviewProcesses.length > 0 && (
+              <div className="about-row">
+                <dt>WebView2</dt>
+                <dd>
+                  {formatSize(now.webviewMemoryBytes)}{" "}
+                  <span className="muted">
+                    across {now.webviewProcesses.length} process{now.webviewProcesses.length === 1 ? "" : "es"} · {(now.webviewCpuPercent / now.cpus).toFixed(1)}% CPU
+                  </span>
+                </dd>
+              </div>
+            )}
           </dl>
         </div>
         <div className="resource-card" data-kind="passive">
@@ -487,6 +498,38 @@ export function ResourcesPanel() {
           </dl>
         </div>
       </div>
+      {now.webviewProcesses.length > 0 && (
+        <div className="resource-card webview-procs-card">
+          <div className="webview-procs-head">
+            <h4>
+              WebView2 Manager ({now.webviewProcesses.length})
+            </h4>
+            <span className="muted">
+              Total {(now.webviewCpuPercent / now.cpus).toFixed(1)}% CPU · {formatSize(now.webviewMemoryBytes)}
+            </span>
+          </div>
+          <table className="smart-table webview-procs-table">
+            <thead>
+              <tr>
+                <th>Process</th>
+                <th>PID</th>
+                <th className="num">CPU</th>
+                <th className="num">Memory</th>
+              </tr>
+            </thead>
+            <tbody>
+              {now.webviewProcesses.map((p) => (
+                <tr key={p.pid}>
+                  <td>{p.role}</td>
+                  <td className="muted">{p.pid}</td>
+                  <td className="num">{(p.cpuPercent / now.cpus).toFixed(1)}%</td>
+                  <td className="num">{formatSize(p.memoryBytes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <h4>Use as little as possible</h4>
       <p className="muted">
         These do not compress the files on your drives. They shrink what the app keeps: cached listings and indexes in memory, and caches on disk. All of it is rebuilt on demand, only slower the first time.

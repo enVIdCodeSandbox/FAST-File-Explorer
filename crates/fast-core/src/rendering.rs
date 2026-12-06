@@ -178,12 +178,28 @@ pub fn resolve_backend(requested: &str, hardware_acceleration: bool, tier: Tier,
     }
 }
 
+const LIGHT_WEBVIEW_ARGS: [&str; 6] = [
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-domain-reliability",
+    "--no-pings",
+    "--disable-features=msEdgeMouseGestureDefaultEnabled,Translate,OptimizationHints,BackForwardCache,MediaRouter,DialMediaRouteProvider",
+    "--renderer-process-limit=1",
+];
+
 /// Build the Chromium / WebView2 command-line argument string for native GPU acceleration.
 pub fn webview_args_for(perf: &Performance, budget: &Budget, backend: &str) -> String {
-    if backend == "software" || !perf.hardware_acceleration {
-        return "--use-angle=swiftshader --disable-gpu --disable-gpu-compositing".into();
-    }
     let mut args: Vec<String> = Vec::new();
+    if backend == "software" || !perf.hardware_acceleration {
+        args.push("--use-angle=swiftshader".into());
+        args.push("--disable-gpu".into());
+        args.push("--disable-gpu-compositing".into());
+        for flag in LIGHT_WEBVIEW_ARGS {
+            args.push(flag.into());
+        }
+        args.push("--js-flags=--optimize-for-size".into());
+        return args.join(" ");
+    }
     match backend {
         "directx12" => {
             args.push("--use-angle=d3d11on12".into());
@@ -214,11 +230,27 @@ pub fn webview_args_for(perf: &Performance, budget: &Budget, backend: &str) -> S
         args.push("--disable-gpu-vsync".into());
         args.push("--disable-frame-rate-limit".into());
     }
-    let raster_threads = budget.io_threads.clamp(1, 16);
-    args.push(format!("--num-raster-threads={raster_threads}"));
-    if budget.cache_mb >= 1024 {
+    for flag in LIGHT_WEBVIEW_ARGS {
+        args.push(flag.into());
+    }
+    if budget.intensity >= 95 && budget.cache_mb >= 1024 {
+        let raster_threads = budget.io_threads.clamp(1, 16);
+        args.push(format!("--num-raster-threads={raster_threads}"));
         let gpu_mb = (budget.cache_mb / 2).clamp(256, 4096);
         args.push(format!("--force-gpu-mem-available-mb={gpu_mb}"));
+    } else {
+        // Keep Chromium/WebView2 tile, GPU staging, and V8 heaps lean on everyday tiers.
+        let raster_threads = budget.io_threads.clamp(1, 4);
+        args.push(format!("--num-raster-threads={raster_threads}"));
+        let gpu_mb = if budget.cache_mb <= 64 {
+            96
+        } else if budget.cache_mb <= 256 {
+            128
+        } else {
+            192
+        };
+        args.push(format!("--force-gpu-mem-available-mb={gpu_mb}"));
+        args.push("--js-flags=--optimize-for-size".into());
     }
     if perf.background_mode == "off" || budget.intensity >= 95 {
         args.push("--disable-backgrounding-occluded-windows".into());
@@ -364,6 +396,17 @@ mod tests {
         let sw = webview_args_for(&perf, &b, "software");
         assert!(sw.contains("swiftshader"));
         assert!(sw.contains("--disable-gpu"));
+        assert!(sw.contains("--optimize-for-size"));
+
+        // Everyday / high preset keeps WebView2 memory and thread counts lean.
+        b.io_threads = 16;
+        b.cache_mb = 384;
+        b.intensity = 80;
+        let lean = webview_args_for(&Performance::default(), &b, "directx12");
+        assert!(lean.contains("--num-raster-threads=4"));
+        assert!(lean.contains("--force-gpu-mem-available-mb=192"));
+        assert!(lean.contains("--renderer-process-limit=1"));
+        assert!(lean.contains("--optimize-for-size"));
     }
 
     #[test]

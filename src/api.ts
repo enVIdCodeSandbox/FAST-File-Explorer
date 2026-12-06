@@ -1570,6 +1570,14 @@ export interface FullReport {
   cachedAt: number | null;
 }
 
+export interface SubprocessUsage {
+  pid: number;
+  name: string;
+  role: string;
+  memoryBytes: number;
+  cpuPercent: number;
+}
+
 export interface ResourceUsage {
   cpuPercent: number;
   memoryBytes: number;
@@ -1582,6 +1590,9 @@ export interface ResourceUsage {
   systemAvailableBytes: number;
   storedDiskBytes: number;
   cachedMemoryBytes: number;
+  webviewMemoryBytes: number;
+  webviewCpuPercent: number;
+  webviewProcesses: SubprocessUsage[];
 }
 
 export interface LockInfo {

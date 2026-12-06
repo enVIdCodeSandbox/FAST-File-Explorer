@@ -3949,7 +3949,7 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
         }
         *st.budget.write() = budget.clone();
         let _ = app.emit("budget-changed", budget.clone());
-        crate::webview_perf::set_memory_target(app, budget.intensity <= 20 || attention == resources::Attention::Away);
+        crate::webview_perf::set_memory_target(app, budget.intensity < 85 || attention == resources::Attention::Away);
         if attention == resources::Attention::Active {
             crate::webview_perf::set_window_suspended(app, "main", false);
         }
@@ -4521,6 +4521,16 @@ pub async fn locks_relock(state: State<'_, Shared>) -> CmdResult<LocksState> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SubprocessUsage {
+    pid: u32,
+    name: String,
+    role: String,
+    memory_bytes: u64,
+    cpu_percent: f32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResourceUsage {
     /// Share of one CPU core the app used since the last reading (can exceed 100 with several threads).
     cpu_percent: f32,
@@ -4538,25 +4548,233 @@ pub struct ResourceUsage {
     /// What the app keeps for later: caches on disk and in memory (see Storage).
     stored_disk_bytes: u64,
     cached_memory_bytes: u64,
+    /// Embedded WebView2 / WebKit subprocess totals and breakdown.
+    webview_memory_bytes: u64,
+    webview_cpu_percent: f32,
+    webview_processes: Vec<SubprocessUsage>,
+}
+
+/// Snapshot process parent links and return `(self_thread_count, descendant_pids)`.
+fn collect_descendant_pids(root_pid: u32) -> (usize, Vec<u32>) {
+    #[cfg(windows)]
+    {
+        use std::collections::{HashMap, HashSet};
+        use std::ffi::c_void;
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct ProcessEntry32W {
+            dwSize: u32,
+            cntUsage: u32,
+            th32ProcessID: u32,
+            th32DefaultHeapID: usize,
+            th32ModuleID: u32,
+            cntThreads: u32,
+            th32ParentProcessID: u32,
+            pcPriClassBase: i32,
+            dwFlags: u32,
+            szExeFile: [u16; 260],
+        }
+        const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+        const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+            fn Process32FirstW(snap: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+            fn Process32NextW(snap: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut self_threads = 0usize;
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap != INVALID_HANDLE_VALUE {
+                let mut pe: ProcessEntry32W = std::mem::zeroed();
+                pe.dwSize = std::mem::size_of::<ProcessEntry32W>() as u32;
+                if Process32FirstW(snap, &mut pe) != 0 {
+                    loop {
+                        if pe.th32ProcessID == root_pid {
+                            self_threads = pe.cntThreads as usize;
+                        } else if pe.th32ParentProcessID != 0 {
+                            children.entry(pe.th32ParentProcessID).or_default().push(pe.th32ProcessID);
+                        }
+                        if Process32NextW(snap, &mut pe) == 0 {
+                            break;
+                        }
+                    }
+                }
+                CloseHandle(snap);
+            }
+        }
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        seen.insert(root_pid);
+        let mut queue = vec![root_pid];
+        while let Some(cur) = queue.pop() {
+            if let Some(kids) = children.get(&cur) {
+                for &kid in kids {
+                    if seen.insert(kid) {
+                        out.push(kid);
+                        queue.push(kid);
+                    }
+                }
+            }
+        }
+        (self_threads, out)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root_pid;
+        (0, Vec::new())
+    }
+}
+
+fn is_webview_process(name: &str, cmd: &[String]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("webview") || lower.contains("msedge") || lower.contains("webkit") || lower.contains("crashpad") {
+        return true;
+    }
+    cmd.iter().any(|a| {
+        a.starts_with("--type=gpu-process")
+            || a.starts_with("--type=renderer")
+            || a.starts_with("--type=utility")
+            || a.starts_with("--type=crashpad-handler")
+    })
+}
+
+fn classify_webview_role(name: &str, cmd: &[String]) -> String {
+    let lower = name.to_ascii_lowercase();
+    let proc_type = cmd
+        .iter()
+        .find_map(|a| a.strip_prefix("--type="))
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if proc_type == "gpu-process" {
+        return "WebView2 GPU Process".into();
+    }
+    if proc_type == "renderer" {
+        return if lower.contains("webkit") {
+            "WebKit Web Content".into()
+        } else {
+            "WebView2: FAST File Explorer".into()
+        };
+    }
+    if proc_type == "crashpad-handler" || lower.contains("crashpad") {
+        return "Crashpad".into();
+    }
+    if proc_type == "utility" {
+        let sub = cmd
+            .iter()
+            .find_map(|a| a.strip_prefix("--utility-sub-type="))
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if sub.contains("network") {
+            return "WebView2 Utility: Network Service".into();
+        }
+        if sub.contains("storage") {
+            return "WebView2 Utility: Storage Service".into();
+        }
+        if sub.contains("audio") {
+            return "WebView2 Utility: Audio Service".into();
+        }
+        if sub.contains("data_decoder") {
+            return "WebView2 Utility: Data Decoder".into();
+        }
+        return "WebView2 Utility".into();
+    }
+    if lower.contains("msedgewebview2") || lower.contains("webview") {
+        return "WebView2 Manager".into();
+    }
+    if lower.contains("webkit") {
+        if lower.contains("network") {
+            return "WebKit Network Process".into();
+        }
+        if lower.contains("gpu") {
+            return "WebKit GPU Process".into();
+        }
+        return "WebKit Process".into();
+    }
+    name.into()
 }
 
 #[tauri::command]
 pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
     let st = state.inner().clone();
     blocking(move || {
         static DISK_CACHE: std::sync::LazyLock<parking_lot::Mutex<Option<(Instant, u64)>>> = std::sync::LazyLock::new(Default::default);
         let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).max(1);
         let intensity = st.budget.read().intensity;
-        let kind = ProcessRefreshKind::nothing().with_memory().with_cpu().with_disk_usage();
-        let (cpu, mem, virt, disk, total, avail) = {
+        let (self_threads, child_pids) = collect_descendant_pids(pid.as_u32());
+        let kind = ProcessRefreshKind::nothing()
+            .with_memory()
+            .with_cpu()
+            .with_disk_usage()
+            .with_cmd(UpdateKind::OnlyIfNotSet);
+        let mut target_pids: Vec<Pid> = Vec::with_capacity(1 + child_pids.len());
+        target_pids.push(pid);
+        for cpid in &child_pids {
+            target_pids.push(Pid::from_u32(*cpid));
+        }
+
+        let (cpu, mem, virt, disk, total, avail, mut webview_procs) = {
             let mut sys = st.monitor.lock();
             sys.refresh_memory();
-            sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, kind);
+            #[cfg(windows)]
+            sys.refresh_processes_specifics(ProcessesToUpdate::Some(&target_pids), true, kind);
+            #[cfg(not(windows))]
+            {
+                let _ = &target_pids;
+                sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+            }
             let p = sys.process(pid).ok_or("The app's own process could not be read.")?;
-            (p.cpu_usage(), p.memory(), p.virtual_memory(), p.disk_usage(), sys.total_memory(), sys.available_memory())
+            let (cpu, mem, virt, disk) = (p.cpu_usage(), p.memory(), p.virtual_memory(), p.disk_usage());
+
+            let mut children: Vec<SubprocessUsage> = Vec::new();
+            #[cfg(windows)]
+            let candidate_pids = target_pids.into_iter().skip(1).collect::<Vec<_>>();
+            #[cfg(not(windows))]
+            let candidate_pids: Vec<Pid> = sys
+                .processes()
+                .iter()
+                .filter_map(|(&cand, proc_info)| {
+                    if cand == pid {
+                        return None;
+                    }
+                    let mut cur = proc_info.parent();
+                    for _ in 0..8 {
+                        match cur {
+                            Some(parent) if parent == pid => return Some(cand),
+                            Some(parent) => cur = sys.process(parent).and_then(|pp| pp.parent()),
+                            None => return None,
+                        }
+                    }
+                    None
+                })
+                .collect();
+
+            for cpid in candidate_pids {
+                if let Some(cp) = sys.process(cpid) {
+                    let pname = cp.name().to_string_lossy().to_string();
+                    let pcmd: Vec<String> = cp.cmd().iter().map(|s| s.to_string_lossy().to_string()).collect();
+                    if is_webview_process(&pname, &pcmd) {
+                        let role = classify_webview_role(&pname, &pcmd);
+                        children.push(SubprocessUsage {
+                            pid: cpid.as_u32(),
+                            name: pname,
+                            role,
+                            memory_bytes: cp.memory(),
+                            cpu_percent: cp.cpu_usage(),
+                        });
+                    }
+                }
+            }
+            (cpu, mem, virt, disk, sys.total_memory(), sys.available_memory(), children)
         };
+        webview_procs.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+        let webview_mem: u64 = webview_procs.iter().map(|p| p.memory_bytes).sum();
+        let webview_cpu: f32 = webview_procs.iter().map(|p| p.cpu_percent).sum();
+
         let disk_ttl = std::time::Duration::from_secs(if intensity <= 15 { 20 } else { 10 });
         let disk_bytes = {
             let cached = DISK_CACHE.lock().filter(|(at, _)| at.elapsed() < disk_ttl).map(|(_, b)| b);
@@ -4583,21 +4801,63 @@ pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage
             }
         };
         let cached_mem = st.index.read().memory_bytes() as u64 + st.listings.lock().memory_bytes() as u64 + st.folder_sizes.lock().memory_bytes() as u64;
+        let threads = if self_threads > 0 { self_threads } else { thread_count() };
         Ok(ResourceUsage {
             cpu_percent: cpu,
             memory_bytes: mem,
             virtual_bytes: virt,
             disk_read_total: disk.total_read_bytes,
             disk_write_total: disk.total_written_bytes,
-            threads: thread_count(),
+            threads,
             cpus,
             system_total_bytes: total,
             system_available_bytes: avail,
             stored_disk_bytes: disk_bytes,
             cached_memory_bytes: cached_mem,
+            webview_memory_bytes: webview_mem,
+            webview_cpu_percent: webview_cpu,
+            webview_processes: webview_procs,
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod webview_process_tests {
+    use super::*;
+
+    #[test]
+    fn classifies_webview2_subprocesses_by_cmdline() {
+        assert_eq!(classify_webview_role("msedgewebview2.exe", &[]), "WebView2 Manager");
+        assert_eq!(
+            classify_webview_role("msedgewebview2.exe", &["--type=gpu-process".into()]),
+            "WebView2 GPU Process"
+        );
+        assert_eq!(
+            classify_webview_role("msedgewebview2.exe", &["--type=renderer".into()]),
+            "WebView2: FAST File Explorer"
+        );
+        assert_eq!(
+            classify_webview_role(
+                "msedgewebview2.exe",
+                &["--type=utility".into(), "--utility-sub-type=network.mojom.NetworkService".into()],
+            ),
+            "WebView2 Utility: Network Service"
+        );
+        assert_eq!(
+            classify_webview_role(
+                "msedgewebview2.exe",
+                &["--type=utility".into(), "--utility-sub-type=storage.mojom.StorageService".into()],
+            ),
+            "WebView2 Utility: Storage Service"
+        );
+        assert_eq!(
+            classify_webview_role("msedgewebview2.exe", &["--type=crashpad-handler".into()]),
+            "Crashpad"
+        );
+        assert!(is_webview_process("msedgewebview2.exe", &[]));
+        assert!(!is_webview_process("pwsh.exe", &[]));
+    }
 }
 
 fn thread_count() -> usize {
