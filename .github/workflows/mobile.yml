@@ -66,7 +66,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           store="$RUNNER_TEMP/release.jks"
-          if [ -n "$KEYSTORE" ] && [ -n "$KEYSTORE_PASSWORD" ] && echo "$KEYSTORE" | base64 --decode > "$store" 2>/dev/null && keytool -list -keystore "$store" -storepass "$KEYSTORE_PASSWORD" > /dev/null 2>&1; then
+          if [ -n "$KEYSTORE" ] && [ -n "$KEYSTORE_PASSWORD" ] && printf '%s' "$KEYSTORE" | tr -d ' \t\r\n' | base64 --decode > "$store" 2>/dev/null && keytool -list -keystore "$store" -storepass "$KEYSTORE_PASSWORD" > /dev/null 2>&1; then
             alias="${KEY_ALIAS:-upload}"
             password="$KEYSTORE_PASSWORD"
             echo "Signing with the key from the ANDROID_KEYSTORE secret."

@@ -675,7 +675,7 @@ export function ReleaseMatrix({
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
             <span>
               <strong>Not for user devices:</strong> Mobile builds are experimental, likely to be unstable, and still under active development. Do not install them on primary/everyday user devices —{" "}
-              <strong className="underline decoration-amber-400/60">especially the unsigned iOS build</strong>.
+              <strong className="underline decoration-amber-400/60">especially the unsigned iOS build</strong>. (On Android, uninstall any earlier test `.apk` first if an update fails due to a different CI test signing key.)
             </span>
           </div>
 
