@@ -79,6 +79,43 @@ pub fn norm_key(path: &str) -> String {
     }
 }
 
+/// Number of folder levels `target` is down from `root` (0 = same folder,
+/// 1 = direct child or immediate parent, etc.), or `None` when outside `root`'s window.
+pub fn dir_depth_from(root: &str, target: &str) -> Option<usize> {
+    let r = norm_key(root);
+    let t = norm_key(target);
+    if r.is_empty() || t.is_empty() {
+        return None;
+    }
+    if t == r {
+        return Some(0);
+    }
+    if let Some(rest) = t.strip_prefix(&r).filter(|s| s.starts_with('/') || r.ends_with('/')) {
+        let trimmed = rest.trim_start_matches('/');
+        if trimmed.is_empty() {
+            return Some(0);
+        }
+        return Some(trimmed.split('/').filter(|s| !s.is_empty()).count());
+    }
+    if let Some(rest) = r.strip_prefix(&t).filter(|s| s.starts_with('/') || t.ends_with('/')) {
+        let up = rest.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).count();
+        if up <= 1 {
+            return Some(1);
+        }
+    }
+    None
+}
+
+/// Whether `target` lies inside the `max_depth` memory-caching window around `active_root`.
+/// Outside this window, directories skip RAM and write straight to disk.
+pub fn within_memory_window(active_root: Option<&str>, target: &str, max_depth: usize) -> bool {
+    let Some(root) = active_root else { return true };
+    match dir_depth_from(root, target) {
+        Some(d) => d <= max_depth,
+        None => false,
+    }
+}
+
 fn disk_file(dir: &Path, key: &str, show_hidden: bool) -> PathBuf {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in key.bytes() {
@@ -304,9 +341,25 @@ impl FolderCache {
         mark_dirty: bool,
         priority: f64,
     ) {
+        self.put_with_policy(path, entries, show_hidden, source, now_secs, mark_dirty, priority, true);
+    }
+
+    /// Store a directory listing with explicit RAM policy. When `allow_ram` is false (outside the
+    /// `cache.memoryDepth` window), memory is skipped completely and the listing is queued only for disk.
+    pub fn put_with_policy(
+        &mut self,
+        path: &str,
+        entries: Arc<Vec<FileEntry>>,
+        show_hidden: bool,
+        source: SourceKind,
+        now_secs: u64,
+        mark_dirty: bool,
+        priority: f64,
+        allow_ram: bool,
+    ) {
         let k = norm_key(path);
         let approx_bytes = estimate_entry_bytes(&entries);
-        let fits_ram = self.max_dirs > 0 && (self.max_ram_bytes == 0 || approx_bytes <= self.max_ram_bytes);
+        let fits_ram = allow_ram && self.max_dirs > 0 && (self.max_ram_bytes == 0 || approx_bytes <= self.max_ram_bytes);
         if fits_ram {
             self.clock += 1;
             if let Some(prev) = self.ram.insert(
@@ -736,5 +789,24 @@ mod tests {
         // Deeper layers remain cached on Tier 2 disk!
         assert!(read_disk_entry(&disk_dir, "/root/sub1/deep2", false, 300, 150).is_some());
         assert!(read_disk_entry(&disk_dir, "/root/sub1/deep2/deep3", false, 300, 150).is_some());
+    }
+
+    #[test]
+    fn outside_memory_window_skips_ram_and_queues_disk_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk_dir = dir.path().join("listings");
+        let mut fc = FolderCache::new(10, 300, Some(disk_dir.clone()), true, 64);
+        let e = Arc::new(vec![mk_entry("file.txt", 42)]);
+
+        assert!(within_memory_window(Some("/root/a"), "/root/a/sub", 1));
+        assert!(!within_memory_window(Some("/root/a"), "/root/a/sub/deep", 1));
+        assert!(!within_memory_window(Some("/root/a"), "/other/branch", 1));
+
+        fc.put_with_policy("/root/a/sub/deep", e, false, SourceKind::Local, 100, true, 1.0, false);
+        assert!(!fc.contains(Path::new("/root/a/sub/deep")), "must skip RAM when outside memoryDepth window");
+        let dirty = fc.take_all_dirty();
+        assert_eq!(dirty.len(), 1);
+        flush_items_to_disk(&disk_dir, &dirty, 64 * 1024 * 1024).unwrap();
+        assert!(read_disk_entry(&disk_dir, "/root/a/sub/deep", false, 300, 120).is_some());
     }
 }
