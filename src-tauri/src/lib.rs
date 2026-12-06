@@ -92,7 +92,12 @@ pub fn run() {
             // Only small JSON files are read before the window appears; the
             // index and drive list load on background threads.
             let session = Session::load(&paths.session);
-            fast_core::openwith::load_app_defaults(&paths.open_defaults);
+            {
+                let open_path = paths.open_defaults.clone();
+                let _ = std::thread::Builder::new().name("openwith-load".into()).spawn(move || {
+                    fast_core::openwith::load_app_defaults(&open_path);
+                });
+            }
             let budget = resources::compute(&settings.performance, &resources::snapshot());
             fast_core::proc::apply_process_priority(&settings.performance.process_priority, budget.intensity, false);
             if budget.intensity < 85 {
@@ -438,6 +443,7 @@ pub fn run() {
             commands::known_folders,
             commands::index_status,
             commands::index_memory_estimate,
+            commands::list_dir_frontier_warm,
             commands::reindex,
             commands::search,
             commands::analysis_snapshot,

@@ -126,24 +126,45 @@ fn scan_dir(path: &Path, ctx: &Ctx) -> Vec<Raw> {
     if ctx.stop() {
         return Vec::new();
     }
-    let Ok(rd) = fs::read_dir(path) else { return Vec::new() };
-    let mut out: Vec<Raw> = Vec::new();
-    for e in rd.filter_map(|e| e.ok()) {
-        let Ok(ft) = e.file_type() else { continue };
-        let name = e.file_name().to_string_lossy().into_owned();
-        // Never follow symlinks: avoids cycles and double counting.
-        let meta = e.metadata().ok();
-        let is_dir = ft.is_dir();
-        let hidden = crate::entry::is_hidden(&name, meta.as_ref());
-        let (size, mtime) = match &meta {
-            Some(m) => (
-                if is_dir { 0 } else { m.len() },
-                to_millis(m.modified()).map(|ms| ms / 1000).unwrap_or(0),
-            ),
-            None => (0, 0),
+    #[cfg(windows)]
+    let mut out: Vec<Raw> = {
+        let Ok(entries) = crate::entry::list_dir(path, true) else {
+            return Vec::new();
         };
-        out.push(Raw { name, is_dir, hidden, size, mtime, children: Vec::new() });
-    }
+        entries
+            .into_iter()
+            .map(|e| Raw {
+                name: e.name,
+                is_dir: e.is_dir,
+                hidden: e.is_hidden,
+                size: e.size,
+                mtime: e.modified.map(|ms| ms / 1000).unwrap_or(0),
+                children: Vec::new(),
+            })
+            .collect()
+    };
+    #[cfg(not(windows))]
+    let mut out: Vec<Raw> = {
+        let Ok(rd) = fs::read_dir(path) else { return Vec::new() };
+        let mut out: Vec<Raw> = Vec::new();
+        for e in rd.filter_map(|e| e.ok()) {
+            let Ok(ft) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            // Never follow symlinks: avoids cycles and double counting.
+            let meta = e.metadata().ok();
+            let is_dir = ft.is_dir();
+            let hidden = crate::entry::is_hidden(&name, meta.as_ref());
+            let (size, mtime) = match &meta {
+                Some(m) => (
+                    if is_dir { 0 } else { m.len() },
+                    to_millis(m.modified()).map(|ms| ms / 1000).unwrap_or(0),
+                ),
+                None => (0, 0),
+            };
+            out.push(Raw { name, is_dir, hidden, size, mtime, children: Vec::new() });
+        }
+        out
+    };
     ctx.count.fetch_add(out.len(), Ordering::Relaxed);
     if let Some(p) = ctx.opts.progress {
         p.fetch_add(out.len(), Ordering::Relaxed);
@@ -203,21 +224,34 @@ impl Index {
     fn push(&mut self, parent: u32, name: &str, flags: u8, size: u64, mtime: i64) -> u32 {
         // Names longer than u16::MAX bytes cannot exist on supported filesystems.
         let name = if name.len() > u16::MAX as usize { &name[..floor_boundary(name, u16::MAX as usize)] } else { name };
-        let lower = name.to_lowercase();
-        let lower = if lower.len() > u16::MAX as usize { &lower[..floor_boundary(&lower, u16::MAX as usize)] } else { &lower[..] };
+        let lower_off = self.lower.len() as u32;
+        let lower_len = if name.is_ascii() {
+            self.lower.extend_from_slice(name.as_bytes());
+            let slice = &mut self.lower[lower_off as usize..];
+            slice.make_ascii_lowercase();
+            slice.len() as u16
+        } else {
+            let lower = name.to_lowercase();
+            let lower = if lower.len() > u16::MAX as usize {
+                &lower[..floor_boundary(&lower, u16::MAX as usize)]
+            } else {
+                &lower[..]
+            };
+            self.lower.extend_from_slice(lower.as_bytes());
+            lower.len() as u16
+        };
         let id = self.nodes.len() as u32;
         self.nodes.push(Node {
             parent,
             name_off: self.names.len() as u32,
-            lower_off: self.lower.len() as u32,
+            lower_off,
             name_len: name.len() as u16,
-            lower_len: lower.len() as u16,
+            lower_len,
             flags,
             size,
             mtime,
         });
         self.names.push_str(name);
-        self.lower.extend_from_slice(lower.as_bytes());
         self.lower.push(SEP);
         id
     }
@@ -573,20 +607,268 @@ impl Index {
     }
 
     pub fn save(&self, file: &Path) -> Result<()> {
+        use std::io::Write;
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir).map_err(|e| CoreError::io(dir, e))?;
         }
         let tmp = file.with_extension("tmp");
         let f = fs::File::create(&tmp).map_err(|e| CoreError::io(&tmp, e))?;
-        bincode::serialize_into(std::io::BufWriter::new(f), self)
-            .map_err(|e| CoreError::Invalid(format!("index save failed: {e}")))?;
+        let mut w = std::io::BufWriter::with_capacity(256 * 1024, f);
+        let write_err = |e: std::io::Error| CoreError::Invalid(format!("index save failed: {e}"));
+        w.write_all(FASTIDX_MAGIC).map_err(write_err)?;
+        w.write_all(&self.built_at.to_le_bytes()).map_err(write_err)?;
+        w.write_all(&[u8::from(self.truncated)]).map_err(write_err)?;
+        w.write_all(&(self.roots.len() as u32).to_le_bytes()).map_err(write_err)?;
+        w.write_all(&(self.nodes.len() as u64).to_le_bytes()).map_err(write_err)?;
+        w.write_all(&(self.names.len() as u64).to_le_bytes()).map_err(write_err)?;
+        w.write_all(&(self.lower.len() as u64).to_le_bytes()).map_err(write_err)?;
+        for &r in &self.roots {
+            w.write_all(&r.to_le_bytes()).map_err(write_err)?;
+        }
+        w.write_all(&self.lower).map_err(write_err)?;
+        w.write_all(self.names.as_bytes()).map_err(write_err)?;
+        let mut rec = [0u8; DISK_NODE_BYTES];
+        for n in &self.nodes {
+            encode_disk_node(n, &mut rec);
+            w.write_all(&rec).map_err(write_err)?;
+        }
+        w.flush().map_err(write_err)?;
+        drop(w);
         fs::rename(&tmp, file).map_err(|e| CoreError::io(file, e))
     }
 
     pub fn load(file: &Path) -> Result<Index> {
-        let f = fs::File::open(file).map_err(|e| CoreError::io(file, e))?;
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = fs::File::open(file).map_err(|e| CoreError::io(file, e))?;
+        let mut magic = [0u8; 8];
+        if f.read_exact(&mut magic).is_ok() && &magic == FASTIDX_MAGIC {
+            let hdr = read_fastidx_header(&mut f, magic)?;
+            let mut roots = Vec::with_capacity(hdr.roots_len);
+            let mut root_buf = vec![0u8; hdr.roots_len * 4];
+            f.read_exact(&mut root_buf).map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))?;
+            for c in root_buf.chunks_exact(4) {
+                roots.push(u32::from_le_bytes(c.try_into().unwrap()));
+            }
+            let mut lower = vec![0u8; hdr.lower_len as usize];
+            f.read_exact(&mut lower).map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))?;
+            let mut name_bytes = vec![0u8; hdr.names_len as usize];
+            f.read_exact(&mut name_bytes).map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))?;
+            let names = String::from_utf8(name_bytes)
+                .map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))?;
+            let mut raw_nodes = vec![0u8; (hdr.nodes_len as usize) * DISK_NODE_BYTES];
+            f.read_exact(&mut raw_nodes).map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))?;
+            let mut nodes = Vec::with_capacity(hdr.nodes_len as usize);
+            for rec in raw_nodes.chunks_exact(DISK_NODE_BYTES) {
+                nodes.push(decode_disk_node(rec));
+            }
+            return Ok(Index {
+                nodes,
+                names,
+                lower,
+                roots,
+                truncated: hdr.truncated,
+                built_at: hdr.built_at,
+            });
+        }
+        f.seek(SeekFrom::Start(0)).map_err(|e| CoreError::io(file, e))?;
         bincode::deserialize_from(std::io::BufReader::new(f))
             .map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))
+    }
+}
+
+pub(crate) const FASTIDX_MAGIC: &[u8; 8] = b"FASTIDX2";
+pub(crate) const FASTIDX_HDR_LEN: u64 = 45;
+pub(crate) const DISK_NODE_BYTES: usize = 33;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FastIdxHeader {
+    pub built_at: i64,
+    pub truncated: bool,
+    pub roots_len: usize,
+    pub nodes_len: u64,
+    pub names_len: u64,
+    pub lower_len: u64,
+}
+
+impl FastIdxHeader {
+    pub fn roots_offset(&self) -> u64 {
+        FASTIDX_HDR_LEN
+    }
+    pub fn lower_offset(&self) -> u64 {
+        self.roots_offset() + (self.roots_len as u64) * 4
+    }
+    pub fn names_offset(&self) -> u64 {
+        self.lower_offset() + self.lower_len
+    }
+    pub fn nodes_offset(&self) -> u64 {
+        self.names_offset() + self.names_len
+    }
+}
+
+fn read_fastidx_header(f: &mut fs::File, magic: [u8; 8]) -> Result<FastIdxHeader> {
+    use std::io::Read;
+    if &magic != FASTIDX_MAGIC {
+        return Err(CoreError::Invalid("not FASTIDX2".into()));
+    }
+    let mut buf = [0u8; 37];
+    f.read_exact(&mut buf)
+        .map_err(|e| CoreError::Invalid(format!("index header read failed: {e}")))?;
+    Ok(FastIdxHeader {
+        built_at: i64::from_le_bytes(buf[0..8].try_into().unwrap()),
+        truncated: buf[8] != 0,
+        roots_len: u32::from_le_bytes(buf[9..13].try_into().unwrap()) as usize,
+        nodes_len: u64::from_le_bytes(buf[13..21].try_into().unwrap()),
+        names_len: u64::from_le_bytes(buf[21..29].try_into().unwrap()),
+        lower_len: u64::from_le_bytes(buf[29..37].try_into().unwrap()),
+    })
+}
+
+fn encode_disk_node(n: &Node, out: &mut [u8; DISK_NODE_BYTES]) {
+    out[0..4].copy_from_slice(&n.parent.to_le_bytes());
+    out[4..8].copy_from_slice(&n.name_off.to_le_bytes());
+    out[8..12].copy_from_slice(&n.lower_off.to_le_bytes());
+    out[12..14].copy_from_slice(&n.name_len.to_le_bytes());
+    out[14..16].copy_from_slice(&n.lower_len.to_le_bytes());
+    out[16] = n.flags;
+    out[17..25].copy_from_slice(&n.size.to_le_bytes());
+    out[25..33].copy_from_slice(&n.mtime.to_le_bytes());
+}
+
+fn decode_disk_node(b: &[u8]) -> Node {
+    Node {
+        parent: u32::from_le_bytes(b[0..4].try_into().unwrap()),
+        name_off: u32::from_le_bytes(b[4..8].try_into().unwrap()),
+        lower_off: u32::from_le_bytes(b[8..12].try_into().unwrap()),
+        name_len: u16::from_le_bytes(b[12..14].try_into().unwrap()),
+        lower_len: u16::from_le_bytes(b[14..16].try_into().unwrap()),
+        flags: b[16],
+        size: u64::from_le_bytes(b[17..25].try_into().unwrap()),
+        mtime: i64::from_le_bytes(b[25..33].try_into().unwrap()),
+    }
+}
+
+/// Low-memory reader over a `FASTIDX2` disk index file (~2 MB buffer, zero full-drive RAM retention).
+pub(crate) struct DiskIndexReader {
+    file: fs::File,
+    pub hdr: FastIdxHeader,
+    pub roots: Vec<u32>,
+}
+
+impl DiskIndexReader {
+    pub fn open(path: &Path) -> Result<Option<Self>> {
+        use std::io::Read;
+        let mut f = fs::File::open(path).map_err(|e| CoreError::io(path, e))?;
+        let mut magic = [0u8; 8];
+        if f.read_exact(&mut magic).is_err() || &magic != FASTIDX_MAGIC {
+            return Ok(None);
+        }
+        let hdr = read_fastidx_header(&mut f, magic)?;
+        let mut root_buf = vec![0u8; hdr.roots_len * 4];
+        f.read_exact(&mut root_buf)
+            .map_err(|e| CoreError::Invalid(format!("index roots read failed: {e}")))?;
+        let roots = root_buf
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        Ok(Some(DiskIndexReader { file: f, hdr, roots }))
+    }
+
+    pub fn read_node(&mut self, id: u32) -> Option<Node> {
+        use std::io::{Read, Seek, SeekFrom};
+        if (id as u64) >= self.hdr.nodes_len {
+            return None;
+        }
+        let off = self.hdr.nodes_offset() + (id as u64) * (DISK_NODE_BYTES as u64);
+        self.file.seek(SeekFrom::Start(off)).ok()?;
+        let mut rec = [0u8; DISK_NODE_BYTES];
+        self.file.read_exact(&mut rec).ok()?;
+        Some(decode_disk_node(&rec))
+    }
+
+    pub fn node_at_lower_offset(&mut self, target_off: usize, lo_hint: u32) -> Option<(u32, Node)> {
+        let total = self.hdr.nodes_len as u32;
+        if total == 0 {
+            return None;
+        }
+        // Fast local check right after `lo_hint` (sequential hits cluster near each other).
+        if lo_hint < total {
+            let n0 = self.read_node(lo_hint)?;
+            if target_off >= n0.lower_off as usize && target_off < n0.lower_off as usize + n0.lower_len as usize {
+                return Some((lo_hint, n0));
+            }
+            if lo_hint + 1 < total {
+                let n1 = self.read_node(lo_hint + 1)?;
+                if target_off >= n1.lower_off as usize && target_off < n1.lower_off as usize + n1.lower_len as usize {
+                    return Some((lo_hint + 1, n1));
+                }
+            }
+        }
+        let (mut lo, mut hi) = (lo_hint.min(total - 1), total);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            let nm = self.read_node(mid)?;
+            if nm.lower_off as usize <= target_off {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let n = self.read_node(lo)?;
+        Some((lo, n))
+    }
+
+    pub fn read_name(&mut self, n: &Node) -> Option<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let off = self.hdr.names_offset() + n.name_off as u64;
+        self.file.seek(SeekFrom::Start(off)).ok()?;
+        let mut buf = vec![0u8; n.name_len as usize];
+        self.file.read_exact(&mut buf).ok()?;
+        String::from_utf8(buf).ok()
+    }
+
+    pub fn path_and_name_cached(&mut self, id: u32, dir_cache: &mut std::collections::HashMap<u32, PathBuf>) -> Option<(PathBuf, String)> {
+        let leaf_node = self.read_node(id)?;
+        let leaf = self.read_name(&leaf_node)?;
+        let parent_id = leaf_node.parent;
+        if parent_id == NO_PARENT {
+            return Some((PathBuf::from(&leaf), leaf));
+        }
+        let mut chain: Vec<(u32, String)> = Vec::new();
+        let mut cur = parent_id;
+        let base_path = loop {
+            if let Some(p) = dir_cache.get(&cur) {
+                break p.clone();
+            }
+            let n = self.read_node(cur)?;
+            let name = self.read_name(&n)?;
+            chain.push((cur, name));
+            if n.parent == NO_PARENT {
+                let (_, root_name) = chain.pop().unwrap();
+                let root_pb = PathBuf::from(root_name);
+                dir_cache.insert(cur, root_pb.clone());
+                break root_pb;
+            }
+            cur = n.parent;
+        };
+        let mut running = base_path;
+        for (cid, cname) in chain.into_iter().rev() {
+            running.push(&cname);
+            dir_cache.insert(cid, running.clone());
+        }
+        running.push(&leaf);
+        Some((running, leaf))
+    }
+
+    pub fn read_lower_slice(&mut self, rel_off: u64, dst: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.file.seek(SeekFrom::Start(self.hdr.lower_offset() + rel_off))?;
+        self.file.read(dst)
+    }
+
+    pub(crate) fn lower_slice_from_node<'a>(n: &Node, base_off: u64, chunk: &'a [u8]) -> Option<&'a [u8]> {
+        let start = (n.lower_off as u64).checked_sub(base_off)? as usize;
+        let end = start + n.lower_len as usize;
+        chunk.get(start..end)
     }
 }
 

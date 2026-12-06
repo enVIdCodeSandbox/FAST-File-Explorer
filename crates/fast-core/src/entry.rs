@@ -36,6 +36,18 @@ pub struct ListProgress {
 const PARALLEL_THRESHOLD: usize = 512;
 
 pub fn list_dir(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
+    #[cfg(windows)]
+    {
+        list_dir_win32(path, show_hidden)
+    }
+    #[cfg(not(windows))]
+    {
+        list_dir_stdlib(path, show_hidden)
+    }
+}
+
+#[doc(hidden)]
+pub fn list_dir_stdlib(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
     let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
     let raw: Vec<fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
 
@@ -45,6 +57,115 @@ pub fn list_dir(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
         raw.iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
     };
     Ok(entries)
+}
+
+#[cfg(windows)]
+fn filetime_to_unix_ms(lo: u32, hi: u32) -> Option<i64> {
+    let ticks = ((hi as u64) << 32) | (lo as u64);
+    const WINDOWS_TO_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+    if ticks <= WINDOWS_TO_UNIX_EPOCH_100NS {
+        return None;
+    }
+    Some(((ticks - WINDOWS_TO_UNIX_EPOCH_100NS) / 10_000) as i64)
+}
+
+#[cfg(windows)]
+fn utf16_name_is_dot_or_dotdot(buf: &[u16]) -> bool {
+    const DOT: u16 = b'.' as u16;
+    (buf[0] == DOT && buf[1] == 0) || (buf[0] == DOT && buf[1] == DOT && buf[2] == 0)
+}
+
+#[cfg(windows)]
+fn entry_from_find_data(data: &windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW, show_hidden: bool) -> Option<FileEntry> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    if utf16_name_is_dot_or_dotdot(&data.cFileName) {
+        return None;
+    }
+    let attrs = data.dwFileAttributes;
+    let is_hidden = attrs & FILE_ATTRIBUTE_HIDDEN != 0;
+    if is_hidden && !show_hidden {
+        return None;
+    }
+    let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let is_symlink = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let end = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
+    let name = String::from_utf16_lossy(&data.cFileName[..end]);
+    let size = if is_dir {
+        0
+    } else {
+        ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64)
+    };
+    let modified = filetime_to_unix_ms(data.ftLastWriteTime.dwLowDateTime, data.ftLastWriteTime.dwHighDateTime);
+    let created = filetime_to_unix_ms(data.ftCreationTime.dwLowDateTime, data.ftCreationTime.dwHighDateTime);
+    Some(FileEntry { name, is_dir, is_symlink, is_hidden, size, modified, created })
+}
+
+#[cfg(windows)]
+fn open_find_ex(path: &Path) -> Result<Option<(windows_sys::Win32::Foundation::HANDLE, windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW)>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
+    };
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.last().copied() != Some(b'\\' as u16) && wide.last().copied() != Some(b'/' as u16) {
+        wide.push(b'\\' as u16);
+    }
+    wide.push(b'*' as u16);
+    wide.push(0);
+
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    let handle = unsafe {
+        FindFirstFileExW(
+            wide.as_ptr(),
+            FindExInfoBasic,
+            &mut data as *mut _ as *mut _,
+            FindExSearchNameMatch,
+            std::ptr::null_mut(),
+            FIND_FIRST_EX_LARGE_FETCH,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        let err = std::io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(2) | Some(18)) && path.is_dir() {
+            return Ok(None);
+        }
+        return Err(CoreError::io(path, err));
+    }
+    Ok(Some((handle, data)))
+}
+
+#[cfg(windows)]
+struct FindCloseGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for FindCloseGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Storage::FileSystem::FindClose(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn list_dir_win32(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
+    use windows_sys::Win32::Storage::FileSystem::FindNextFileW;
+    let Some((handle, mut data)) = open_find_ex(path)? else {
+        return Ok(Vec::new());
+    };
+    let _guard = FindCloseGuard(handle);
+    let mut out = Vec::with_capacity(64);
+    loop {
+        if let Some(entry) = entry_from_find_data(&data, show_hidden) {
+            out.push(entry);
+        }
+        if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// As [`list_dir`], but hands over what is ready as it goes: `sink` gets each batch of new
@@ -71,43 +192,102 @@ pub fn list_dir_streaming_with(
     parallel_threshold: usize,
     sink: &mut dyn FnMut(&[FileEntry], ListProgress),
 ) -> Result<Vec<FileEntry>> {
-    use std::sync::atomic::Ordering;
-    let mut rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
-    let mut all: Vec<FileEntry> = Vec::new();
-    let max_chunk = max_chunk.max(64);
-    let parallel_threshold = parallel_threshold.max(32);
-    let (mut done, mut chunk_limit) = (0usize, 64usize.min(max_chunk));
-    let mut raw_batch: Vec<fs::DirEntry> = Vec::with_capacity(chunk_limit);
+    #[cfg(windows)]
+    {
+        let _ = parallel_threshold;
+        list_dir_streaming_win32(path, show_hidden, cancel, max_chunk, sink)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::sync::atomic::Ordering;
+        let mut rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
+        let mut all: Vec<FileEntry> = Vec::new();
+        let max_chunk = max_chunk.max(64);
+        let parallel_threshold = parallel_threshold.max(32);
+        let (mut done, mut chunk_limit) = (0usize, 64usize.min(max_chunk));
+        let mut raw_batch: Vec<fs::DirEntry> = Vec::with_capacity(chunk_limit);
 
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(CoreError::Invalid("Cancelled.".into()));
-        }
-        raw_batch.clear();
-        for res in rd.by_ref() {
+        loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(CoreError::Invalid("Cancelled.".into()));
             }
-            if let Ok(de) = res {
-                raw_batch.push(de);
-                if raw_batch.len() >= chunk_limit {
-                    break;
+            raw_batch.clear();
+            for res in rd.by_ref() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(CoreError::Invalid("Cancelled.".into()));
+                }
+                if let Ok(de) = res {
+                    raw_batch.push(de);
+                    if raw_batch.len() >= chunk_limit {
+                        break;
+                    }
                 }
             }
+            if raw_batch.is_empty() {
+                break;
+            }
+            let converted: Vec<FileEntry> = if raw_batch.len() >= parallel_threshold {
+                raw_batch.par_iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
+            } else {
+                raw_batch.iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
+            };
+            done += raw_batch.len();
+            sink(&converted, ListProgress { done, total: 0, restart: false });
+            all.extend(converted);
+            if raw_batch.len() < chunk_limit {
+                break;
+            }
+            chunk_limit = (chunk_limit * 2).min(max_chunk);
         }
-        if raw_batch.is_empty() {
-            break;
+        Ok(all)
+    }
+}
+
+#[cfg(windows)]
+fn list_dir_streaming_win32(
+    path: &Path,
+    show_hidden: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+    max_chunk: usize,
+    sink: &mut dyn FnMut(&[FileEntry], ListProgress),
+) -> Result<Vec<FileEntry>> {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Storage::FileSystem::FindNextFileW;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CoreError::Invalid("Cancelled.".into()));
+    }
+    let Some((handle, mut data)) = open_find_ex(path)? else {
+        return Ok(Vec::new());
+    };
+    let _guard = FindCloseGuard(handle);
+    let max_chunk = max_chunk.max(64);
+    let mut chunk_limit = 64usize.min(max_chunk);
+    let mut chunk = Vec::with_capacity(chunk_limit);
+    let mut all = Vec::with_capacity(64);
+    let mut done = 0usize;
+    let mut more = true;
+
+    while more {
+        chunk.clear();
+        while chunk.len() < chunk_limit {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CoreError::Invalid("Cancelled.".into()));
+            }
+            let is_dot = utf16_name_is_dot_or_dotdot(&data.cFileName);
+            if !is_dot {
+                done += 1;
+                if let Some(entry) = entry_from_find_data(&data, show_hidden) {
+                    chunk.push(entry);
+                }
+            }
+            if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+                more = false;
+                break;
+            }
         }
-        let converted: Vec<FileEntry> = if raw_batch.len() >= parallel_threshold {
-            raw_batch.par_iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
-        } else {
-            raw_batch.iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
-        };
-        done += raw_batch.len();
-        sink(&converted, ListProgress { done, total: 0, restart: false });
-        all.extend(converted);
-        if raw_batch.len() < chunk_limit {
-            break;
+        if !chunk.is_empty() {
+            sink(&chunk, ListProgress { done, total: 0, restart: false });
+            all.extend(chunk.iter().cloned());
         }
         chunk_limit = (chunk_limit * 2).min(max_chunk);
     }

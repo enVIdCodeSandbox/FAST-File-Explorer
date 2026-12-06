@@ -266,6 +266,192 @@ impl Index {
             })
             .collect()
     }
+
+    /// Search a saved disk index file (`FASTIDX2` or legacy `.bin`) using <= ~2 MB temporary memory
+    /// instead of deserializing an entire drive into RAM.
+    pub fn search_disk(
+        file: &Path,
+        q: &Query,
+        scope: Option<&Path>,
+        include_hidden: bool,
+        limit: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> crate::Result<(Vec<Hit>, usize, bool)> {
+        use std::sync::atomic::Ordering;
+        if q.is_empty() {
+            return Ok((Vec::new(), 0, false));
+        }
+        let Some(mut reader) = crate::index::DiskIndexReader::open(file)? else {
+            let idx = Index::load(file)?;
+            let total = idx.len();
+            let covered = scope.is_none_or(|sp| idx.covers(sp));
+            let hits = if covered { idx.search(q, scope, include_hidden, limit) } else { Vec::new() };
+            return Ok((hits, total, covered));
+        };
+
+        let total_nodes = reader.hdr.nodes_len as usize;
+        if total_nodes == 0 {
+            return Ok((Vec::new(), 0, false));
+        }
+        if let Some(sp) = scope {
+            let sp_str = sp.to_string_lossy();
+            let mut covers_scope = false;
+            let roots = reader.roots.clone();
+            for r in roots {
+                if let Some(rn) = reader.read_node(r).and_then(|n| reader.read_name(&n)) {
+                    if crate::cachepolicy::is_under(sp, &rn) {
+                        covers_scope = true;
+                        break;
+                    }
+                }
+            }
+            if !covers_scope {
+                return Ok((Vec::new(), total_nodes, false));
+            }
+            let _ = sp_str;
+        }
+
+        const CHUNK_CAP: usize = 2 * 1024 * 1024;
+        let lower_len = reader.hdr.lower_len;
+        let anchor = q.terms.iter().max_by_key(|t| t.len());
+        let anchor_bytes = anchor.map(|a| a.as_bytes());
+        let finder = anchor_bytes.map(memmem::Finder::new);
+
+        let mut scored: Vec<(u32, u32, u16)> = Vec::new(); // (score, id, lower_len_hint)
+        let mut buf: Vec<u8> = vec![0u8; CHUNK_CAP];
+        let mut carry_len = 0usize;
+        let mut file_rel_off = 0u64;
+        let mut cur_id = 0u32;
+        let mut lo_hint = 0u32;
+
+        while file_rel_off < lower_len && scored.len() < MAX_CANDIDATES {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok((Vec::new(), total_nodes, true));
+            }
+            let to_read = ((lower_len - file_rel_off) as usize).min(CHUNK_CAP - carry_len);
+            if to_read == 0 {
+                break;
+            }
+            let n = reader
+                .read_lower_slice(file_rel_off, &mut buf[carry_len..carry_len + to_read])
+                .map_err(|e| crate::CoreError::io(file, e))?;
+            if n == 0 {
+                break;
+            }
+            let valid = carry_len + n;
+            let at_eof = file_rel_off + (n as u64) >= lower_len;
+            let proc_end = if at_eof {
+                valid
+            } else if let Some(last_sep) = memchr::memrchr(SEP, &buf[..valid]) {
+                last_sep + 1
+            } else {
+                valid
+            };
+            let chunk = &buf[..proc_end];
+            let chunk_base_off = file_rel_off.saturating_sub(carry_len as u64);
+
+            if let Some(ref fnd) = finder {
+                let mut last_id = u32::MAX;
+                for pos in fnd.find_iter(chunk) {
+                    let abs_off = chunk_base_off as usize + pos;
+                    let Some((id, node)) = reader.node_at_lower_offset(abs_off, lo_hint) else { continue };
+                    lo_hint = id;
+                    if id == last_id {
+                        continue;
+                    }
+                    last_id = id;
+                    if node.parent == crate::index::NO_PARENT {
+                        continue;
+                    }
+                    if !include_hidden && node.is_hidden() {
+                        continue;
+                    }
+                    let Some(name_bytes) = crate::index::DiskIndexReader::lower_slice_from_node(&node, chunk_base_off, chunk) else {
+                        continue;
+                    };
+                    if !q.matches_name(name_bytes, node.is_dir(), node.size) {
+                        continue;
+                    }
+                    scored.push((score(name_bytes, anchor_bytes), id, name_bytes.len() as u16));
+                    if scored.len() >= MAX_CANDIDATES {
+                        break;
+                    }
+                }
+            } else {
+                let mut entry_start = 0usize;
+                for sep_pos in memchr::memchr_iter(SEP, chunk) {
+                    let name_bytes = &chunk[entry_start..sep_pos];
+                    let id = cur_id;
+                    cur_id = cur_id.saturating_add(1);
+                    entry_start = sep_pos + 1;
+                    if !q.matches_name(name_bytes, true, u64::MAX)
+                        && !q.matches_name(name_bytes, false, 0)
+                    {
+                        // Fast reject when neither file nor dir could possibly pass string/ext/glob filters.
+                        if q.want_dir.is_none() && q.min_size.is_none() && q.max_size.is_none() {
+                            continue;
+                        }
+                    }
+                    if let Some(node) = reader.read_node(id) {
+                        if node.parent != crate::index::NO_PARENT
+                            && (include_hidden || !node.is_hidden())
+                            && q.matches_name(name_bytes, node.is_dir(), node.size)
+                        {
+                            scored.push((score(name_bytes, anchor_bytes), id, name_bytes.len() as u16));
+                            if scored.len() >= MAX_CANDIDATES {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            file_rel_off += n as u64;
+            let rem = valid - proc_end;
+            if rem > 0 {
+                buf.copy_within(proc_end..valid, 0);
+            }
+            carry_len = rem;
+        }
+
+        // Resolve scoped paths (if any) and materialize the top `limit` hits cleanly with ancestor path cache.
+        let mut dir_cache = std::collections::HashMap::new();
+        scored.sort_unstable_by(|&(sa, ida, la), &(sb, idb, lb)| {
+            sb.cmp(&sa).then_with(|| la.cmp(&lb)).then_with(|| ida.cmp(&idb))
+        });
+        let scope_str = scope.map(|s| s.to_string_lossy().into_owned());
+        let mut hits = Vec::with_capacity(limit.min(scored.len()));
+        for (sc, id, _) in scored {
+            let Some(node) = reader.read_node(id) else { continue };
+            let Some((full_pb, leaf_name)) = reader.path_and_name_cached(id, &mut dir_cache) else { continue };
+            if let Some(ref sc_str) = scope_str {
+                if !crate::cachepolicy::is_under(&full_pb, sc_str)
+                    || crate::cachepolicy::is_under(scope.unwrap(), &full_pb.to_string_lossy())
+                {
+                    continue;
+                }
+            }
+            hits.push(Hit {
+                path: full_pb.to_string_lossy().into_owned(),
+                name: leaf_name,
+                is_dir: node.is_dir(),
+                size: node.size,
+                modified: node.mtime * 1000,
+                score: sc,
+            });
+            if limit > 0 && hits.len() >= limit && scope.is_some() {
+                break;
+            }
+            if limit > 0 && hits.len() >= limit && scope.is_none() {
+                break;
+            }
+        }
+        hits.sort_by(rank);
+        if limit > 0 {
+            hits.truncate(limit);
+        }
+        Ok((hits, total_nodes, true))
+    }
 }
 
 /// Settings for [`live_search`].
@@ -479,5 +665,30 @@ mod tests {
         // A cancelled search stops at once.
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(live_search(d.path(), &Query::parse("report"), &opts, |_, _| panic!("no results after cancel")), 0);
+    }
+
+    #[test]
+    fn fastidx2_disk_search_matches_ram_search() {
+        let d = sample_tree();
+        let store = tempfile::tempdir().unwrap();
+        let file = store.path().join("idx.bin");
+        let idx = Index::scan(&[d.path().to_path_buf()], &ScanOptions::default());
+        idx.save(&file).unwrap();
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let q1 = Query::parse("REPORT");
+        let (disk_hits, n, covered) = Index::search_disk(&file, &q1, None, true, 50, &cancel).unwrap();
+        assert!(covered);
+        assert_eq!(n, idx.len());
+        assert_eq!(names(&disk_hits), names(&idx.search(&q1, None, true, 50)));
+
+        let q2 = Query::parse("ext:pdf size:>4000");
+        let (disk_ext, _, _) = Index::search_disk(&file, &q2, None, true, 50, &cancel).unwrap();
+        assert_eq!(names(&disk_ext), vec!["q2-report.pdf"]);
+
+        let scope = d.path().join("photos");
+        let (scoped, _, cov_scope) = Index::search_disk(&file, &Query::parse("*.JPG"), Some(&scope), true, 50, &cancel).unwrap();
+        assert!(cov_scope);
+        assert_eq!(names(&scoped), vec!["Beach.JPG"]);
     }
 }

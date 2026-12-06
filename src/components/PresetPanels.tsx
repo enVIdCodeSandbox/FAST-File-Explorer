@@ -30,6 +30,7 @@ import { clearFolderFillCache } from "../util/folderFill";
 import { forgetSniffed } from "../util/sniffCache";
 import { clearOpenerCache } from "../util/opener";
 import { clearSessionSizes } from "./FileView";
+import { clearInstantListingCache } from "../util/instantListingCache";
 
 const systemDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
 
@@ -392,6 +393,7 @@ export function ResourcesPanel() {
       forgetSniffed();
       clearOpenerCache();
       clearSessionSizes();
+      clearInstantListingCache();
       useStore.getState().trimMemory("all");
       const [before, after] = await api.compactMemory();
       const refreshed = await api.resourceUsage().catch(() => null);

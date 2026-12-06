@@ -1058,6 +1058,7 @@ export const api = {
   /** With a ticket, the folder's items also arrive as `dir-chunk` events while it is read. */
   listDir: (path: string, ticket?: number, refresh?: boolean) => invoke<Listing>("list_dir", { path, ticket, refresh }),
   listDirCancel: (ticket: number) => invoke<void>("list_dir_cancel", { ticket }),
+  listDirFrontierWarm: (path: string, maxChildren = 12) => invoke<Listing[]>("list_dir_frontier_warm", { path, maxChildren }),
   remoteConnect: (server: Server, path?: string, saveLogin?: boolean, savePassphrase?: boolean) =>
     invoke<string>("remote_connect", { server, path: path ?? null, saveLogin: saveLogin ?? null, savePassphrase: savePassphrase ?? null }),
   remoteDisconnect: (location: string) => invoke<void>("remote_disconnect", { location }),

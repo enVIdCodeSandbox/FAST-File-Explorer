@@ -39,6 +39,7 @@ import { applyColumnFilters, columnFacets } from "../util/columnFilter";
 import { columnsPerFolder } from "../folderViews";
 import { ColumnFilter } from "./ColumnFilter";
 import { pruneThumbsOutsideFrontier } from "../util/thumbQueue";
+import { peekInstantListing, putInstantListing, putInstantListingsBatch, saveBootListing } from "../util/instantListingCache";
 import { adv } from "../settings/advanced";
 import { closestIndex, nextText } from "../util/typeFind";
 import { taskFromSelection } from "./tasksUtil";
@@ -150,8 +151,8 @@ export function FileView({ path }: { path: string }) {
   const selecting = useStore((s) => s.selecting);
   const setSelecting = (on: boolean) => useStore.setState({ selecting: on });
 
-  const [listing, setListingRaw] = useState<Listing | null>(null);
-  const listingRef = useRef<Listing | null>(null);
+  const [listing, setListingRaw] = useState<Listing | null>(() => peekInstantListing(path, settings.general.showHidden));
+  const listingRef = useRef<Listing | null>(listing);
   const partialStreamRef = useRef(false);
   const setListing = useCallback((updater: Listing | null | ((prev: Listing | null) => Listing | null)) => {
     setListingRaw((prev) => {
@@ -160,6 +161,7 @@ export function FileView({ path }: { path: string }) {
       return next;
     });
   }, []);
+  const instantHit = peekInstantListing(path, settings.general.showHidden);
   const [error, setError] = useState<string | null>(null);
   const [focusName, setFocusName] = useState<string | null>(null);
   const [selState, setSelState] = useState<{ dir: string; names: Set<string> }>(() => ({
@@ -217,6 +219,10 @@ export function FileView({ path }: { path: string }) {
   const asked = useRef(new Set<string>());
   const applyReconciledListing = useCallback(
     (incoming: Listing) => {
+      putInstantListing(incoming, settings.general.showHidden);
+      if (useStore.getState().tabs.find((t) => t.id === useStore.getState().activeTab)?.location === incoming.path) {
+        saveBootListing(incoming, settings.general.showHidden);
+      }
       setListing((prev) => {
         const res = reconcileListing(prev, incoming);
         if (res.listing === prev) return prev;
@@ -241,7 +247,7 @@ export function FileView({ path }: { path: string }) {
         return res.listing;
       });
     },
-    [setListing],
+    [setListing, settings.general.showHidden],
   );
 
   // ---- Loading ------------------------------------------------------------
@@ -257,7 +263,11 @@ export function FileView({ path }: { path: string }) {
     seenForceRef.current[key] = forceVersion;
     const hiddenChanged = seenShowHiddenRef.current !== settings.general.showHidden;
     seenShowHiddenRef.current = settings.general.showHidden;
-    const isSameDirQuiet = !!listingRef.current && dirKey(listingRef.current.path) === key && !hiddenChanged;
+    const hotHit = !forceRefresh && !hiddenChanged ? peekInstantListing(path, settings.general.showHidden) : null;
+    if (hotHit && (!listingRef.current || dirKey(listingRef.current.path) !== key)) {
+      setListing(hotHit);
+    }
+    const isSameDirQuiet = ((!!listingRef.current && dirKey(listingRef.current.path) === key) || !!hotHit) && !hiddenChanged && !forceRefresh;
     const ticket = progressive && !isSameDirQuiet ? ++listTickets : undefined;
     setError(null);
     const startedAt = Date.now();
@@ -453,7 +463,27 @@ export function FileView({ path }: { path: string }) {
   // Leaving the folder view (to Settings, another page) ends select mode.
   useEffect(() => () => useStore.setState({ selecting: false }), []);
 
-  const current = listing && dirKey(listing.path) === key ? listing : null;
+  const current = (listing && dirKey(listing.path) === key ? listing : null) ?? instantHit;
+
+  // Warm parent & immediate subfolders into JS RAM right after paint so clicking any child switches in <5ms.
+  useEffect(() => {
+    if (!current || isRemote(current.path) || isArchiveLoc(current.path)) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      void api
+        .listDirFrontierWarm(current.path, 12)
+        .then((batch) => {
+          if (alive && batch.length > 0) {
+            putInstantListingsBatch(batch, settings.general.showHidden);
+          }
+        })
+        .catch(() => {});
+    }, 20);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [current?.path, settings.general.showHidden]);
 
   // ---- Folder sizes: measured in the background, shown as they arrive -----
   const wantSizes = adv<boolean>(settings, "files.folderSizes");

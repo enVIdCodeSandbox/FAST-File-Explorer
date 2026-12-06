@@ -2,6 +2,7 @@
 // transfer progress tick does not re-render the file list.
 import { isTooBig, stageRemote } from "./util/stageRemote";
 import { isMobileOs, openOutside } from "./util/native";
+import { evictInstantListing, hydrateBootListing, putInstantListing, trimInstantListingCache } from "./util/instantListingCache";
 import { create } from "zustand";
 import { emit } from "@tauri-apps/api/event";
 import {
@@ -815,6 +816,7 @@ export const useStore = create<State>((set, get) => ({
     if (!cached || !cached.settings.general.restoreSession || adv<boolean>(cached.settings, "startup.instant") === false) return false;
     const patch = startState(cached.settings, cached.session, cached.info, false);
     if (!patch) return false;
+    hydrateBootListing(cached.settings.general.showHidden);
     booted = true;
     bootTabs = JSON.stringify(patch.tabs);
     set({ ...patch, places: cached.places, servers: cached.servers });
@@ -1364,6 +1366,7 @@ export const useStore = create<State>((set, get) => ({
     }
   },
   applyDirUpdate: (listing) => {
+    putInstantListing(listing, get().settings?.general.showHidden ?? false);
     const key = dirKey(listing.path);
     const prev = get().dirPatch;
     const seq = (prev[key]?.seq ?? 0) + 1;
@@ -1387,7 +1390,10 @@ export const useStore = create<State>((set, get) => ({
       const d = dirKey(raw);
       if (!d) continue;
       dirVersion[d] = (dirVersion[d] ?? 0) + 1;
-      if (opts?.refresh) dirForceVersion[d] = (dirForceVersion[d] ?? 0) + 1;
+      if (opts?.refresh) {
+        dirForceVersion[d] = (dirForceVersion[d] ?? 0) + 1;
+        evictInstantListing(raw);
+      }
     }
     set({ dirVersion, ...(opts?.refresh ? { dirForceVersion } : {}) });
   },
@@ -1909,6 +1915,7 @@ export const useStore = create<State>((set, get) => ({
   clearNotices: () => set({ notices: [], unreadNotices: 0 }),
 
   trimMemory: (mode) => {
+    trimInstantListingCache(mode === "all" ? 0 : 16);
     const s = get();
     const open = new Set(s.tabs.map((t) => dirKey(t.location)));
     const nextDirVersion: Record<string, number> = {};

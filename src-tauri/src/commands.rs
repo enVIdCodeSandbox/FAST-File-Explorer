@@ -702,6 +702,101 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
     }
 }
 
+/// Return immediate parent + top immediate child directory listings in a single batched IPC call
+/// so frontend folder switching can paint in <5ms with zero IPC wait.
+#[tauri::command]
+pub async fn list_dir_frontier_warm(state: State<'_, Shared>, path: String, max_children: Option<usize>) -> CmdResult<Vec<Listing>> {
+    let st = state.inner().clone();
+    blocking(move || {
+        if fast_core::remote::is_remote(&path) || fast_core::browse::is_loc(&path) {
+            return Ok(Vec::new());
+        }
+        let settings = st.settings.read();
+        if !settings.performance.metadata_caching || !st.budget.read().prefetch {
+            return Ok(Vec::new());
+        }
+        let show_hidden = settings.general.show_hidden;
+        let depth = settings.advanced.get("cache.memoryDepth").and_then(|v| v.as_u64()).unwrap_or(1);
+        let everything = settings.advanced.get("cache.everythingInMemory").and_then(|v| v.as_bool()).unwrap_or(false);
+        drop(settings);
+        if depth == 0 && !everything {
+            return Ok(Vec::new());
+        }
+        let limit = max_children.unwrap_or(10).clamp(1, 16);
+        let now_u64 = now_secs().max(0) as u64;
+        let mut targets: Vec<PathBuf> = Vec::with_capacity(limit + 1);
+        let cur_p = Path::new(&path);
+        if let Some(parent) = cur_p.parent() {
+            if !parent.as_os_str().is_empty() && parent != cur_p {
+                targets.push(parent.to_path_buf());
+            }
+        }
+        // Gather immediate directory names cleanly without mutating listings.
+        let child_names: Vec<String> = if let Some((ram, _)) = st.listings.lock().get_ram(cur_p, show_hidden, now_u64) {
+            ram.iter()
+                .filter(|e| e.is_dir && !skip_speculative_dir(&e.name, show_hidden))
+                .take(limit)
+                .map(|e| e.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for name in child_names {
+            targets.push(cur_p.join(name));
+        }
+
+        let intensity = st.budget.read().intensity;
+        let started = Instant::now();
+        let mut out: Vec<Listing> = Vec::with_capacity(targets.len());
+        for t in targets {
+            if started.elapsed() > std::time::Duration::from_millis(25) {
+                break;
+            }
+            let ts = t.to_string_lossy().into_owned();
+            if guard(&st, &ts).is_err() || cache_off(&st, &t) || on_network(&st, &t) {
+                continue;
+            }
+            if let Some((ram, _)) = st.listings.lock().get_ram(&t, show_hidden, now_u64) {
+                out.push(listing_str(&ts, ram, true));
+                continue;
+            }
+            if let Some(idx_entries) = st.index.read().direct_children(&t, show_hidden) {
+                let entries = Arc::new(idx_entries);
+                let prio = listing_priority(&st, &ts, intensity, now_u64 as i64);
+                st.listings.lock().put_with_priority(
+                    &ts,
+                    entries.clone(),
+                    show_hidden,
+                    fast_core::foldercache::SourceKind::Local,
+                    now_u64,
+                    false,
+                    prio,
+                );
+                out.push(listing_str(&ts, entries, true));
+                continue;
+            }
+            if let Ok(raw) = entry::list_dir(&t, show_hidden) {
+                if raw.len() <= 2048 {
+                    let entries = Arc::new(raw);
+                    let prio = listing_priority(&st, &ts, intensity, now_u64 as i64);
+                    st.listings.lock().put_with_priority(
+                        &ts,
+                        entries.clone(),
+                        show_hidden,
+                        fast_core::foldercache::SourceKind::Local,
+                        now_u64,
+                        true,
+                        prio,
+                    );
+                    out.push(listing_str(&ts, entries, true));
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
 /// Record a navigation and return the folders most likely to be opened next.
 /// Their accessible frontier and top predicted targets are warmed lightly in the background.
 #[tauri::command]
@@ -2547,11 +2642,11 @@ pub async fn search(app: AppHandle, state: State<'_, Shared>, query: String, sco
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    if let Ok(idx) = Index::load(&pf) {
-                        base += idx.len();
-                        let scope_ref = scope_path.as_deref().filter(|sp| idx.covers(sp));
-                        if scope_path.is_none() || scope_ref.is_some() {
-                            let part_hits = idx.search(&q, scope_ref, include_hidden, limit);
+                    if let Ok((part_hits, total_entries, covered)) =
+                        Index::search_disk(&pf, &q, scope_path.as_deref(), include_hidden, limit, &cancel)
+                    {
+                        base += total_entries;
+                        if covered {
                             let filtered: Vec<Hit> = if st_live.locks.read().is_empty() {
                                 part_hits
                             } else {
@@ -2565,8 +2660,6 @@ pub async fn search(app: AppHandle, state: State<'_, Shared>, query: String, sco
                                 live_roots.push(sp.to_path_buf());
                             }
                         }
-                        drop(idx);
-                        fast_core::proc::trim_memory();
                     }
                 }
                 let opts = fast_core::search::LiveOptions {
