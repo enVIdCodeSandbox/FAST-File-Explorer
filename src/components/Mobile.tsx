@@ -229,7 +229,7 @@ function Browse({ chrome }: { chrome: PhoneChrome }) {
             <span className="m-item-icon" data-tint><Icon name="plus" size={22} /></span>
             <span className="m-item-text">
               <strong>Connect to a server</strong>
-              <span>FTP, SFTP or WebDAV</span>
+              <span>SMB, SFTP, FTP or WebDAV</span>
             </span>
           </button>
         </div>

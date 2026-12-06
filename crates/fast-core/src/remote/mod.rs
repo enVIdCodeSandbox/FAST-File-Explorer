@@ -13,6 +13,7 @@ mod http;
 pub mod mtp;
 pub mod proxy;
 mod sftp;
+mod smb;
 pub mod ssh;
 mod webdav;
 
@@ -29,6 +30,8 @@ pub enum Protocol {
     Ssh,
     /// WebDAV over HTTP or HTTPS.
     Dav,
+    /// SMB2/SMB3 file share (`smb://host/share`).
+    Smb,
     /// A phone, camera or player plugged in (see [`mtp`]); the host is the device's key.
     Mtp,
 }
@@ -40,6 +43,7 @@ impl Protocol {
             (Protocol::Sftp | Protocol::Ssh, _) => 22,
             (Protocol::Dav, false) => 80,
             (Protocol::Dav, true) => 443,
+            (Protocol::Smb, _) => 445,
             (Protocol::Mtp, _) => 0,
         }
     }
@@ -76,6 +80,7 @@ impl Server {
             (Protocol::Ssh, _) => "ssh",
             (Protocol::Dav, false) => "dav",
             (Protocol::Dav, true) => "davs",
+            (Protocol::Smb, _) => "smb",
             (Protocol::Mtp, _) => "mtp",
         };
         let user = if self.user.is_empty() { String::new() } else { format!("{}@", self.user) };
@@ -104,7 +109,7 @@ pub struct Location {
 
 /// Whether text is the address of something on a server.
 pub fn is_remote(s: &str) -> bool {
-    ["ftp://", "sftp://", "ssh://", "dav://", "davs://", "mtp://"].iter().any(|p| s.len() >= p.len() && s[..p.len()].eq_ignore_ascii_case(p))
+    ["ftp://", "sftp://", "ssh://", "smb://", "dav://", "davs://", "mtp://"].iter().any(|p| s.len() >= p.len() && s[..p.len()].eq_ignore_ascii_case(p))
 }
 
 /// Whether text is the address of something on a plugged-in device (a phone or camera).
@@ -122,6 +127,7 @@ impl Location {
             "ssh" => (Protocol::Ssh, false),
             "dav" => (Protocol::Dav, false),
             "davs" => (Protocol::Dav, true),
+            "smb" => (Protocol::Smb, false),
             "mtp" => (Protocol::Mtp, false),
             _ => return Err(bad()),
         };
@@ -323,6 +329,7 @@ pub fn connect(server: &Server, known_hosts: &Path) -> Result<Box<dyn Session>> 
         Protocol::Sftp => sftp::connect(server, known_hosts),
         Protocol::Ssh => ssh::connect(server, known_hosts),
         Protocol::Dav => webdav::connect(server),
+        Protocol::Smb => smb::connect(server),
         Protocol::Mtp => mtp::connect(&server.host),
     }
 }
@@ -664,6 +671,8 @@ mod tests {
         assert_eq!((l.port, l.path.as_str(), l.user.as_str()), (21, "/", ""));
         let l = Location::parse("davs://u@cloud.example.com/remote.php/dav/files/u/").unwrap();
         assert_eq!((l.protocol, l.tls, l.port, l.path.as_str()), (Protocol::Dav, true, 443, "/remote.php/dav/files/u"));
+        let l = Location::parse("smb://alice@nas.local/Media/Photos/").unwrap();
+        assert_eq!((l.protocol, l.user.as_str(), l.host.as_str(), l.port, l.path.as_str()), (Protocol::Smb, "alice", "nas.local", 445, "/Media/Photos"));
         assert!(Location::parse("http://example.com").is_err());
         assert!(Location::parse("sftp://").is_err());
         assert!(Location::parse("/just/a/path").is_err());
@@ -699,6 +708,7 @@ mod tests {
     fn recognizes_server_addresses_only() {
         assert!(is_remote("sftp://h/x"));
         assert!(is_remote("ssh://u@h/x"));
+        assert!(is_remote("smb://nas/share"));
         assert!(is_remote("FTP://h"));
         assert!(!is_remote("/home/x"));
         assert!(!is_remote("C:\\x"));

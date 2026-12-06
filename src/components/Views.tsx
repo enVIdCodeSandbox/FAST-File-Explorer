@@ -160,6 +160,7 @@ const SERVER_PROTOCOL_LABEL: Record<ServerProtocol, string> = {
   ssh: "SSH",
   ftp: "FTP",
   dav: "WebDAV",
+  smb: "SMB Share",
 };
 
 function Donut({ fraction }: { fraction: number }) {

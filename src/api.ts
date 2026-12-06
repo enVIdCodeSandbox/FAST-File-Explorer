@@ -531,7 +531,7 @@ export interface JobStats {
   samples: number;
 }
 
-export type ServerProtocol = "ftp" | "sftp" | "ssh" | "dav";
+export type ServerProtocol = "ftp" | "sftp" | "ssh" | "dav" | "smb";
 
 /** Everything needed to log in to a server. The password is never saved. */
 export interface Server {
