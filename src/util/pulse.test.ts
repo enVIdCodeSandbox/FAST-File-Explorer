@@ -1,13 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { nextPulse } from "./pulse";
 
-describe("a restartable animation", () => {
-  it("alternates names, so each trigger starts the animation again", () => {
-    const first = nextPulse(undefined);
-    const second = nextPulse(first);
-    const third = nextPulse(second);
-    expect(first).toBe("a");
-    expect(second).toBe("b");
-    expect(third).toBe("a");
+describe("nextPulse", () => {
+  it("alternates cleanly between pulse A and pulse B for back-to-back refreshes", () => {
+    expect(nextPulse(undefined)).toBe("a");
+    expect(nextPulse("a")).toBe("b");
+    expect(nextPulse("b")).toBe("a");
   });
 });

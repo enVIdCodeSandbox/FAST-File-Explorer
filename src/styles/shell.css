@@ -20,7 +20,8 @@
 :root[data-icons="thin"] { --icon-stroke: 1.1; }
 .icon { stroke-width: var(--icon-stroke); }
 
-:root[data-menu="glass"] .context-menu, :root[data-menu="glass"] .filter-panel { background: color-mix(in srgb, var(--surface-raised) 82%, transparent); backdrop-filter: blur(22px) saturate(1.4); }
+:root[data-menu="glass"] .filter-panel { background: color-mix(in srgb, var(--surface-raised) 82%, transparent); backdrop-filter: blur(22px) saturate(1.4); }
+:root[data-menu="glass"] .context-menu { background: color-mix(in srgb, var(--surface-raised) 92%, transparent); backdrop-filter: blur(8px) saturate(1.2); }
 :root[data-menu="flat"] .context-menu, :root[data-menu="flat"] .filter-panel { box-shadow: none; border-color: var(--border); border-radius: 2px; }
 :root[data-menu="outlined"] .context-menu, :root[data-menu="outlined"] .filter-panel { box-shadow: none; border: 2px solid var(--border-strong); }
 :root[data-menu="floating"] .context-menu, :root[data-menu="floating"] .filter-panel { border-radius: calc(var(--radius) + 6px); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5); padding: 8px; }
@@ -126,7 +127,19 @@
 .file-row { display: flex; right: auto; margin: 0 0 0 8px; }
 .file-row .cell { flex: none; min-width: 0; }
 .file-row.search-row { right: 0; display: grid; }
-:root[data-zebra] .file-row:nth-child(even):not([data-selected]):not(:hover) { background: color-mix(in srgb, var(--text) 3.5%, transparent); }
+:root[data-zebra="all"] .file-row[data-alt]:not([data-selected]):not(:hover),
+:root[data-zebra="folders"] .file-row[data-dir][data-alt]:not([data-selected]):not(:hover),
+:root[data-zebra=""] .file-row[data-alt]:not([data-selected]):not(:hover) { background: var(--zebra-bg, color-mix(in srgb, var(--text) 3.5%, transparent)); }
+:root[data-density="ultraCompact"] .file-header { height: 24px; padding: 0 0 0 5px; }
+:root[data-density="ultraCompact"] .column-cell { height: 23px; }
+:root[data-density="ultraCompact"] .column-header { height: 23px; padding: 0 6px; font-size: 11px; }
+:root[data-density="ultraCompact"] .file-row { margin: 0 0 0 4px; }
+:root[data-density="ultraCompact"] .cell { padding: 0 6px; }
+:root[data-density="ultraCompact"] .cell-name { gap: 6px; }
+:root[data-density="ultraCompact"] .cell-date,
+:root[data-density="ultraCompact"] .cell-type,
+:root[data-density="ultraCompact"] .cell-size,
+:root[data-density="ultraCompact"] .cell-path { font-size: 11.5px; }
 :root[data-gridlines] .file-row { border-bottom-color: var(--border); }
 .file-row[data-selected], .file-tile[data-selected] { background: color-mix(in srgb, var(--accent) var(--selection-alpha, 24%), transparent); }
 :root[data-dimhidden="on"] .file-row[data-hidden] .file-name, :root[data-dimhidden="on"] .file-tile[data-hidden] .file-name { opacity: 0.6; }
@@ -135,6 +148,18 @@
 :root[data-motion="off"] *,
 :root[data-motion="off"] *::before,
 :root[data-motion="off"] *::after { transition: none !important; animation: none !important; }
+:root[data-motion="off"] [data-nav="refresh"][data-spinning="a"] .icon,
+:root[data-motion="off"] .reload-drives[data-spinning="a"] .icon,
+:root[data-motion="off"] .reload-btn[data-spinning="a"] .icon { animation: refresh-turn-a .82s cubic-bezier(0.22, 1, 0.36, 1) forwards !important; }
+:root[data-motion="off"] [data-nav="refresh"][data-spinning="b"] .icon,
+:root[data-motion="off"] .reload-drives[data-spinning="b"] .icon,
+:root[data-motion="off"] .reload-btn[data-spinning="b"] .icon { animation: refresh-turn-b .82s cubic-bezier(0.22, 1, 0.36, 1) forwards !important; }
+:root[data-motion="off"] .reload-drives[data-spinning="loop"] .icon,
+:root[data-motion="off"] .reload-btn[data-spinning="loop"] .icon { animation: refresh-turn-loop .8s linear infinite !important; }
+:root[data-motion="off"] .refresh-sweep[data-pulse="a"] > i { animation: refresh-sweep-a .85s cubic-bezier(0.22, 1, 0.36, 1) forwards !important; }
+:root[data-motion="off"] .refresh-sweep[data-pulse="b"] > i { animation: refresh-sweep-b .85s cubic-bezier(0.22, 1, 0.36, 1) forwards !important; }
+:root[data-motion="off"] .loading-bar::after { animation: slide 1.1s linear infinite !important; }
+:root[data-motion="off"] .loading-bar[data-indeterminate] > i { animation: loading-slide 1.2s ease-in-out infinite !important; }
 :root[data-scrollbars="thin"] ::-webkit-scrollbar { width: 8px; height: 8px; }
 :root[data-scrollbars="hidden"] ::-webkit-scrollbar-thumb { background-color: transparent; }
 :root[data-scrollbars="hidden"] *:hover::-webkit-scrollbar-thumb { background-color: var(--border-strong); }
@@ -1206,20 +1231,39 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 
 /* After a refresh you asked for: the refresh button turns, a bar sweeps across the top of the list, and the list dips.
    Each of these has an "a" and a "b" copy: a refresh while one is still playing switches to the other copy, which starts the animation again from the beginning. */
-[data-nav="refresh"][data-spinning="a"] svg { animation: refresh-turn-a .8s ease-in-out; }
-[data-nav="refresh"][data-spinning="b"] svg { animation: refresh-turn-b .8s ease-in-out; }
-@keyframes refresh-turn-a { to { transform: rotate(360deg); } }
-@keyframes refresh-turn-b { to { transform: rotate(360deg); } }
-.file-scroller[data-refreshing="a"] { animation: list-dip-a .7s ease-out; }
-.file-scroller[data-refreshing="b"] { animation: list-dip-b .7s ease-out; }
-.file-scroller[data-refreshing]::before { content: ""; position: sticky; top: 0; display: block; height: 3px; margin-bottom: -3px; z-index: 6; background: linear-gradient(90deg, transparent, var(--accent), transparent); pointer-events: none; }
-.file-scroller[data-refreshing="a"]::before { animation: refresh-sweep-a .85s ease-out; }
-.file-scroller[data-refreshing="b"]::before { animation: refresh-sweep-b .85s ease-out; }
-@keyframes list-dip-a { 0% { opacity: .55; } 100% { opacity: 1; } }
-@keyframes list-dip-b { 0% { opacity: .55; } 100% { opacity: 1; } }
-@keyframes refresh-sweep-a { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-@keyframes refresh-sweep-b { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-@media (prefers-reduced-motion: reduce) { [data-nav="refresh"][data-spinning] svg { animation: none; } .file-scroller[data-refreshing]::before { animation: bar-pulse .8s ease-out; } }
+[data-nav="refresh"] .icon,
+.reload-drives .icon,
+.reload-btn .icon { transform-box: border-box; transform-origin: center; }
+[data-nav="refresh"][data-spinning="a"] .icon,
+.reload-drives[data-spinning="a"] .icon,
+.reload-btn[data-spinning="a"] .icon { animation: refresh-turn-a .82s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+[data-nav="refresh"][data-spinning="b"] .icon,
+.reload-drives[data-spinning="b"] .icon,
+.reload-btn[data-spinning="b"] .icon { animation: refresh-turn-b .82s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.reload-drives[data-spinning="loop"] .icon,
+.reload-btn[data-spinning="loop"] .icon { animation: refresh-turn-loop .8s linear infinite; }
+@keyframes refresh-turn-a { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes refresh-turn-b { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes refresh-turn-loop { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.file-scroller[data-refreshing="a"] > .file-rows,
+.page[data-refreshing="a"] > :not(.refresh-sweep) { animation: list-dip-a .55s ease-out forwards; }
+.file-scroller[data-refreshing="b"] > .file-rows,
+.page[data-refreshing="b"] > :not(.refresh-sweep) { animation: list-dip-b .55s ease-out forwards; }
+.refresh-sweep { position: sticky; top: 0; height: 3px; margin-bottom: -3px; z-index: 6; overflow: hidden; pointer-events: none; opacity: 0; }
+.refresh-sweep[data-pulse] { opacity: 1; }
+.refresh-sweep > i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: 0; will-change: transform, opacity; }
+.refresh-sweep[data-pulse="a"] > i { animation: refresh-sweep-a .85s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.refresh-sweep[data-pulse="b"] > i { animation: refresh-sweep-b .85s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+@keyframes list-dip-a { 0% { opacity: .6; } 100% { opacity: 1; } }
+@keyframes list-dip-b { 0% { opacity: .6; } 100% { opacity: 1; } }
+@keyframes refresh-sweep-a { 0% { opacity: 1; transform: translateX(-100%); } 85% { opacity: 1; } 100% { opacity: 0; transform: translateX(100%); } }
+@keyframes refresh-sweep-b { 0% { opacity: 1; transform: translateX(-100%); } 85% { opacity: 1; } 100% { opacity: 0; transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  [data-nav="refresh"][data-spinning] .icon,
+  .reload-drives[data-spinning] .icon,
+  .reload-btn[data-spinning] .icon { animation: none !important; }
+  .refresh-sweep[data-pulse] > i { animation: bar-pulse .8s ease-out forwards !important; }
+}
 
 /* The files being copied right now, in the copy window. */
 .active-files { list-style: none; margin: 8px 0 4px; padding: 0; display: grid; gap: 2px; font-size: .92em; }
@@ -1387,9 +1431,8 @@ body[data-dragging-nav] .side-gap[data-drop-over] { min-height: 22px; }
 .speed-graph[data-zoomed] { cursor: grab; touch-action: none; }
 .speed-graph[data-zoomed]:active { cursor: grabbing; }
 
-.reload-drives { display: inline-flex; align-items: center; gap: 6px; }
-.reload-drives[data-spinning] svg { animation: refresh-turn-a .8s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .reload-drives[data-spinning] svg { animation: none; } }
+.reload-drives,
+.reload-btn { display: inline-flex; align-items: center; gap: 6px; }
 
 .updates-panel { display: flex; flex-direction: column; gap: 10px; width: 100%; }
 .updates-hero { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 14px; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); }
@@ -2118,7 +2161,6 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   animation-play-state: paused !important;
 }
 
-:root[data-motion="on"] .context-menu,
 :root[data-motion="on"] .popout-panel,
 :root[data-motion="on"] .filter-panel,
 :root[data-motion="on"] .search-history,

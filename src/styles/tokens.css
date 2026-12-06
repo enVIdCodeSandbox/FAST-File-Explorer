@@ -26,6 +26,11 @@
   --warning: #ffb347;
 }
 
+:root[data-density="ultraCompact"] {
+  --row-height: 21px;
+  --font-size: 12px;
+}
+
 :root[data-density="comfortable"] {
   --row-height: 34px;
   --font-size: 14px;

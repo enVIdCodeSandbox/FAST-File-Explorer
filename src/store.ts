@@ -211,6 +211,8 @@ interface State {
   /** Wired, wireless or unknown: decides thumbnails on network shares in automatic mode. */
   link: "wired" | "wireless" | "unknown";
   drivesFresh: boolean;
+  /** When `refreshDrives` was last triggered, used for spin / sweep feedback even when fast. */
+  drivesRefreshedAt: number;
   /** True after the initial drive / device listings have arrived from the backend. */
   drivesLoaded: boolean;
   devicesLoaded: boolean;
@@ -683,6 +685,7 @@ export const useStore = create<State>((set, get) => ({
   devices: [],
   link: "unknown",
   drivesFresh: false,
+  drivesRefreshedAt: 0,
   drivesLoaded: false,
   devicesLoaded: false,
   transfers: {},
@@ -1229,7 +1232,7 @@ export const useStore = create<State>((set, get) => ({
 
   refreshDrives: () => {
     // Network drives are asked again each time, which can take a moment: the page shows that it is checking.
-    set({ drivesFresh: false });
+    set({ drivesFresh: false, drivesRefreshedAt: Date.now() });
     void api
       .getDrives()
       .then((drives) => {

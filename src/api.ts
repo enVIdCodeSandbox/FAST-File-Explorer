@@ -655,7 +655,7 @@ export interface Settings {
   appearance: {
     theme: string;
     accent: string;
-    density: "compact" | "comfortable";
+    density: "ultraCompact" | "compact" | "comfortable";
     customCss: string;
     driveChart: "bar" | "donut";
     driveMetric: "used" | "free";

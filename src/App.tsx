@@ -18,6 +18,7 @@ import { PermissionsDialog } from "./components/PermissionsDialog";
 import { LockDialog } from "./components/Locks";
 import { MacAccessPrompt } from "./components/MacAccess";
 import { IconContextMenu, IconPickerDialog } from "./components/IconPicker";
+import { GlobalContextMenu } from "./components/ContextMenu";
 import { ChooseDetails } from "./components/ChooseDetails";
 import { openTools } from "./components/toolsOpen";
 import { MillerColumns } from "./components/Panes";
@@ -627,6 +628,7 @@ function AppInner() {
       {reviewBugName && <BugReportModal name={reviewBugName} onClose={() => setReviewBugName(null)} />}
       <IconPickerDialog />
       <IconContextMenu />
+      <GlobalContextMenu />
       <ChooseDetails />
       <Part later><Viewer /></Part>
       <Part later><Tools /></Part>

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, on, type UpdateInfo } from "../api";
 import { useStore } from "../store";
 import { formatDate, formatSize, shortVersion } from "../util/format";
+import { usePulse } from "../util/pulse";
 import { Icon } from "./Icons";
 
 /** "37.13 (release)" or "f6e5d4c (build)". */
@@ -22,6 +23,8 @@ function statusSummary(info: UpdateInfo, enabled: boolean | undefined): { tone: 
 export function UpdatesPanel() {
   const [info, setInfo] = useState<UpdateInfo | null>(null);
   const [busy, setBusy] = useState<"check" | "download" | "install" | null>(null);
+  const [checkAt, setCheckAt] = useState(0);
+  const checkSpin = usePulse(checkAt, 850);
   const [error, setError] = useState("");
   const enabled = useStore((s) => s.settings?.updates.enabled);
 
@@ -33,6 +36,7 @@ export function UpdatesPanel() {
 
   const run = async (kind: "check" | "download" | "install", job: () => Promise<unknown>) => {
     setBusy(kind);
+    if (kind === "check") setCheckAt(Date.now());
     setError("");
     try {
       const r = await job();
@@ -69,7 +73,7 @@ export function UpdatesPanel() {
           <p className={info.status === "error" ? "error-text updates-note" : "muted updates-note"}>{statusNote}</p>
         </div>
         <div className="updates-actions row-buttons">
-          <button className="secondary" disabled={busy != null || enabled === false} onClick={() => void run("check", api.updateCheck)}>
+          <button className="secondary reload-btn" data-spinning={busy === "check" ? "loop" : checkSpin} disabled={busy != null || enabled === false} onClick={() => void run("check", api.updateCheck)}>
             <Icon name="refresh" size={13} /> {busy === "check" ? "Checking…" : "Check now"}
           </button>
           {newer && !info.ready && !info.failed && (

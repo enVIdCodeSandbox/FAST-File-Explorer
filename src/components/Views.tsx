@@ -32,9 +32,10 @@ import { rankHits } from "../util/searchHits";
 import type { SortKey } from "../store";
 import { formatCount, formatDate, formatSize, kindOf } from "../util/format";
 import { analyzeLocation, baseName, isRemote, maskAddresses, parentPath, savedServerUrl } from "../util/path";
-import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
+import { openGlobalContextMenu, updateGlobalContextMenu, type MenuItem } from "./ContextMenu";
 import { driveMenuItems, networkMenuItems, renameServer, serverMenuItems } from "./driveActions";
 import { FileIcon, Icon } from "./Icons";
+import { usePulse } from "../util/pulse";
 import { sniffedLook } from "../util/sniffCache";
 
 // ---------------------------------------------------------------------------
@@ -50,6 +51,9 @@ export function HomeView() {
   const devicesLoaded = useStore((s) => s.devicesLoaded);
   const drivesLoaded = useStore((s) => s.drivesLoaded);
   const deviceSnap = { devices, drives, os, devicesLoaded, drivesLoaded };
+  const refreshedAt = useStore((s) => s.refreshedAt);
+  const drivesRefreshedAt = useStore((s) => s.drivesRefreshedAt);
+  const refreshing = usePulse(Math.max(refreshedAt, drivesRefreshedAt), 850);
   const { navigate, addRecent, clearRecent } = useStore.getState();
 
   const openPath = (path: string, isDir: boolean) => {
@@ -64,7 +68,8 @@ export function HomeView() {
   const recentDis = summarizeDisconnectedPaths(recentShown.map((r) => r.path), deviceSnap);
 
   return (
-    <div className="page home-view">
+    <div className="page home-view" data-refreshing={refreshing}>
+      <div className="refresh-sweep" data-pulse={refreshing} aria-hidden="true"><i /></div>
       <h2>Pinned</h2>
       {pinsDis && (
         <div className="analysis-banner device-disconnected-banner" role="alert">
@@ -184,8 +189,10 @@ export function DrivesView() {
   const servers = useStore((s) => s.servers);
   const os = useStore((s) => s.info?.os);
   const appearance = useStore((s) => s.settings!.appearance);
+  const refreshedAt = useStore((s) => s.refreshedAt);
+  const drivesRefreshedAt = useStore((s) => s.drivesRefreshedAt);
+  const spinPulse = usePulse(Math.max(refreshedAt, drivesRefreshedAt), 850);
   const { navigate, updateSettings } = useStore.getState();
-  const [menu, setMenu] = useState<MenuState | null>(null);
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   const doublePress = useMemo(() => createDoublePressTracker(), []);
   const showSpace = appearance.showDriveSpace;
@@ -239,14 +246,16 @@ export function DrivesView() {
   return (
     <div
       className="page drives-view"
+      data-refreshing={spinPulse}
       onContextMenu={(e) => {
         e.preventDefault();
-        setMenu({ x: e.clientX, y: e.clientY, items: networkMenuItems(drives, os, appearance) });
+        openGlobalContextMenu(e.clientX, e.clientY, networkMenuItems(drives, os, appearance));
       }}
     >
+      <div className="refresh-sweep" data-pulse={spinPulse} aria-hidden="true"><i /></div>
       <div className="section-head">
         <h2>{thisPcLabel(os)}</h2>
-        <button className="secondary reload-drives" data-spinning={!fresh || undefined} disabled={!fresh} title="Read the drives again and check that each network location can be reached (F5)" onClick={() => useStore.getState().refreshDrives()}>
+        <button className="secondary reload-drives" data-spinning={!fresh ? "loop" : spinPulse} disabled={!fresh} title="Read the drives again and check that each network location can be reached (F5)" onClick={() => useStore.getState().refreshDrives()}>
           <Icon name="refresh" size={13} /> {fresh ? "Reload" : "Checking…"}
         </button>
         <label className="inline-toggle" title="Show how much space each drive has">
@@ -333,17 +342,13 @@ export function DrivesView() {
                         e.preventDefault();
                         e.stopPropagation();
                         const alias = appearance.driveNames?.[d.mount];
-                        setMenu({
-                          x: e.clientX,
-                          y: e.clientY,
-                          items: [
-                            { id: "open", label: "Open", run: () => navigate(d.mount) },
-                            ...driveMenuItems(d, { os, drives, appearance }),
-                            { id: "rename", label: "Rename in this app…", icon: "rename", shortcut: "F2", separatorBefore: true, run: () => void renameDrive(d) },
-                            ...(alias?.name && alias.base === d.name ? [{ id: "resetName", label: "Use the system's name", run: () => setAlias(d, { name: "" }) }] : []),
-                            ...iconMenuItems(driveTarget(d.mount, driveName(d, appearance), d.media)).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
-                          ],
-                        });
+                        openGlobalContextMenu(e.clientX, e.clientY, [
+                          { id: "open", label: "Open", run: () => navigate(d.mount) },
+                          ...driveMenuItems(d, { os, drives, appearance }),
+                          { id: "rename", label: "Rename in this app…", icon: "rename", shortcut: "F2", separatorBefore: true, run: () => void renameDrive(d) },
+                          ...(alias?.name && alias.base === d.name ? [{ id: "resetName", label: "Use the system's name", run: () => setAlias(d, { name: "" }) }] : []),
+                          ...iconMenuItems(driveTarget(d.mount, driveName(d, appearance), d.media)).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
+                        ]);
                       }}
                       title={`${hidesAddress(d, appearance) ? maskAddresses(d.mount, true) : d.mount}\nDouble-click to open`}
                     >
@@ -403,14 +408,10 @@ export function DrivesView() {
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        setMenu({
-                          x: e.clientX,
-                          y: e.clientY,
-                          items: [
-                            { id: "open", label: d.path ? "Open" : d.connectable ? "Connect and open" : d.open ? "Open in the system's file tool" : "Open", run: () => void openDevice(d), disabled: !d.path && !d.connectable && !d.open },
-                            ...iconMenuItems(deviceTarget(d.id, d.name, deviceIcon(d))).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
-                          ],
-                        });
+                        openGlobalContextMenu(e.clientX, e.clientY, [
+                          { id: "open", label: d.path ? "Open" : d.connectable ? "Connect and open" : d.open ? "Open in the system's file tool" : "Open", run: () => void openDevice(d), disabled: !d.path && !d.connectable && !d.open },
+                          ...iconMenuItems(deviceTarget(d.id, d.name, deviceIcon(d))).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
+                        ]);
                       }}
                       title={`${d.name}\n${d.note || deviceStatus(d)}${unconnected ? `\n${RECONNECT_COPY_WARNING}` : ""}\nDouble-click to open`}
                     >
@@ -462,11 +463,7 @@ export function DrivesView() {
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      setMenu({
-                        x: e.clientX,
-                        y: e.clientY,
-                        items: serverMenuItems(sv, { includeOpen: true }),
-                      });
+                      openGlobalContextMenu(e.clientX, e.clientY, serverMenuItems(sv, { includeOpen: true }));
                     }}
                     title={`${sv.name}\n${shownUrl}\nDouble-click to open`}
                   >
@@ -487,7 +484,6 @@ export function DrivesView() {
         </section>
       )}
       {drives.length === 0 && devices.length === 0 && servers.length === 0 && <p className="muted">{fresh ? "No drives found." : "Looking for drives…"}</p>}
-      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }
@@ -541,7 +537,6 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [sort, setSort] = useState<{ key: HitSortKey; asc: boolean }>({ key: "relevance", asc: true });
-  const [menu, setMenu] = useState<MenuState | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef(0);
   const cursor = useRef(0);
@@ -632,7 +627,8 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
     });
   }, [hits]);
 
-  const rowHeight = settings.appearance.density === "compact" ? 26 : 34;
+  const ultraCompact = settings.appearance.density === "ultraCompact";
+  const rowHeight = ultraCompact ? 21 : settings.appearance.density === "compact" ? 26 : 34;
   const virtualizer = useVirtualizer({
     count: hits.length,
     getScrollElement: () => scroller.current,
@@ -643,7 +639,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
   // Drag over empty space to select what the box touches (see useSelectionBand).
   const { band, startBand } = useSelectionBand({
     scroller,
-    geometry: { count: hits.length, details: true, rowHeight, headerHeight: 28, rowsWidth: 1e9, columnsPerRow: 1, tileW: 0, tileH: 0 },
+    geometry: { count: hits.length, details: true, rowHeight, headerHeight: ultraCompact ? 24 : 28, rowsWidth: 1e9, columnsPerRow: 1, tileW: 0, tileH: 0 },
     keys: useMemo(() => hits.map((h) => h.path), [hits]),
     selected,
     commit: setSelected,
@@ -825,12 +821,12 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
     const ticket = ++menuTicket.current;
     const wantsShell = settings.general.shellExtras && !picked.some((p) => isRemote(p.path));
     const remembered = wantsShell ? peek(picked.map((p) => p.path), false) : null;
-    setMenu({ x, y, items: buildMenu(picked, remembered ?? undefined) });
+    openGlobalContextMenu(x, y, buildMenu(picked, remembered ?? undefined));
     // The system's own entries arrive a moment later; the menu never waits for them.
     if (!wantsShell) return;
     void fetchFor(picked.map((p) => p.path), false).then((shell) => {
       if (ticket !== menuTicket.current || shell.length === 0 || sameShell(remembered, shell)) return;
-      setMenu({ x, y, items: buildMenu(picked, shell) });
+      updateGlobalContextMenu(buildMenu(picked, shell));
     });
   };
 
@@ -986,6 +982,8 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
                   <div
                     key={h.path}
                     className="file-row search-row"
+                    data-alt={(row.index & 1) === 1 || undefined}
+                    data-dir={h.isDir || undefined}
                     style={{ transform: `translateY(${row.start}px)`, height: rowHeight }}
                     data-selected={selected.has(h.path) || undefined}
                     data-cut={cutPaths?.has(h.path) || undefined}
@@ -1050,7 +1048,6 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
           {selected.size} selected{selectedBytes ? ` · ${formatSize(selectedBytes)}` : ""}
         </div>
       )}
-      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }

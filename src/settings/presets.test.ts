@@ -20,7 +20,7 @@ import {
 } from "./presets";
 import { resolveLayout } from "../util/layout";
 import { THEMES } from "../util/themes";
-import { getSetting } from "./schema";
+import { getSetting, SETTINGS } from "./schema";
 
 const blank = (): Settings =>
   ({
@@ -259,6 +259,21 @@ describe("profiles", () => {
     expect(other.advanced["sidebar.folded"]).toBe("x"); // window-local state survives
     expect(other.activeProfile).toBe(p.id);
     expect(other.profiles).toEqual([]);
+  });
+  it("exposes ultra-compact density and customizable alternating folder/row colors off by default", () => {
+    const s = blank();
+    const densityDef = SETTINGS.find((d) => d.key === "appearance.density");
+    expect(densityDef?.control.type).toBe("select");
+    if (densityDef?.control.type === "select") {
+      expect(densityDef.control.options.map((o) => o.value)).toEqual(["ultraCompact", "compact", "comfortable"]);
+    }
+    const zebraDef = SETTINGS.find((d) => d.key === "advanced.ui.zebra");
+    expect(zebraDef?.alsoIn).toContain("Themes");
+    expect(getSetting(s, "advanced.ui.zebra")).toBe(false);
+    expect(getSetting(s, "advanced.ui.zebraScope")).toBe("all");
+    expect(getSetting(s, "advanced.ui.zebraAutoColor")).toBe(true);
+    expect(getSetting(s, "advanced.ui.zebraOpacity")).toBe(4);
+    expect(getSetting(s, "appearance.density")).toBe("compact");
   });
   it("keeps an unlimited number with distinct ids", () => {
     const s = blank();

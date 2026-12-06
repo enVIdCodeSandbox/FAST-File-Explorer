@@ -12,8 +12,11 @@ export function nextPulse(current: "a" | "b" | undefined): "a" | "b" {
 export function usePulse(trigger: number, ms: number): "a" | "b" | undefined {
   const [pulse, setPulse] = useState<"a" | "b" | undefined>(undefined);
   const last = useRef<"a" | "b" | undefined>(undefined);
+  // Ignore an already-populated timestamp on initial mount so navigating tabs/folders doesn't replay a stale reload.
+  const seen = useRef(trigger);
   useEffect(() => {
-    if (!trigger) return;
+    if (!trigger || trigger === seen.current) return;
+    seen.current = trigger;
     last.current = nextPulse(last.current);
     setPulse(last.current);
     const t = setTimeout(() => setPulse(undefined), ms);

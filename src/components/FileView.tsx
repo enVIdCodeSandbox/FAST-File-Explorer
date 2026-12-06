@@ -68,7 +68,7 @@ import {
 } from "../util/deviceConnection";
 import { usePulse } from "../util/pulse";
 import { COLUMN_MAX_WIDTH } from "../util/limits";
-import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
+import { openGlobalContextMenu, updateGlobalContextMenu, type MenuItem } from "./ContextMenu";
 import { Thumb } from "./Thumb";
 import { ScrollVelocityTracker, adaptiveScrollPlan } from "../util/scrollVelocity";
 import { bumpThumbGeneration, setScrollingFast, setViewportRange, syncThumbGeneration } from "../util/thumbQueue";
@@ -192,7 +192,6 @@ export function FileView({ path }: { path: string }) {
   const [group, setGroup] = useState<"select" | "deselect" | null>(null);
   // The selection from before the last time it was cleared or replaced as a whole, for "Restore selection" (Num /).
   const lastSelection = useRef<{ now: Set<string>; before: Set<string> }>({ now: new Set(), before: new Set() });
-  const [menu, setMenu] = useState<MenuState | null>(null);
   const [width, setWidth] = useState(800);
   // The columns this folder shows: its own choice, else the one for all folders (always that one when "same columns in every folder" is on).
   const ownColumns = columnsPerFolder(settings);
@@ -786,16 +785,17 @@ export function FileView({ path }: { path: string }) {
   }, []);
 
   // ---- Virtualization -----------------------------------------------------
-  const compact = settings.appearance.density === "compact";
+  const ultraCompact = settings.appearance.density === "ultraCompact";
+  const compact = ultraCompact || settings.appearance.density === "compact";
   const columnsPerRow = details ? 1 : Math.max(1, Math.floor((width - 16) / tileLayout.w));
   const rowCount = Math.ceil(entries.length / columnsPerRow);
   const customRow = adv<number>(settings, "ui.rowHeight");
   // A phone row is tall enough for a finger: an icon, the name, and a line of date and size.
   // A phone shows two lines of the name under an icon, so its tiles are a little taller.
   const tileH = tileLayout.h + (mobile ? 20 : 0);
-  const detailsIcon = Math.round(baseUiIcon * zoom);
-  const rowHeight = details ? (mobile ? Math.max(56, customRow) : Math.max(detailsIcon + 6, Math.round((customRow > 0 ? customRow : compact ? 26 : 34) * zoom))) : tileH;
-  const headerHeight = details && !mobile ? 28 : 0;
+  const detailsIcon = Math.round((ultraCompact ? Math.min(baseUiIcon, 14) : baseUiIcon) * zoom);
+  const rowHeight = details ? (mobile ? Math.max(56, customRow) : Math.max(detailsIcon + (ultraCompact ? 4 : 6), Math.round((customRow > 0 ? customRow : ultraCompact ? 21 : compact ? 26 : 34) * zoom))) : tileH;
+  const headerHeight = details && !mobile ? (ultraCompact ? 24 : 28) : 0;
   // On a phone the icons spread to fill the row instead of leaving a gap on the right.
   const tileW = mobile && !details ? Math.floor((width - 16) / columnsPerRow) : tileLayout.w;
   // Name keeps its own width and the list does not stretch to the pane's edge (the free
@@ -1017,7 +1017,8 @@ export function FileView({ path }: { path: string }) {
     const sendTo = sendToItems(paths);
     // The program Open will use, when it is known (it is asked for as the menu opens and drawn in when it arrives).
     const openHint = single && !single.isDir && showOpener(settings) && openerApplies(fullPath(single.name)) ? openerHint(peekOpener(fullPath(single.name))) : undefined;
-    const picked = entries.filter((e) => paths.includes(fullPath(e.name)));
+    const pathSet = target && paths.length > 1 ? new Set(paths) : null;
+    const picked = pathSet ? entries.filter((e) => pathSet.has(fullPath(e.name))) : target ? [target] : [];
     const custom: MenuItem[] = settings.customActions
       .filter((a) => {
         if (!picked.length) return false;
@@ -1172,18 +1173,18 @@ export function FileView({ path }: { path: string }) {
     // What the system added last time for this selection is in the very first paint; the answer below refreshes it.
     const remembered = wantsShell ? peek(paths, !target) : null;
     let latest: MenuItem[] | undefined = remembered ?? undefined;
-    setMenu({ x, y, items: buildMenu(target, latest) });
+    openGlobalContextMenu(x, y, buildMenu(target, latest));
     // Which program Open uses: from memory it is already in the menu above, otherwise it is drawn in a moment later.
     if (target && !target.isDir && paths.length === 1 && showOpener(settings) && openerApplies(paths[0]) && !peekOpener(paths[0])) {
       void loadOpener(paths[0]).then(() => {
-        if (ticket === menuTicket.current) setMenu({ x, y, items: buildMenu(target, latest) });
+        if (ticket === menuTicket.current) updateGlobalContextMenu(buildMenu(target, latest));
       }).catch(() => {});
     }
     if (!wantsShell) return;
     void fetchFor(paths, !target).then((shell) => {
       if (ticket !== menuTicket.current || shell.length === 0 || sameShell(remembered, shell)) return;
       latest = shell;
-      setMenu({ x, y, items: buildMenu(target, shell) });
+      updateGlobalContextMenu(buildMenu(target, shell));
     });
   };
 
@@ -1786,10 +1787,7 @@ export function FileView({ path }: { path: string }) {
             : []),
         ]
       : [];
-    setMenu({
-      x,
-      y,
-      items: [
+    openGlobalContextMenu(x, y, [
         ...own,
         ...common.map((id, i) => {
           const d = columnDef(id)!;
@@ -1807,8 +1805,7 @@ export function FileView({ path }: { path: string }) {
           };
         }),
         { id: "col-more", label: "More…", separatorBefore: true, run: () => useStore.setState({ chooseDetailsOpen: true }) },
-      ],
-    });
+      ]);
   };
   const headerMenu = (x: number, y: number) => columnMenu(null, x, y);
 
@@ -1947,6 +1944,7 @@ export function FileView({ path }: { path: string }) {
           showMenu(ev.clientX, ev.clientY, null);
         }}
       >
+        <div className="refresh-sweep" data-pulse={refreshing} aria-hidden="true"><i /></div>
         {details && !mobile && (
           <div
             ref={headerRef}
@@ -2004,7 +2002,7 @@ export function FileView({ path }: { path: string }) {
                   const e = entries[row.index];
                   if (mobile)
                     return (
-                      <div key={e.name} className="file-row m-row" style={{ transform: `translateY(${row.start}px)`, height: rowHeight }} {...itemProps(e, row.index)}>
+                      <div key={e.name} className="file-row m-row" data-alt={(row.index & 1) === 1 || undefined} data-dir={e.isDir || undefined} style={{ transform: `translateY(${row.start}px)`, height: rowHeight }} {...itemProps(e, row.index)}>
                         <span className="m-check" aria-hidden="true"><Icon name="check" size={14} /></span>
                         <span className="m-thumb"><Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={40} iconSize={30} view="small" rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} /></span>
                         <span className="m-text">
@@ -2038,6 +2036,8 @@ export function FileView({ path }: { path: string }) {
                     <div
                       key={e.name}
                       className="file-row"
+                      data-alt={(row.index & 1) === 1 || undefined}
+                      data-dir={e.isDir || undefined}
                       style={{ transform: `translateY(${row.start - headerHeight}px)`, height: rowHeight, width: rowsWidth }}
                       {...itemProps(e, row.index)}
                     >
@@ -2153,7 +2153,6 @@ export function FileView({ path }: { path: string }) {
           onClose={() => setColFilterOpen(null)}
         />
       )}
-      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }

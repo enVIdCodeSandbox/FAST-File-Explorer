@@ -192,7 +192,16 @@ export function useAppearance() {
     sheet("user-animations-css").textContent = anim.motion === "on" ? adv<string>(settings, "ui.customAnimations") : "";
     root.dataset.gpu = settings.performance.hardwareAcceleration && settings.performance.renderBackend !== "software" ? "on" : "off";
     root.dataset.gpuTier = settings.performance.maxCacheMb === 0 && settings.performance.maxThreads === 0 && settings.performance.priority === "manual" ? "max" : settings.performance.maxCacheMb >= 2048 ? "high" : settings.performance.maxCacheMb >= 256 ? "mid" : "low";
-    flag("data-zebra", adv<boolean>(settings, "ui.zebra"));
+    const zebraOn = adv<boolean>(settings, "ui.zebra");
+    if (zebraOn) {
+      root.dataset.zebra = adv<string>(settings, "ui.zebraScope") === "folders" ? "folders" : "all";
+      const zColor = adv<boolean>(settings, "ui.zebraAutoColor") ? "var(--text)" : adv<string>(settings, "ui.zebraColor");
+      const zOpacity = Math.max(1, Math.min(30, Number(adv<number>(settings, "ui.zebraOpacity")) || 4));
+      root.style.setProperty("--zebra-bg", `color-mix(in srgb, ${zColor} ${zOpacity}%, transparent)`);
+    } else {
+      root.removeAttribute("data-zebra");
+      root.style.removeProperty("--zebra-bg");
+    }
     flag("data-gridlines", adv<boolean>(settings, "ui.gridLines"));
     root.dataset.focus = adv<boolean>(settings, "ui.focusRing") ? "on" : "off";
     root.dataset.scrollbars = adv<string>(settings, "ui.scrollbars");

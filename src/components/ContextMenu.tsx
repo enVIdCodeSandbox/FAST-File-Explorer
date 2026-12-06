@@ -1,7 +1,7 @@
 // Right-click menu: Windows 10's flat, complete list (no "Show more
 // options"), drawn with Windows 11's rounded, translucent look.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icons";
 
@@ -32,6 +32,60 @@ export interface MenuState {
   items: MenuItem[];
 }
 
+/** Compute an initial viewport-clamped position before DOM measurement. */
+export function clampMenuPos(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  winW: number,
+  winH: number,
+  depth = 0,
+  anchorLeft?: number,
+): { x: number; y: number } {
+  let nx = x;
+  if (depth > 0 && x + width > winW - 4 && anchorLeft != null) nx = anchorLeft - width + 2;
+  return {
+    x: Math.max(4, Math.min(nx, Math.max(4, winW - width - 4))),
+    y: Math.max(4, Math.min(y, Math.max(4, winH - height - 4))),
+  };
+}
+
+let globalMenu: MenuState | null = null;
+const menuListeners = new Set<() => void>();
+const notifyMenu = () => menuListeners.forEach((fn) => fn());
+
+/** Open the app-wide context menu immediately without re-rendering the caller view. */
+export function openGlobalContextMenu(x: number, y: number, items: MenuItem[]): void {
+  globalMenu = { x, y, items };
+  notifyMenu();
+}
+
+/** Enrich the currently open global context menu (e.g., when async shell items arrive). */
+export function updateGlobalContextMenu(items: MenuItem[]): void {
+  if (!globalMenu) return;
+  globalMenu = { ...globalMenu, items };
+  notifyMenu();
+}
+
+export function closeGlobalContextMenu(): void {
+  if (!globalMenu) return;
+  globalMenu = null;
+  notifyMenu();
+}
+
+export function GlobalContextMenu() {
+  const menu = useSyncExternalStore(
+    (cb) => {
+      menuListeners.add(cb);
+      return () => menuListeners.delete(cb);
+    },
+    () => globalMenu,
+  );
+  if (!menu) return null;
+  return <ContextMenu menu={menu} onClose={closeGlobalContextMenu} />;
+}
+
 /**
  * One column of the menu. Submenus are separate fixed-position panels placed
  * beside the row that opened them, so a long submenu can scroll without being
@@ -57,22 +111,22 @@ function Panel({
   anchorLeft?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ x, y });
+  const focusedOnce = useRef(false);
   const [open, setOpen] = useState<{ id: string; top: number; right: number; left: number } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  // Keep the panel inside the window; flip submenus to the left when needed.
+  // Position directly in the DOM before paint (avoids a second synchronous React render) and focus once on open.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const { width, height } = el.getBoundingClientRect();
-    let nx = x;
-    if (depth > 0 && x + width > window.innerWidth - 4 && anchorLeft != null) nx = anchorLeft - width + 2;
-    setPos({
-      x: Math.max(4, Math.min(nx, window.innerWidth - width - 4)),
-      y: Math.max(4, Math.min(y, window.innerHeight - height - 4)),
-    });
-    if (depth === 0) el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    const clamped = clampMenuPos(x, y, width, height, window.innerWidth, window.innerHeight, depth, anchorLeft);
+    el.style.left = `${clamped.x}px`;
+    el.style.top = `${clamped.y}px`;
+    if (depth === 0 && !focusedOnce.current) {
+      focusedOnce.current = true;
+      el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+    }
   }, [x, y, depth, anchorLeft, items.length]);
 
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -100,9 +154,13 @@ function Panel({
   };
 
   const active = open && items.find((i) => i.id === open.id && i.children);
+  const initPos =
+    typeof window !== "undefined"
+      ? clampMenuPos(x, y, 240, Math.min(items.length * 30 + 8, window.innerHeight - 8), window.innerWidth, window.innerHeight, depth, anchorLeft)
+      : { x, y };
   return (
     <>
-      <div ref={ref} className="context-menu" role="menu" data-depth={depth} style={{ left: pos.x, top: pos.y }} onKeyDown={onKeyDown}>
+      <div ref={ref} className="context-menu" role="menu" data-depth={depth} style={{ left: initPos.x, top: initPos.y }} onKeyDown={onKeyDown}>
         {items.map((item) => (
           <div key={item.id} role="none">
             {item.separatorBefore && <div className="menu-separator" role="separator" />}

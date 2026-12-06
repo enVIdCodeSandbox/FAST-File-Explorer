@@ -126,7 +126,7 @@ export const SETTINGS: SettingDef[] = [
 
   // ---- Appearance ----
   { key: "appearance.accent", section: "Appearance", label: "Accent color", control: { type: "color" } },
-  { key: "appearance.density", section: "Appearance", label: "Row density", description: "Compact fits as many rows as Windows 10 did.", control: { type: "select", options: [{ value: "compact", label: "Compact" }, { value: "comfortable", label: "Comfortable" }] }, keywords: "spacing size" },
+  { key: "appearance.density", section: "Appearance", alsoIn: ["Themes"], label: "Row density", description: "Ultra compact packs rows tightly (21px). Compact fits as many rows as Windows 10 did. Comfortable gives extra breathing room.", control: { type: "select", options: [{ value: "ultraCompact", label: "Ultra compact" }, { value: "compact", label: "Compact" }, { value: "comfortable", label: "Comfortable" }] }, keywords: "spacing size tight dense filepilot" },
   { key: "appearance.viewLevel", section: "Appearance", label: "Folder view", description: "Ctrl + scroll over a folder changes this too. It is remembered and used in every folder (Advanced > Files and lists > Use the same view in every folder).", control: { type: "select", options: [{ value: "0", label: "Details" }, { value: "1", label: "List" }, { value: "2", label: "Small icons" }, { value: "3", label: "Medium icons" }, { value: "4", label: "Large icons" }, { value: "5", label: "Extra large icons" }] }, keywords: "icons thumbnails details list size" },
   { key: "appearance.showDriveSpace", section: "Appearance", label: "Show drive space on This PC", description: "Free or used space under every drive (choose which on the This PC page).", control: toggle, keywords: "storage capacity" },
   { key: "appearance.sidebarDriveSpace", section: "Appearance", label: "Show drive space in the navigation pane", description: "Off by default. A thin bar under each drive in the Drives list, filled with the space used or the space free (whichever is chosen on the This PC page, or just below), and the figure beside the name.", control: toggle, keywords: "storage capacity sidebar left bar free used" },
@@ -295,6 +295,7 @@ const sectionOf = (d: (typeof ADVANCED)[number]) =>
 
 const alsoInOf = (key: string): string[] | undefined => {
   if (["ui.animations", "ui.animationLevel", "ui.customAnimations"].includes(key)) return ["Themes"];
+  if (["ui.zebra", "ui.zebraScope", "ui.zebraAutoColor", "ui.zebraColor", "ui.zebraOpacity", "ui.rowHeight", "ui.gridLines"].includes(key)) return ["Themes", "Appearance"];
   if (key.startsWith("cache.")) return ["Performance"];
   if (["thumbs.parallel", "thumbs.priority", "thumbs.quality", "thumbs.memoryDepth", "thumbs.bgCacheEnabled", "thumbs.bgCacheScope", "thumbs.bgCacheSubdirs"].includes(key)) return ["Performance"];
   if (["perf.thumbDelayMs", "perf.overscanRows"].includes(key)) return ["Thumbnails", "Folder views"];

@@ -164,7 +164,7 @@ pub struct Appearance {
     /// "dark", "light" or "system"
     pub theme: String,
     pub accent: String,
-    /// "compact" (Windows 10 density) or "comfortable"
+    /// "ultraCompact", "compact" (Windows 10 density) or "comfortable"
     pub density: String,
     /// User CSS appended after the built-in theme. See docs/THEMING.md.
     pub custom_css: String,
