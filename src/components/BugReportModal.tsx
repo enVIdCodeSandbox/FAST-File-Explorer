@@ -82,7 +82,7 @@ export function BugReportModal({
   const includedCount = preview ? preview.metrics.filter((m) => includeMetrics && !excludedSet.has(m.id)).length : 0;
 
   return (
-    <div className="dialog-backdrop" role="presentation" onClick={onClose}>
+    <div className="modal-backdrop bug-report-backdrop" role="presentation" onClick={onClose}>
       <div
         className="dialog bug-report-dialog"
         role="dialog"

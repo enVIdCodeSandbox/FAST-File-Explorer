@@ -248,29 +248,18 @@ pub async fn crash_send(
 }
 
 /// Where the form takes its answers, and the one question in it (a paragraph box).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const FORM_URL: &str = "https://docs.google.com/forms/d/e/1FAIpQLSdoBKWIIjyzHu5WcpxBid2BwjiaEnd_gwVwOiTb3Oze0sJBIw/formResponse";
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const FORM_FIELD: &str = "entry.1859183185";
 /// Longest answer sent. A longer report keeps its start (problem, computer, state) and its end (the last events).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const FORM_MAX_CHARS: usize = 40_000;
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn send_filtered(_path: &std::path::Path, _include_metrics: bool, _excluded: &[String]) -> CmdResult<String> {
-    Err("Sending crash reports is available on computers only. Copy the report from Settings > Storage instead.".into())
-}
-
 /// Reports being sent right now, so a double press cannot send one twice.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 static SENDING: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Takes the right to send one report, once: refused when it was sent before or is being sent now. Dropping the claim
 /// lets go of "being sent"; "sent" is remembered on disk by `mark_sent` and never lets go.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct Claim(std::path::PathBuf);
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Claim {
     fn take(path: &std::path::Path) -> Result<Claim, String> {
         if path.with_extension("sent").exists() {
@@ -285,14 +274,12 @@ impl Claim {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Drop for Claim {
     fn drop(&mut self) {
         SENDING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != &self.0);
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn post_google_form(url: &str, field: &str, text: &str, max_chars: usize, ua: &str) -> CmdResult<()> {
     let body = form_body_for(field, text, max_chars);
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -313,7 +300,6 @@ pub(crate) fn post_google_form(url: &str, field: &str, text: &str, max_chars: us
     outcome(resp.status().as_u16(), location.as_deref())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn send_filtered(path: &std::path::Path, include_metrics: bool, excluded_metrics: &[String]) -> CmdResult<String> {
     let _claim = Claim::take(path)?;
     let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -325,7 +311,6 @@ fn send_filtered(path: &std::path::Path, include_metrics: bool, excluded_metrics
 
 /// What the form's answer means. Success is a plain 200; a redirect to Google's sign-in, or a 401/403, means the form
 /// asks for an account now.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn outcome(code: u16, location: Option<&str>) -> Result<(), String> {
     match code {
         200 => Ok(()),
@@ -339,17 +324,15 @@ fn outcome(code: u16, location: Option<&str>) -> Result<(), String> {
 }
 
 /// The answer as the form wants it: one field, the whole report, shortened in the middle if it is very long.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn form_body_for(field: &str, text: &str, max_chars: usize) -> String {
     format!("{field}={}", enc(&shorten(text, max_chars)))
 }
 
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(test)]
 fn form_body(text: &str) -> String {
     form_body_for(FORM_FIELD, text, FORM_MAX_CHARS)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn shorten(text: &str, max: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max {
@@ -359,7 +342,6 @@ fn shorten(text: &str, max: usize) -> String {
     format!("{}\n[... shortened ...]\n{}", chars[..head].iter().collect::<String>(), chars[chars.len() - tail..].iter().collect::<String>())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn enc(s: &str) -> String {
     let mut o = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
@@ -372,7 +354,7 @@ fn enc(s: &str) -> String {
     o
 }
 
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(test)]
 mod form_tests {
     use super::*;
 
@@ -532,13 +514,29 @@ pub async fn crash_log_save(app: tauri::AppHandle, state: State<'_, Shared>, nam
     }
     let from = state.paths.crash.join(&name);
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri_plugin_dialog::DialogExt;
-        let Some(to) = app.dialog().file().set_file_name(&name).add_filter("Text file", &["txt"]).blocking_save_file() else {
-            return Ok(None);
-        };
-        let to = to.into_path().map_err(|e| e.to_string())?;
-        std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
-        Ok(Some(to.to_string_lossy().into_owned()))
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            use tauri_plugin_dialog::DialogExt;
+            let Some(to) = app.dialog().file().set_file_name(&name).add_filter("Text file", &["txt"]).blocking_save_file() else {
+                return Ok(None);
+            };
+            let to = to.into_path().map_err(|e| e.to_string())?;
+            std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+            return Ok(Some(to.to_string_lossy().into_owned()));
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            use tauri::Manager;
+            let base = app
+                .path()
+                .download_dir()
+                .or_else(|_| app.path().document_dir())
+                .map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+            let to = base.join(&name);
+            std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+            Ok(Some(to.to_string_lossy().into_owned()))
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -560,29 +558,46 @@ pub async fn save_text_file(app: tauri::AppHandle, name: String, variants: Vec<S
         return Err("Nothing to save".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri_plugin_dialog::DialogExt;
         let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " ._-()".contains(c) { c } else { '_' }).collect();
-        let mut dialog = app.dialog().file().set_file_name(format!("{safe}.{}", variants[0].ext));
-        for v in &variants {
-            dialog = dialog.add_filter(&v.label, &[v.ext.as_str()]);
-        }
-        let Some(to) = dialog.blocking_save_file() else { return Ok(None) };
-        let mut to = to.into_path().map_err(|e| e.to_string())?;
-        // The extension typed (or chosen) decides the format; with none, the first.
-        let chosen = to.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
-        let variant = variants.iter().find(|v| Some(v.ext.to_ascii_lowercase()) == chosen);
-        let variant = match variant {
-            Some(v) => v,
-            None => {
-                let v = &variants[0];
-                let mut os = to.into_os_string();
-                os.push(format!(".{}", v.ext));
-                to = std::path::PathBuf::from(os);
-                v
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            use tauri_plugin_dialog::DialogExt;
+            let mut dialog = app.dialog().file().set_file_name(format!("{safe}.{}", variants[0].ext));
+            for v in &variants {
+                dialog = dialog.add_filter(&v.label, &[v.ext.as_str()]);
             }
-        };
-        std::fs::write(&to, variant.contents.as_bytes()).map_err(|e| e.to_string())?;
-        Ok(Some(to.to_string_lossy().into_owned()))
+            let Some(to) = dialog.blocking_save_file() else { return Ok(None) };
+            let mut to = to.into_path().map_err(|e| e.to_string())?;
+            // The extension typed (or chosen) decides the format; with none, the first.
+            let chosen = to.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+            let variant = variants.iter().find(|v| Some(v.ext.to_ascii_lowercase()) == chosen);
+            let variant = match variant {
+                Some(v) => v,
+                None => {
+                    let v = &variants[0];
+                    let mut os = to.into_os_string();
+                    os.push(format!(".{}", v.ext));
+                    to = std::path::PathBuf::from(os);
+                    v
+                }
+            };
+            std::fs::write(&to, variant.contents.as_bytes()).map_err(|e| e.to_string())?;
+            return Ok(Some(to.to_string_lossy().into_owned()));
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            use tauri::Manager;
+            let base = app
+                .path()
+                .download_dir()
+                .or_else(|_| app.path().document_dir())
+                .map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+            let v = &variants[0];
+            let to = base.join(format!("{safe}.{}", v.ext));
+            std::fs::write(&to, v.contents.as_bytes()).map_err(|e| e.to_string())?;
+            Ok(Some(to.to_string_lossy().into_owned()))
+        }
     })
     .await
     .map_err(|e| e.to_string())?

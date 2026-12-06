@@ -28,7 +28,7 @@ import { handOver, useMerge } from "./util/mergeWindows";
 import { paneCommand, plainFolder } from "./split/state";
 import { startTaskbarProgress } from "./util/taskbarWire";
 import { ButtonBar, CommandLine } from "./components/UserCommands";
-import { isMobileOs } from "./util/native";
+import { isMobileOs, saveTextFileToDevice } from "./util/native";
 import { toggleTerminalPanel, useTerminal } from "./terminal/state";
 import { PickBar } from "./components/PickBar";
 import { latestLabel } from "./components/UpdatesPanel";
@@ -182,7 +182,18 @@ function AppInner() {
           },
           {
             label: "Save crash log",
-            run: () => void api.crashLogSave(name).then((to) => to && showToast(`Saved to ${to}`)).catch((e) => showToast(String(e))),
+            run: () =>
+              void api
+                .crashLogRead(name)
+                .then((text) => {
+                  const res = saveTextFileToDevice(name, text);
+                  if (res.handled) {
+                    showToast(`Saved to ${res.path}`);
+                    return null;
+                  }
+                  return api.crashLogSave(name).then((to) => to && showToast(`Saved to ${to}`));
+                })
+                .catch((e) => showToast(String(e))),
           },
         ],
       });
@@ -539,6 +550,7 @@ function AppInner() {
             <Part later><ConnectServer /></Part>
             <Part later><NetworkSignIn /></Part>
             <Part later><MacAccessPrompt /></Part>
+            {reviewBugName && <BugReportModal name={reviewBugName} onClose={() => setReviewBugName(null)} />}
             <Dialog />
             <Toast />
           </>
