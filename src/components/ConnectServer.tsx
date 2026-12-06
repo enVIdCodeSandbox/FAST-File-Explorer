@@ -5,19 +5,28 @@ import { useTerminal } from "../terminal/state";
 import { pickFile, sshFolder } from "../util/pickFile";
 import { rawRemoteLabel, splitRemote } from "../util/path";
 import { migrateServerIcon } from "./driveActions";
+import { Icon } from "./Icons";
 import { toggleRememberSshLogins, toggleRememberSshPassphrase } from "./Locks";
 
-const PROTOCOLS: { id: ServerProtocol; label: string }[] = [
-  { id: "sftp", label: "SFTP (SSH)" },
-  { id: "ssh", label: "SSH" },
-  { id: "ftp", label: "FTP" },
-  { id: "dav", label: "WebDAV" },
+export type ConnectProtocol = ServerProtocol | "smb";
+
+export const PROTOCOLS: { id: ConnectProtocol; label: string; short: string; note: string }[] = [
+  { id: "sftp", label: "SFTP (SSH)", short: "SFTP", note: "Encrypted file transfer" },
+  { id: "ssh", label: "SSH", short: "SSH", note: "Files + shell access" },
+  { id: "ftp", label: "FTP", short: "FTP", note: "Legacy unencrypted" },
+  { id: "dav", label: "WebDAV", short: "WebDAV", note: "Nextcloud / HTTPS" },
+  { id: "smb", label: "SMB Share", short: "SMB", note: "Windows / NAS network share (\\\\server\\share)" },
 ];
 
-const DEFAULT_PORT = (p: ServerProtocol, tls: boolean) => (p === "ftp" ? 21 : p === "sftp" || p === "ssh" ? 22 : tls ? 443 : 80);
+export const DEFAULT_PORT = (p: ConnectProtocol, tls: boolean) =>
+  p === "ftp" ? 21 : p === "sftp" || p === "ssh" ? 22 : p === "smb" ? 445 : tls ? 443 : 80;
+
+export function isValidServerPort(port: number): boolean {
+  return Number.isInteger(port) && port > 0 && port < 65536;
+}
 
 interface Fields {
-  protocol: ServerProtocol;
+  protocol: ConnectProtocol;
   host: string;
   port: string;
   user: string;
@@ -31,8 +40,19 @@ interface Fields {
 
 const EMPTY: Fields = { protocol: "sftp", host: "", port: "", user: "", password: "", keyFile: "", tls: true, path: "", remember: true, name: "" };
 
-/** Read `sftp://user@host:2222/folder` into form fields. */
+/** Read `sftp://user@host:2222/folder`, `smb://host/share`, or `\\host\share` into form fields. */
 export function fieldsFromUrl(url: string): Partial<Fields> {
+  const unc = /^\\\\([^\\]+)(?:\\(.*))?$/.exec(url.trim());
+  if (unc) {
+    return {
+      protocol: "smb",
+      tls: false,
+      user: "",
+      host: unc[1],
+      port: "",
+      path: (unc[2] ?? "").replace(/\\/g, "/"),
+    };
+  }
   const m = /^([a-z]+):\/\//i.exec(url);
   if (!m) return {};
   const scheme = m[1].toLowerCase();
@@ -43,13 +63,15 @@ export function fieldsFromUrl(url: string): Partial<Fields> {
   const hostport = at >= 0 ? authority.slice(at + 1) : authority;
   const colon = hostport.lastIndexOf(":");
   const hasPort = colon > 0 && /^\d+$/.test(hostport.slice(colon + 1));
+  const protocol: ConnectProtocol =
+    scheme === "ftp" ? "ftp" : scheme === "sftp" ? "sftp" : scheme === "ssh" ? "ssh" : scheme === "smb" ? "smb" : "dav";
   return {
-    protocol: scheme === "ftp" ? "ftp" : scheme === "sftp" ? "sftp" : scheme === "ssh" ? "ssh" : "dav",
+    protocol,
     tls: scheme === "davs",
     user,
     host: hasPort ? hostport.slice(0, colon) : hostport,
     port: hasPort ? hostport.slice(colon + 1) : "",
-    path: path === "/" ? "" : path,
+    path: path === "/" ? "" : protocol === "smb" ? path.replace(/^\/+/, "") : path,
   };
 }
 
@@ -62,6 +84,7 @@ export function ConnectServer() {
   const request = useStore((s) => s.connect);
   const picking = useStore((s) => !!s.picker);
   const home = useStore((s) => s.info?.home);
+  const servers = useStore((s) => s.servers);
   const [f, setF] = useState<Fields>(EMPTY);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,14 +129,34 @@ export function ConnectServer() {
 
   const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setF((x) => ({ ...x, [key]: value }));
   const close = () => useStore.getState().closeConnect();
+  const os = useStore((s) => s.info?.os);
   const port = f.port.trim() ? Number(f.port) : DEFAULT_PORT(f.protocol, f.tls);
-  const valid = f.host.trim().length > 0 && Number.isInteger(port) && port > 0 && port < 65536;
+  const smbReady = f.protocol !== "smb" || f.path.trim().length > 0;
+  const valid = f.host.trim().length > 0 && isValidServerPort(port) && smbReady;
   const plain = f.protocol === "ftp" || (f.protocol === "dav" && !f.tls);
 
   const connect = async (trust?: string) => {
     if (busy || !valid) return;
     setBusy(true);
     setError(null);
+    if (f.protocol === "smb") {
+      if (os === "android" || os === "ios") {
+        setError("Direct SMB share mounting is only available on desktop (Windows/macOS/Linux). On mobile, use SFTP or WebDAV.");
+        setBusy(false);
+        return;
+      }
+      const cleanShare = f.path.trim().replace(/^[/\\]+/, "").replace(/\//g, "\\");
+      const target = os === "windows" ? `\\\\${f.host.trim()}\\${cleanShare}` : `smb://${f.host.trim()}/${cleanShare.replace(/\\/g, "/")}`;
+      try {
+        const opened = await api.networkMap(target, null, f.user.trim() || undefined, f.password || undefined);
+        close();
+        if (opened) useStore.getState().navigate(opened);
+      } catch (e) {
+        setError(String(e instanceof Error ? e.message : e));
+        setBusy(false);
+      }
+      return;
+    }
     const usesSshKey = f.protocol === "sftp" || f.protocol === "ssh";
     const server: Server = { protocol: f.protocol, host: f.host.trim(), port, user: f.user.trim(), password: f.password, keyFile: usesSshKey && f.keyFile.trim() ? f.keyFile.trim() : null, tls: f.protocol === "dav" && f.tls, trust: trust ?? null };
     try {
@@ -177,73 +220,116 @@ export function ConnectServer() {
           e.stopPropagation();
         }}
       >
-        <h3>Connect to server</h3>
-        <label className="batch-field">
-          <span>Address (paste a whole address to fill in the rest)</span>
-          <input
-            className="text-input"
-            placeholder="sftp://me@files.example.com/photos or ssh://me@host"
-            spellCheck={false}
-            autoCapitalize="none"
-            autoCorrect="off"
-            inputMode="url"
-            onChange={(e) => /^(s?ftp|ssh|davs?):\/\//i.test(e.target.value.trim()) && setF((x) => ({ ...x, ...fieldsFromUrl(e.target.value.trim()) }))}
-          />
-        </label>
-        {error && <p className="connect-error" role="alert">{error}</p>}
-
-        <div className="batch-row">
-          <label className="batch-field narrow" style={{ width: 150 }}>
-            <span>Type</span>
-            <select value={f.protocol} onChange={(e) => set("protocol", e.target.value as ServerProtocol)}>
-              {PROTOCOLS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-          </label>
-          <label className="batch-field">
-            <span>Server</span>
-            <input ref={hostRef} className="text-input" value={f.host} placeholder="files.example.com" spellCheck={false} autoCapitalize="none" autoCorrect="off" inputMode="url" onChange={(e) => set("host", e.target.value)} />
-          </label>
-          <label className="batch-field narrow port">
-            <span>Port</span>
-            <input className="text-input" value={f.port} placeholder={String(DEFAULT_PORT(f.protocol, f.tls))} inputMode="numeric" onChange={(e) => set("port", e.target.value.replace(/\D/g, ""))} />
-          </label>
+        <div className="cs-dialog-head">
+          <div className="cs-dialog-title">
+            <span className="cs-dialog-icon"><Icon name="network" size={18} /></span>
+            <h3>Connect to server</h3>
+          </div>
+          <button type="button" className="icon-button" aria-label="Close" onClick={close}>
+            <Icon name="close" size={16} />
+          </button>
         </div>
 
-        <div className="batch-row">
-          <label className="batch-field">
-            <span>User name</span>
-            <input className="text-input" value={f.user} placeholder={f.protocol === "ftp" ? "leave empty to log in anonymously" : ""} spellCheck={false} autoCapitalize="none" autoCorrect="off" autoComplete="off" onChange={(e) => set("user", e.target.value)} />
-          </label>
-          <label className="batch-field">
-            <span>{(f.protocol === "sftp" || f.protocol === "ssh") && f.keyFile ? "Key passphrase" : "Password"}</span>
-            <input ref={passRef} className="text-input" type="password" value={f.password} autoComplete="off" onChange={(e) => set("password", e.target.value)} />
-          </label>
+        <div className="cs-proto-tabs" role="tablist" aria-label="Protocol">
+          {PROTOCOLS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="tab"
+              aria-selected={f.protocol === p.id}
+              className="cs-proto-tab"
+              data-on={f.protocol === p.id || undefined}
+              title={p.note}
+              onClick={() => set("protocol", p.id)}
+            >
+              <strong>{p.short}</strong>
+            </button>
+          ))}
         </div>
 
-        {(f.protocol === "sftp" || f.protocol === "ssh") && (
-          <label className="batch-field">
-            <span>Private key file (optional)</span>
-            <div className="key-row">
-              <input className="text-input" value={f.keyFile} placeholder="~/.ssh/id_ed25519" spellCheck={false} onChange={(e) => set("keyFile", e.target.value)} />
-              <button className="secondary"
+        {servers.length > 0 && !request.saved && (
+          <div className="cs-saved-strip" aria-label="Saved servers">
+            {servers.slice(0, 6).map((sv) => (
+              <button
+                key={`${sv.protocol}-${sv.host}-${sv.port}-${sv.user}`}
                 type="button"
-                title="Hide this form, browse to the key file in the window, and come back"
-                onClick={() => void pickFile("Choose your private key file", sshFolder(home)).then((p) => p && set("keyFile", p))}
+                className="cs-saved-chip"
+                onClick={() => setF((x) => ({ ...x, ...fieldsFromSaved(sv), remember: true }))}
               >
-                Browse…
+                <Icon name="network" size={12} />
+                <span>{sv.name || sv.host}</span>
               </button>
-            </div>
-          </label>
+            ))}
+          </div>
         )}
-        {f.protocol === "dav" && (
-          <label className="check-row">
-            <input type="checkbox" checked={f.tls} onChange={(e) => set("tls", e.target.checked)} /> Use a secure connection (HTTPS)
+
+        <div className="cs-section-card">
+          <label className="batch-field">
+            <span>Quick paste address</span>
+            <input
+              className="text-input"
+              placeholder="sftp://me@files.example.com/photos, smb://nas/media, or \\\\nas\\share"
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
+              inputMode="url"
+              onChange={(e) => {
+                const v = e.target.value.trim();
+                if (/^((s?ftp|ssh|davs?|smb):\/\/|\\\\)/i.test(v)) setF((x) => ({ ...x, ...fieldsFromUrl(v) }));
+              }}
+            />
           </label>
-        )}
-        <label className="batch-field">
-          <span>Folder (optional)</span>
-          <input className="text-input" value={f.path} placeholder={f.protocol === "dav" ? "/remote.php/dav/files/me" : "/home/me"} spellCheck={false} onChange={(e) => set("path", e.target.value)} />
-        </label>
+          {error && <p className="connect-error" role="alert">{error}</p>}
+
+          <div className="batch-row cs-host-row">
+            <label className="batch-field cs-host-field">
+              <span>Server host or IP</span>
+              <input ref={hostRef} className="text-input" value={f.host} placeholder="files.example.com" spellCheck={false} autoCapitalize="none" autoCorrect="off" inputMode="url" onChange={(e) => set("host", e.target.value)} />
+            </label>
+            <label className="batch-field narrow port cs-port-field">
+              <span>Port</span>
+              <input className="text-input" value={f.port} placeholder={String(DEFAULT_PORT(f.protocol, f.tls))} inputMode="numeric" onChange={(e) => set("port", e.target.value.replace(/\D/g, ""))} />
+            </label>
+          </div>
+        </div>
+
+        <div className="cs-section-card">
+          <div className="batch-row">
+            <label className="batch-field">
+              <span>User name</span>
+              <input className="text-input" value={f.user} placeholder={f.protocol === "ftp" ? "anonymous if empty" : "username"} spellCheck={false} autoCapitalize="none" autoCorrect="off" autoComplete="off" onChange={(e) => set("user", e.target.value)} />
+            </label>
+            <label className="batch-field">
+              <span>{(f.protocol === "sftp" || f.protocol === "ssh") && f.keyFile ? "Key passphrase" : "Password"}</span>
+              <input ref={passRef} className="text-input" type="password" value={f.password} autoComplete="off" onChange={(e) => set("password", e.target.value)} />
+            </label>
+          </div>
+
+          {(f.protocol === "sftp" || f.protocol === "ssh") && (
+            <label className="batch-field">
+              <span>Private key file (optional)</span>
+              <div className="key-row">
+                <input className="text-input" value={f.keyFile} placeholder="~/.ssh/id_ed25519" spellCheck={false} onChange={(e) => set("keyFile", e.target.value)} />
+                <button className="secondary"
+                  type="button"
+                  title="Hide this form, browse to the key file in the window, and come back"
+                  onClick={() => void pickFile("Choose your private key file", sshFolder(home)).then((p) => p && set("keyFile", p))}
+                >
+                  Browse…
+                </button>
+              </div>
+            </label>
+          )}
+          {f.protocol === "dav" && (
+            <label className="check-row">
+              <input type="checkbox" checked={f.tls} onChange={(e) => set("tls", e.target.checked)} /> Use a secure connection (HTTPS)
+            </label>
+          )}
+          <label className="batch-field">
+            <span>{f.protocol === "smb" ? "Share & subfolder (required)" : "Remote folder (optional)"}</span>
+            <input className="text-input" value={f.path} placeholder={f.protocol === "dav" ? "/remote.php/dav/files/me" : f.protocol === "smb" ? "media or Documents/Work" : "/home/me"} spellCheck={false} onChange={(e) => set("path", e.target.value)} />
+          </label>
+        </div>
 
         {plain && (
           <p className="connect-warning" role="note">
