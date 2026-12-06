@@ -1,8 +1,11 @@
 //! Native WebView2 memory target and lifecycle suspension helpers.
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(target_os = "windows")]
+use tauri::Manager;
 
 /// Browser flags passed to WebView2 windows on Windows to reduce background overhead.
+#[cfg(target_os = "windows")]
 pub const BROWSER_ARGS: &str = "--disable-background-networking --disable-component-update --disable-features=msEdgeMouseGestureDefaultEnabled,Translate,OptimizationHints";
 
 /// Hint the embedded webview to lower or restore its working-set / GPU / V8 memory target.
