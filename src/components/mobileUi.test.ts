@@ -183,12 +183,35 @@ describe("UI consistency & CSS layering guards", () => {
     };
     const modal = zOf(appCss, ".modal-backdrop");
     const setup = zOf(shellCss, ".setup-backdrop");
+    const bugReport = zOf(shellCss, ".bug-report-backdrop");
     const menu = zOf(appCss, ".context-menu");
     const selectMenu = zOf(appCss, ".cs-backdrop");
     const toast = zOf(appCss, ".toast");
     expect(modal).toBeLessThan(setup);
-    expect(setup).toBeLessThan(menu);
+    expect(setup).toBeLessThan(bugReport);
+    expect(bugReport).toBeLessThan(menu);
     expect(menu).toBeLessThan(selectMenu);
     expect(selectMenu).toBeLessThan(toast);
+  });
+
+  it("keeps ConnectServer hooks unconditional, portals ContextMenu with mobile attributes, and mounts BugReportModal on mobile", async () => {
+    const nodeFs = "node:fs";
+    const fs = await import(/* @vite-ignore */ nodeFs);
+    const connectSrc = fs.readFileSync(new URL("./ConnectServer.tsx", import.meta.url), "utf8") as string;
+    const earlyIdx = connectSrc.indexOf("if (!request || picking) return null;");
+    expect(earlyIdx).toBeGreaterThan(0);
+    expect(connectSrc.slice(earlyIdx)).not.toMatch(/\buse(Store|State|Effect|Ref|Memo|Callback|Terminal)\s*\(/);
+
+    const menuSrc = fs.readFileSync(new URL("./ContextMenu.tsx", import.meta.url), "utf8") as string;
+    expect(menuSrc).toContain("data-mobile={mobile || undefined}");
+    expect(menuSrc).toContain("data-phone={mobile ? phoneChrome : undefined}");
+
+    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8") as string;
+    expect((appSrc.match(/<BugReportModal\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+
+    const mobileCss = fs.readFileSync(new URL("../styles/mobile.css", import.meta.url), "utf8") as string;
+    expect(mobileCss).toContain(".m-app .font-area");
+    expect(mobileCss).toContain(".m-app .icons-bar");
+    expect(mobileCss).toContain(".menu-backdrop[data-mobile]");
   });
 });
