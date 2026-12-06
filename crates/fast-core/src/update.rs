@@ -16,6 +16,10 @@ pub fn artifact_name() -> Option<&'static str> {
         Some(if cfg!(target_arch = "aarch64") { "fast-file-explorer-build-windows-arm64" } else { "fast-file-explorer-build-windows-x64" })
     } else if cfg!(target_os = "macos") {
         Some("fast-file-explorer-build-macos-universal")
+    } else if cfg!(target_os = "android") {
+        Some("fast-file-explorer-android")
+    } else if cfg!(target_os = "ios") {
+        Some("fast-file-explorer-ios-unsigned")
     } else if cfg!(target_os = "linux") {
         Some(if cfg!(target_arch = "aarch64") { "fast-file-explorer-build-linux-arm64" } else { "fast-file-explorer-build-linux-x64" })
     } else {
@@ -122,6 +126,8 @@ pub enum InstallerKind {
     Deb,
     Rpm,
     Dmg,
+    Apk,
+    Ipa,
 }
 
 /// What kind of installer a file is, by its name.
@@ -139,6 +145,10 @@ pub fn kind_of_name(name: &str) -> Option<InstallerKind> {
         InstallerKind::Rpm
     } else if name.ends_with(".dmg") {
         InstallerKind::Dmg
+    } else if name.ends_with(".apk") {
+        InstallerKind::Apk
+    } else if name.ends_with(".ipa") {
+        InstallerKind::Ipa
     } else {
         return None;
     })
@@ -156,7 +166,17 @@ pub struct Target {
 impl Target {
     pub fn here() -> Target {
         Target {
-            os: if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
+            os: if cfg!(windows) {
+                "windows"
+            } else if cfg!(target_os = "macos") {
+                "macos"
+            } else if cfg!(target_os = "android") {
+                "android"
+            } else if cfg!(target_os = "ios") {
+                "ios"
+            } else {
+                "linux"
+            },
             arm: cfg!(target_arch = "aarch64"),
             appimage: std::env::var_os("APPIMAGE").is_some(),
         }
@@ -186,6 +206,8 @@ pub fn pick_asset<'a>(assets: &'a [Value], t: Target) -> Option<&'a Value> {
             ("linux", InstallerKind::Deb) => Some(1),
             ("linux", InstallerKind::Rpm) => Some(3),
             ("macos", InstallerKind::Dmg) => Some(0),
+            ("android", InstallerKind::Apk) => Some(0),
+            ("ios", InstallerKind::Ipa) => Some(0),
             _ => None,
         }
     };
@@ -301,6 +323,8 @@ pub fn find_installer(dir: &Path) -> Option<(PathBuf, InstallerKind)> {
         InstallerKind::Msi => 3,
         InstallerKind::Deb => 4,
         InstallerKind::Rpm => 5,
+        InstallerKind::Apk => 6,
+        InstallerKind::Ipa => 7,
     };
     found.sort_by_key(|(p, k)| (rank(*k), p.clone()));
     found.into_iter().next()
@@ -638,5 +662,28 @@ mod tests {
         assert!(digest_matches(None, "ff"));
         assert!(digest_matches(Some("sha256:FF"), "ff"));
         assert!(!digest_matches(Some("sha256:aa"), "ff"));
+    }
+
+    #[test]
+    fn detects_and_selects_mobile_release_packages() {
+        assert_eq!(kind_of_name("FAST-File-Explorer-android.apk"), Some(InstallerKind::Apk));
+        assert_eq!(kind_of_name("FAST-File-Explorer.IPA"), Some(InstallerKind::Ipa));
+        let listing = serde_json::json!([
+            {
+                "tag_name": "v42.0.0",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-06T00:00:00Z",
+                "assets": [
+                    { "id": 10, "name": "FAST-File-Explorer-android.apk", "size": 25_000_000, "browser_download_url": "https://example.com/app.apk" },
+                    { "id": 11, "name": "FAST-File-Explorer-ios.ipa", "size": 22_000_000, "browser_download_url": "https://example.com/app.ipa" }
+                ]
+            }
+        ]);
+        let android = pick_release(&listing, Target { os: "android", arm: true, appimage: false }).unwrap();
+        assert_eq!(android.version.as_deref(), Some("42.0.0"));
+        assert_eq!(android.download_url, "https://example.com/app.apk");
+        let ios = pick_release(&listing, Target { os: "ios", arm: true, appimage: false }).unwrap();
+        assert_eq!(ios.download_url, "https://example.com/app.ipa");
     }
 }
