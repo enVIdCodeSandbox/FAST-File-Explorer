@@ -22,7 +22,7 @@ import {
   type StorageColumn,
 } from "../util/storageActivity";
 import { ALL_METHODS, METHOD_NAME, METHOD_NOTE, jobGroup } from "../util/methods";
-import { isMobileOs, openAppDefaults } from "../util/native";
+import { isMobileOs, openAppDefaults, saveTextFileToDevice } from "../util/native";
 import { pickFolder } from "../util/pickFile";
 import { BugReportModal } from "./BugReportModal";
 import { RULES_KEY, cacheRules } from "../util/cacheRules";
@@ -1003,13 +1003,21 @@ export function StoragePanel() {
     if (text) await navigator.clipboard.writeText(text).then(() => showToast("Crash report copied. Paste it where you need it."));
   };
   const saveLog = async (name: string) => {
-    const text = await api.crashLogRead(name).catch(() => "");
-    if (!text) return;
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    try {
+      const text = await api.crashLogRead(name).catch(() => "");
+      if (!text) return;
+      const nativeRes = saveTextFileToDevice(name, text);
+      if (nativeRes.handled) {
+        showToast(`Saved to ${nativeRes.path}`);
+        return;
+      }
+      const saved = await api.crashLogSave(name).catch(() => null);
+      if (saved) {
+        showToast(`Saved to ${saved}`);
+      }
+    } catch (e) {
+      showToast(String(e instanceof Error ? e.message : e));
+    }
   };
   const [reviewCrash, setReviewCrash] = useState<string | null>(null);
 

@@ -18,6 +18,7 @@ package __PACKAGE__
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -26,6 +27,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.ViewGroup
@@ -242,6 +244,56 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  /** Saves a text file (e.g. activity or crash log) straight into the user's Downloads folder. Returns JSON {ok, path?, error?}. */
+  fun saveTextFile(filename: String, content: String): String {
+    val res = JSONObject()
+    val safeName = filename.trim().replace(Regex("[^A-Za-z0-9._()-]"), "_").ifEmpty { "log.txt" }
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+          put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+          put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+          put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+          put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val resolver = contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+          ?: throw IllegalStateException("Could not create entry in Downloads.")
+        try {
+          resolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+            ?: throw IllegalStateException("Could not open Downloads output stream.")
+          values.clear()
+          values.put(MediaStore.Downloads.IS_PENDING, 0)
+          resolver.update(uri, values, null, null)
+        } catch (inner: Exception) {
+          resolver.delete(uri, null, null)
+          throw inner
+        }
+        res.put("ok", true)
+        res.put("path", "Downloads/$safeName")
+      } else {
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        dir.mkdirs()
+        var out = File(dir, safeName)
+        var n = 1
+        while (out.exists()) {
+          val stem = safeName.substringBeforeLast('.', safeName)
+          val ext = if (safeName.contains('.')) ".${safeName.substringAfterLast('.')}" else ""
+          out = File(dir, "$stem-$n$ext")
+          n++
+        }
+        out.writeText(content, Charsets.UTF_8)
+        res.put("ok", true)
+        res.put("path", out.path)
+      }
+      res.toString()
+    } catch (e: Exception) {
+      res.put("ok", false)
+      res.put("error", e.message ?: e.javaClass.simpleName)
+      res.toString()
+    }
+  }
+
   /** "" when another app took the file, else the reason in words. */
   fun openFile(path: String): String {
     return try {
@@ -323,6 +375,9 @@ class FastNative(private val activity: MainActivity) {
 
   @JavascriptInterface
   fun openUrl(url: String): Boolean = activity.openUrl(url)
+
+  @JavascriptInterface
+  fun saveTextFile(filename: String, content: String): String = activity.saveTextFile(filename, content)
 
   @JavascriptInterface
   fun setBars(color: String, lightBackground: Boolean) = activity.setBars(color, lightBackground)

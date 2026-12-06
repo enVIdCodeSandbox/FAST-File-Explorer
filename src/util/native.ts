@@ -21,6 +21,8 @@ interface NativeBridge {
   openAppDefaults?(): void;
   /** Opens an external web URL in the system browser. */
   openUrl?(url: string): boolean;
+  /** Saves a text file into the device's Downloads folder. Returns JSON {ok, path?, error?}. */
+  saveTextFile?(filename: string, content: string): string;
   /** Colors the strips behind the status and navigation bars, and picks dark or light icons for them. */
   setBars(color: string, lightBackground: boolean): void;
 }
@@ -145,4 +147,25 @@ export function openExternalUrl(url: string): boolean {
     /* ignore */
   }
   return false;
+}
+
+/**
+ * Android only: save a plain-text log or file into the public Downloads directory
+ * where the user can inspect or attach it. Returns `{ handled: false }` when the
+ * native Android bridge isn't present so callers can fall back to `api.saveTextFile`.
+ */
+export function saveTextFileToDevice(
+  filename: string,
+  content: string,
+): { handled: true; path: string } | { handled: false } {
+  try {
+    const fn = bridge()?.saveTextFile;
+    if (!fn) return { handled: false };
+    const parsed = JSON.parse(fn(filename, content)) as { ok?: boolean; path?: string; error?: string };
+    if (!parsed.ok) throw new Error(parsed.error || "Could not save file to Downloads.");
+    return { handled: true, path: parsed.path || `Downloads/${filename}` };
+  } catch (e) {
+    if (bridge()?.saveTextFile) throw e;
+    return { handled: false };
+  }
 }

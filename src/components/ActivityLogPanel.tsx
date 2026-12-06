@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type ActivityActive, type ActivityEvent } from "../api";
 import { useStore } from "../store";
+import { saveTextFileToDevice } from "../util/native";
 import { Select } from "./CustomSelect";
 
 export type LogFilter = "all" | "problems" | "hung";
@@ -84,13 +85,38 @@ export function ActivityLogPanel() {
     if (all) await navigator.clipboard.writeText(all).then(() => showToast("Log copied."));
   };
   const save = async () => {
-    const all = await api.activityExport().catch(() => "");
-    if (!all) return;
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([all], { type: "text/plain" }));
-    a.download = `fast-explorer-log-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.txt`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    try {
+      const all = await api.activityExport().catch(() => "");
+      if (!all) {
+        showToast("Log is empty.");
+        return;
+      }
+      const stem = `fast-explorer-log-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
+      const filename = `${stem}.txt`;
+      const nativeRes = saveTextFileToDevice(filename, all);
+      if (nativeRes.handled) {
+        showToast(`Saved to ${nativeRes.path}`);
+        return;
+      }
+      const saved = await api.saveTextFile(stem, [{ label: "Text file", ext: "txt", contents: all }]).catch((e) => {
+        if (typeof window !== "undefined" && !(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) return undefined;
+        throw e;
+      });
+      if (typeof saved === "string") {
+        showToast(`Saved to ${saved}`);
+        return;
+      }
+      if (saved === undefined) {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([all], { type: "text/plain" }));
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        showToast(`Saved ${filename}`);
+      }
+    } catch (e) {
+      showToast(String(e instanceof Error ? e.message : e));
+    }
   };
   const clear = async () => {
     await api.activityClear();
