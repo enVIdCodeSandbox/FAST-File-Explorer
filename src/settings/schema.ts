@@ -314,7 +314,9 @@ for (const d of ADVANCED) {
           ? "Enabling background thumbnail caching for all directories will cause a significant disk space increase and is not recommended on lower-end devices."
           : d.key === "thumbs.bgCacheScope"
             ? "Caching all directories will cause a significant disk space increase for the app and is not recommended on lower-end devices."
-            : undefined);
+            : d.key === "perf.bgFullPower"
+              ? "Not recommended: keeping full power in the background prevents minimized throttling (~85-90% reduction) and can cause heavy background CPU, memory, and disk write usage."
+              : undefined);
   SETTINGS.push({
     key: `advanced.${d.key}`,
     section: sectionOf(d),
