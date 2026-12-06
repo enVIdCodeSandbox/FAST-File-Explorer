@@ -28,6 +28,7 @@ import {
   setThumbParallelism,
   setThumbPriority,
   thumbCacheKey,
+  thumbDirDepth,
   thumbSettleScale,
   trimThumbCache,
 } from "../util/thumbQueue";
@@ -81,6 +82,9 @@ export function Thumb({
   const priority = Number(adv<string>(settings, "thumbs.priority")) || 3;
   const parallelOverride = adv<number>(settings, "thumbs.parallel");
   const strong = useStore((s) => s.budget?.tier === "full" || s.budget?.tier === "manual");
+  const activeFolder = useStore((s) => s.tabs.find((t) => t.id === s.activeTab)?.location);
+  const fullRam = adv<boolean>(settings, "cache.everythingInMemory");
+  const thumbDepth = Math.max(0, Math.min(16, Math.round(adv<number>(settings, "thumbs.memoryDepth") ?? 1)));
   const cacheMb = useStore((s) => s.budget?.cacheMb ?? 256);
   const intensity = useStore((s) => s.budget?.intensity ?? 50);
 
@@ -148,6 +152,7 @@ export function Thumb({
     let alive = true;
     let dequeue: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let transientUrl: string | undefined;
     const gen = currentThumbGeneration();
     const timer = setTimeout(() => {
       dequeue = enqueueThumbJob({
@@ -162,8 +167,19 @@ export function Thumb({
           }
           try {
             const bytes = await api.thumbnail(path, px, jobGen);
-            const made = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-            rememberThumb(path, modified, px, videoPercent, made);
+            const head = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+            const mime = head.length >= 2 && head[0] === 0xff && head[1] === 0xd8 ? "image/jpeg" : "image/png";
+            const made = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            const depth = activeFolder ? thumbDirDepth(path, activeFolder) : 0;
+            const shouldCache = fullRam || (depth !== null && depth <= thumbDepth);
+            if (shouldCache) {
+              rememberThumb(path, modified, px, videoPercent, made);
+            } else if (!alive) {
+              URL.revokeObjectURL(made);
+              return;
+            } else {
+              transientUrl = made;
+            }
             if (alive) setUrl(made);
           } catch (e) {
             const why = String(e);
@@ -183,6 +199,7 @@ export function Thumb({
       clearTimeout(timer);
       clearTimeout(retry);
       dequeue?.();
+      if (transientUrl) URL.revokeObjectURL(transientUrl);
     };
   }, [key, path, modified, px, videoPercent, supported, baseSettle, rowIndex, again]);
 
