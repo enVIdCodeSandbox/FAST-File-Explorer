@@ -247,6 +247,7 @@ function perfPatch(l: Level): Patch {
     // thumbnails, then the three icon views and the details pane, then the small icons, and only the strongest levels
     // put them in the Details and List rows or force them on in every large view.
     ...thumbViews(l),
+    ...(l.id.startsWith("m-") ? { "advanced.thumbs.inSmall": l.thumbs && l.thumbPx >= 48 } : {}),
     "advanced.thumbs.quality": l.thumbQuality ?? "normal",
     "advanced.thumbs.prewarmImages": l.prewarmImages ?? "auto",
     "advanced.thumbs.maxImageMb": l.maxImageMb ?? 64,
@@ -291,7 +292,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-essential", name: "Essential", threads: 1, cacheMb: 8, index: false, allDrives: false, listings: false, prefetch: false,
     thumbs: false, thumbPx: 48, overscan: 2, folderSizes: false, sizeCache: false, thumbDiskMb: 0, keepUsage: false,
-    keepHardware: false, batterySaver: true, compactIdle: true,
+    keepHardware: false, batterySaver: true, compactIdle: true, thumbMs: 120, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 24,
     description: "The least it can do: one worker thread, nothing kept in memory or on storage, no thumbnails, no folder sizes and no search index. Search looks through the folder you are in.",
     recommendedFor: "Phones with 2 GB of memory or less: Android Go phones, phones from before about 2018, and very old tablets.",
     minRamGb: 0, minCores: 1, cpu: 8, memory: 2,
@@ -299,7 +300,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-light", name: "Light", threads: 1, cacheMb: 16, index: false, allDrives: false, listings: true, prefetch: false,
     thumbs: true, thumbPx: 48, overscan: 3, folderSizes: false, sizeCache: false, thumbDiskMb: 16, keepUsage: false,
-    keepHardware: true, batterySaver: true, compactIdle: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 65, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 32,
     description: "Still one thread. Remembers the last few folders so going back is instant, and shows small thumbnails. No folder sizes or search index.",
     recommendedFor: "Phones with 3 GB of memory: entry-level phones and older tablets.",
     minRamGb: 3, minCores: 4, cpu: 10, memory: 2,
@@ -307,7 +308,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-balanced", name: "Balanced", threads: 2, cacheMb: 32, index: false, allDrives: false, listings: true, prefetch: false,
     thumbs: true, thumbPx: 64, overscan: 4, folderSizes: false, sizeCache: true, thumbDiskMb: 48, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 45, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 48,
     description: "Two threads and a 32 MB cache. Thumbnails are kept on storage so picture folders open quickly. Folder sizes are shown only where they were measured before.",
     recommendedFor: "Phones with 4 GB of memory: most budget phones of the last few years.",
     minRamGb: 4, minCores: 6, cpu: 15, memory: 3,
@@ -315,7 +316,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-smooth", name: "Smooth", threads: 2, cacheMb: 64, index: false, allDrives: false, listings: true, prefetch: false,
     thumbs: true, thumbPx: 96, overscan: 6, folderSizes: true, sizeCache: true, thumbDiskMb: 96, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 30, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 64,
     description: "Sharper thumbnails and folder sizes measured in the background, still on two threads. No search index, so nothing runs while the app is idle.",
     recommendedFor: "Phones with 6 GB of memory: mid-range phones and most tablets.",
     minRamGb: 6, minCores: 8, cpu: 20, memory: 4,
@@ -323,7 +324,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-fast", name: "Fast", threads: 3, cacheMb: 96, index: true, allDrives: false, listings: true, prefetch: true,
     thumbs: true, thumbPx: 128, overscan: 8, folderSizes: true, sizeCache: true, thumbDiskMb: 160, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 18, thumbQuality: "normal", prewarmImages: "on", maxImageMb: 64,
     description: "Search becomes instant: built-in storage is indexed in the background on three threads, and folders you are likely to open next are prepared early.",
     recommendedFor: "Phones with 8 GB of memory: flagship phones of the last few years and good tablets.",
     minRamGb: 8, minCores: 8, cpu: 25, memory: 5,
@@ -331,7 +332,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-max", name: "Maximum", threads: 4, cacheMb: 160, index: true, allDrives: true, listings: true, prefetch: true,
     thumbs: true, thumbPx: 160, overscan: 10, folderSizes: true, sizeCache: true, thumbDiskMb: 256, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 10, thumbQuality: "normal", prewarmImages: "on", maxImageMb: 96,
     description: "The most a phone should give one app: four threads, a 160 MB cache, large thumbnails and an index of the memory card as well. It still slows down on battery and gives memory back in the background.",
     recommendedFor: "Phones and tablets with 12 GB of memory or more: current flagships, foldables and large tablets.",
     minRamGb: 12, minCores: 8, cpu: 35, memory: 6,

@@ -198,20 +198,24 @@ pub fn thumbnail_with(path: &Path, px: u32, cache_dir: Option<&Path>, opts: &Opt
         Kind::Image => {
             use std::io::Seek;
             let mut file = fs::File::open(path).map_err(|e| CoreError::io(path, e))?;
-            let orient = orientation_from_reader(&mut file);
-            let _ = file.seek(std::io::SeekFrom::Start(0));
-            let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
-                .with_guessed_format()
-                .map_err(|e| CoreError::io(path, e))?;
-            // Refuse images that would need an absurd buffer, scaling ceiling up when file-size limit is off.
-            let mut limits = image::Limits::default();
-            limits.max_alloc = Some(if opts.max_image_bytes == 0 { UNLOCKED_DECODE_BYTES } else { MAX_DECODE_BYTES });
-            reader.limits(limits);
-            let img = reader
-                .decode()
-                .map_err(|e| CoreError::Invalid(format!("cannot decode image: {e}")))?;
-            // Shrink first (cheap), then turn the small picture the way up the camera meant it.
-            encode(upright(img.thumbnail(render_px, render_px), orient))?
+            let (orient, fast_thumb) = exif_thumb_and_orientation(&mut file, render_px);
+            if let Some(exif_bytes) = fast_thumb {
+                exif_bytes
+            } else {
+                let _ = file.seek(std::io::SeekFrom::Start(0));
+                let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
+                    .with_guessed_format()
+                    .map_err(|e| CoreError::io(path, e))?;
+                // Refuse images that would need an absurd buffer, scaling ceiling up when file-size limit is off.
+                let mut limits = image::Limits::default();
+                limits.max_alloc = Some(if opts.max_image_bytes == 0 { UNLOCKED_DECODE_BYTES } else { MAX_DECODE_BYTES });
+                reader.limits(limits);
+                let img = reader
+                    .decode()
+                    .map_err(|e| CoreError::Invalid(format!("cannot decode image: {e}")))?;
+                // Shrink first (cheap), then turn the small picture the way up the camera meant it.
+                encode(upright(img.thumbnail(render_px, render_px), orient))?
+            }
         }
         Kind::Document | Kind::Video => fit(&render::render(path, render_px, kind, opts)?, render_px)?,
     };
@@ -260,14 +264,64 @@ impl Drop for LockGuard {
     }
 }
 
+#[cfg(test)]
 fn orientation_from_reader<R: std::io::Read + std::io::Seek>(reader: &mut R) -> u32 {
+    exif_thumb_and_orientation(reader, 0).0
+}
+
+/// Extract EXIF orientation and, when `render_px > 0`, any embedded IFD1 JPEG preview
+/// large enough for `render_px` (Samsung/phone gallery instant low-RAM path).
+fn exif_thumb_and_orientation<R: std::io::Read + std::io::Seek>(reader: &mut R, render_px: u32) -> (u32, Option<Vec<u8>>) {
     let Ok(exif) = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(reader)) else {
-        return 1;
+        return (1, None);
     };
-    exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+    let orient = exif
+        .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
         .and_then(|f| f.value.get_uint(0))
         .filter(|o| (1..=8).contains(o))
-        .unwrap_or(1)
+        .unwrap_or(1);
+    if render_px == 0 || render_px > 256 {
+        return (orient, None);
+    }
+    let Some(off) = exif.get_field(exif::Tag::JPEGInterchangeFormat, exif::In::THUMBNAIL).and_then(|f| f.value.get_uint(0)) else {
+        return (orient, None);
+    };
+    let Some(len) = exif.get_field(exif::Tag::JPEGInterchangeFormatLength, exif::In::THUMBNAIL).and_then(|f| f.value.get_uint(0)) else {
+        return (orient, None);
+    };
+    let (start, end) = (off as usize, off.saturating_add(len) as usize);
+    let buf = exif.buf();
+    if end <= start || end > buf.len() || len < 128 || len > 512 * 1024 {
+        return (orient, None);
+    }
+    let slice = &buf[start..end];
+    if !slice.starts_with(&[0xFF, 0xD8]) {
+        return (orient, None);
+    }
+    let Ok(dims) = image::ImageReader::with_format(std::io::Cursor::new(slice), image::ImageFormat::Jpeg).into_dimensions() else {
+        return (orient, None);
+    };
+    let longest = dims.0.max(dims.1);
+    if longest < 80 {
+        return (orient, None);
+    }
+    let thumb_orient = exif
+        .get_field(exif::Tag::Orientation, exif::In::THUMBNAIL)
+        .and_then(|f| f.value.get_uint(0))
+        .filter(|o| (1..=8).contains(o))
+        .unwrap_or(orient);
+    // Zero-decode fast path when the embedded EXIF preview already matches target orientation and size budget.
+    if thumb_orient == 1 && longest <= render_px {
+        return (orient, Some(slice.to_vec()));
+    }
+    let Ok(decoded) = image::load_from_memory_with_format(slice, image::ImageFormat::Jpeg) else {
+        return (orient, None);
+    };
+    let scaled = if longest > render_px { decoded.thumbnail(render_px, render_px) } else { decoded };
+    let Ok(encoded) = encode(upright(scaled, thumb_orient)) else {
+        return (orient, None);
+    };
+    (orient, Some(encoded))
 }
 
 #[cfg(test)]
@@ -291,12 +345,23 @@ fn upright(img: image::DynamicImage, orientation: u32) -> image::DynamicImage {
 }
 
 pub(crate) fn encode(img: image::DynamicImage) -> Result<Vec<u8>> {
+    use image::codecs::jpeg::JpegEncoder;
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
     let mut bytes = Vec::new();
+    // Opaque thumbnails >= 48px encode cleanly as fast JPEG (smaller IPC + hardware WebView decode);
+    // keep lossless PNG for alpha graphics and tiny icons.
+    if !img.color().has_alpha() && img.width().max(img.height()) >= 48 {
+        let rgb = img.to_rgb8();
+        let (w, h) = rgb.dimensions();
+        JpegEncoder::new_with_quality(&mut bytes, 84)
+            .write_image(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)
+            .map_err(|e| CoreError::Invalid(format!("cannot encode thumbnail: {e}")))?;
+        return Ok(bytes);
+    }
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
-    PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Adaptive)
+    PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::NoFilter)
         .write_image(rgba.as_raw(), w, h, image::ExtendedColorType::Rgba8)
         .map_err(|e| CoreError::Invalid(format!("cannot encode thumbnail: {e}")))?;
     Ok(bytes)
@@ -843,5 +908,85 @@ mod tests {
         let uri = "sftp://host/pic.png";
         write_cached_uri(&cache, uri, 256, 1000, &b128);
         assert!(read_cached_uri(&cache, uri, 96, 1000).is_some());
+    }
+
+    fn jpeg_with_ifd1_thumbnail(main_rgb: [u8; 3], thumb_rgb: [u8; 3], thumb_w: u32, thumb_h: u32, thumb_off_override: Option<u32>) -> Vec<u8> {
+        let mut main_jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(64, 48, image::Rgb(main_rgb)))
+            .write_to(&mut std::io::Cursor::new(&mut main_jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        let mut thumb_jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(thumb_w, thumb_h, image::Rgb(thumb_rgb)))
+            .write_to(&mut std::io::Cursor::new(&mut thumb_jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+
+        // Big-endian TIFF: header(8) + IFD0(2 + 12 + 4 = 18) -> IFD1 at offset 26;
+        // IFD1(2 + 2*12 + 4 = 30) -> embedded JPEG starts at offset 56.
+        let thumb_off = thumb_off_override.unwrap_or(56);
+        let thumb_len = thumb_jpeg.len() as u32;
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"MM\0\x2a");
+        tiff.extend_from_slice(&8u32.to_be_bytes());
+        // IFD0
+        tiff.extend_from_slice(&1u16.to_be_bytes());
+        tiff.extend_from_slice(&[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]); // Orientation = 1
+        tiff.extend_from_slice(&26u32.to_be_bytes()); // IFD1 offset
+        // IFD1 (tags sorted ascending: 0x0201, 0x0202)
+        tiff.extend_from_slice(&2u16.to_be_bytes());
+        tiff.extend_from_slice(&[0x02, 0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01]);
+        tiff.extend_from_slice(&thumb_off.to_be_bytes());
+        tiff.extend_from_slice(&[0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01]);
+        tiff.extend_from_slice(&thumb_len.to_be_bytes());
+        tiff.extend_from_slice(&0u32.to_be_bytes());
+        tiff.extend_from_slice(&thumb_jpeg);
+
+        let mut seg = b"Exif\0\0".to_vec();
+        seg.extend_from_slice(&tiff);
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        out.extend_from_slice(&((seg.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&seg);
+        out.extend_from_slice(&main_jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn exif_ifd1_thumbnail_uses_fast_path_for_small_views_and_falls_back_gracefully() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("camera.jpg");
+        // Blue main image, red 160x120 embedded EXIF IFD1 thumbnail
+        fs::write(&file, jpeg_with_ifd1_thumbnail([10, 40, 230], [235, 30, 20], 160, 120, None)).unwrap();
+
+        // Mobile size <= 256 uses embedded red EXIF thumbnail instantaneously
+        let small = thumbnail_cached(&file, 128, None).unwrap();
+        let img = image::load_from_memory(&small).unwrap().to_rgb8();
+        assert!(img.get_pixel(8, 8)[0] > 180 && img.get_pixel(8, 8)[2] < 80, "expected red EXIF IFD1 preview");
+
+        // Large size > 256 bypasses small IFD1 thumbnail and decodes primary image
+        let large = thumbnail_cached(&file, 320, None).unwrap();
+        let large_img = image::load_from_memory(&large).unwrap().to_rgb8();
+        assert!(large_img.get_pixel(8, 8)[2] > 180, "expected primary blue image at large render size");
+
+        // Out-of-bounds IFD1 offset falls back cleanly to primary image instead of erroring
+        let bad_ifd1 = d.path().join("bad_ifd1.jpg");
+        fs::write(&bad_ifd1, jpeg_with_ifd1_thumbnail([10, 40, 230], [235, 30, 20], 160, 120, Some(99_999))).unwrap();
+        let fallback = thumbnail_cached(&bad_ifd1, 128, None).unwrap();
+        let fb_img = image::load_from_memory(&fallback).unwrap().to_rgb8();
+        assert!(fb_img.get_pixel(8, 8)[2] > 180, "corrupt IFD1 offset must fall back cleanly");
+    }
+
+    #[test]
+    fn opaque_thumbnails_use_fast_jpeg_while_alpha_keeps_png() {
+        let d = tempfile::tempdir().unwrap();
+        let opaque = d.path().join("opaque.png");
+        image::RgbImage::from_pixel(120, 90, image::Rgb([40, 180, 90])).save(&opaque).unwrap();
+        let out_opaque = thumbnail_cached(&opaque, 96, None).unwrap();
+        assert!(out_opaque.starts_with(&[0xFF, 0xD8]), "expected compact JPEG bytes for opaque >= 48px thumbnail");
+
+        let alpha = d.path().join("alpha.png");
+        image::RgbaImage::from_pixel(120, 90, image::Rgba([40, 180, 90, 100])).save(&alpha).unwrap();
+        let out_alpha = thumbnail_cached(&alpha, 96, None).unwrap();
+        assert!(out_alpha.starts_with(&[0x89, 0x50, 0x4E, 0x47]), "expected PNG bytes when alpha channel present");
+        let rgba = image::load_from_memory(&out_alpha).unwrap().to_rgba8();
+        assert!(rgba.get_pixel(5, 5)[3] < 200, "alpha transparency must be preserved");
     }
 }
