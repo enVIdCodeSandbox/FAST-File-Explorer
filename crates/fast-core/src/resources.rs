@@ -159,6 +159,78 @@ pub fn dimmed(b: &Budget, mode: &str, attention: Attention) -> Budget {
     d
 }
 
+/// Apply background throttling when minimized or hidden unless the user explicitly opted into
+/// `full_power_bg` ("Not recommended" full power for thumbnails and directories in background).
+/// Drops CPU, memory, and disk-write intensity by ~85-90% while minimized/away.
+pub fn background_throttled(b: &Budget, mode: &str, attention: Attention, full_power_bg: bool) -> Budget {
+    if full_power_bg || attention == Attention::Active || mode == "off" {
+        return b.clone();
+    }
+    if attention == Attention::Away {
+        let mut d = b.clone();
+        d.io_threads = 1;
+        d.index_threads = 1;
+        d.thumb_threads = 1;
+        d.slow_thumb_threads = 1;
+        d.cache_mb = d.cache_mb.min(24);
+        d.listing_cache_dirs = d.listing_cache_dirs.min(4);
+        d.listing_cache_ram_mb = d.listing_cache_ram_mb.min(1);
+        d.background_indexing = false;
+        d.prefetch = false;
+        d.prefetch_limit = 0;
+        d.thumbnails = false;
+        d.prewarm_images = false;
+        d.prewarm_limit = 0;
+        d.folder_fill_limit = 8;
+        d.progress_ms = d.progress_ms.max(2500);
+        d.intensity = 5;
+        if d.index_max_entries != 0 {
+            d.index_max_entries = d.index_max_entries.min(d.cache_mb * 1024 * 1024 * 3 / 4 / BYTES_PER_ENTRY);
+        }
+        d.background = true;
+        return d;
+    }
+    dimmed(b, mode, attention)
+}
+
+/// Feathery startup budget ramp: prevents multi-gigabyte startup memory spikes regardless of
+/// performance tier by keeping initial threads, caches, and indexing light and easing in over 60s.
+pub fn startup_ramp(b: &Budget, elapsed_secs: u64) -> Budget {
+    let mut r = b.clone();
+    if elapsed_secs < 10 {
+        r.io_threads = r.io_threads.min(2).max(1);
+        r.index_threads = 1;
+        r.thumb_threads = r.thumb_threads.min(2).max(1);
+        r.slow_thumb_threads = 1;
+        r.cache_mb = r.cache_mb.min(32);
+        r.listing_cache_dirs = r.listing_cache_dirs.min(12);
+        r.listing_cache_ram_mb = r.listing_cache_ram_mb.min(4);
+        r.background_indexing = false;
+        r.prefetch = false;
+        r.prefetch_limit = 0;
+        r.prewarm_images = false;
+        r.prewarm_limit = r.prewarm_limit.min(24);
+        r.index_max_entries = if r.index_max_entries == 0 { 100_000 } else { r.index_max_entries.min(100_000) };
+        r.intensity = r.intensity.min(35);
+    } else if elapsed_secs < 30 {
+        r.io_threads = (r.io_threads / 2).max(1);
+        r.index_threads = (r.index_threads / 2).max(1);
+        r.thumb_threads = (r.thumb_threads / 2).max(1);
+        r.slow_thumb_threads = (r.slow_thumb_threads / 2).max(1);
+        r.cache_mb = r.cache_mb.min(128);
+        r.listing_cache_dirs = r.listing_cache_dirs.min(32);
+        r.listing_cache_ram_mb = r.listing_cache_ram_mb.min(12);
+        r.prefetch_limit = r.prefetch_limit.min(8);
+        r.prewarm_limit = r.prewarm_limit.min(128);
+        r.index_max_entries = if r.index_max_entries == 0 { 350_000 } else { r.index_max_entries.min(350_000) };
+        r.intensity = r.intensity.min(65);
+    } else if elapsed_secs < 60 {
+        r.cache_mb = r.cache_mb.min(512);
+        r.index_max_entries = if r.index_max_entries == 0 { 750_000 } else { r.index_max_entries.min(750_000) };
+    }
+    r
+}
+
 pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
     let cpus = sys.cpus.max(1);
     // The CPU share caps the number of worker threads; the thread limit caps it further.
@@ -561,5 +633,40 @@ mod tests {
         assert!(!b.thumbnails);
         assert!(b.intensity <= 10);
         assert_eq!(b.folder_fill_limit, 12);
+    }
+
+    #[test]
+    fn startup_ramp_starts_feathery_and_eases_in_over_time() {
+        let perf = Performance { priority: "manual".into(), max_threads: 0, max_cache_mb: 0, ..Default::default() };
+        let full = compute(&perf, &sys(32, 64, false, None));
+        let t0 = startup_ramp(&full, 0);
+        assert!(t0.io_threads <= 2);
+        assert!(t0.cache_mb <= 32);
+        assert!(!t0.background_indexing);
+        assert!(!t0.prefetch);
+        assert!(t0.index_max_entries > 0 && t0.index_max_entries <= 100_000);
+
+        let t20 = startup_ramp(&full, 20);
+        assert!(t20.cache_mb <= 128);
+        assert!(t20.index_max_entries <= 350_000);
+
+        let t65 = startup_ramp(&full, 65);
+        assert_eq!(t65, full);
+    }
+
+    #[test]
+    fn background_throttled_reduces_away_work_unless_full_power_override_is_enabled() {
+        let full = compute(&Performance::default(), &sys(16, 32, false, None));
+        let away = background_throttled(&full, "gentle", Attention::Away, false);
+        assert!(away.background);
+        assert_eq!(away.io_threads, 1);
+        assert_eq!(away.intensity, 5);
+        assert!(!away.thumbnails);
+        assert!(!away.background_indexing);
+        assert!(!away.prefetch);
+        assert!(away.listing_cache_ram_mb <= 1);
+
+        let override_on = background_throttled(&full, "aggressive", Attention::Away, true);
+        assert_eq!(override_on, full);
     }
 }
