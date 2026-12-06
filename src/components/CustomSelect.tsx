@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMobile } from "../util/device";
+import { getAppZoom, toZoomCss } from "../util/appZoom";
 import { Icon } from "./Icons";
 
 export interface SelectOption<T extends string | number = string> {
@@ -100,7 +101,15 @@ export function Select<T extends string | number>({
     const el = triggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    setRect(computeMenuRect(r, { width: window.innerWidth, height: window.innerHeight }, options.length));
+    const z = getAppZoom();
+    const computed = computeMenuRect(r, { width: window.innerWidth, height: window.innerHeight }, options.length);
+    setRect({
+      ...computed,
+      left: toZoomCss(computed.left, z),
+      top: toZoomCss(computed.top, z),
+      width: toZoomCss(computed.width, z),
+      maxHeight: toZoomCss(computed.maxHeight, z),
+    });
   }, [options.length]);
 
   useLayoutEffect(() => {

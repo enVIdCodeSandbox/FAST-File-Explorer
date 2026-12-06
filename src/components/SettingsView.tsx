@@ -23,6 +23,7 @@ import { Icon } from "./Icons";
 import { DeleteGuardPanel, LocksPanel, SshLoginsPanel } from "./Locks";
 import { MacAccessPanel } from "./MacAccess";
 import { UpdatesPanel } from "./UpdatesPanel";
+import { getAppZoom } from "../util/appZoom";
 import { FeatureRequestBox } from "./FeatureRequestBox";
 import { PerfPresetsPanel, ProfilesPanel, ResourcesPanel, UiPresetsPanel } from "./PresetPanels";
 import { shouldShowBatteryWarning, useBatteryStatus } from "../util/battery";
@@ -233,10 +234,10 @@ function ControlFor({ def }: { def: SettingDef }) {
   }
 }
 
-/** Keep a dragged panel at least partly on screen. */
-function clampOffset(x: number, y: number, w: number, h: number) {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+/** Keep a dragged panel at least partly on screen (coordinates in zoomed CSS px). */
+function clampOffset(x: number, y: number, w: number, h: number, z = getAppZoom()) {
+  const vw = window.innerWidth / z;
+  const vh = window.innerHeight / z;
   const maxX = vw / 2 + w / 2 - 80;
   const maxY = vh / 2 + h / 2 - 40;
   return { x: Math.max(-maxX, Math.min(maxX, x)), y: Math.max(-(vh / 2 - h / 2), Math.min(maxY, y)) };
@@ -396,9 +397,10 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
   const startDrag = (e: React.PointerEvent) => {
     if (detached || e.button !== 0 || !panel.current) return;
     const start = { px: e.clientX, py: e.clientY, x: pos.x, y: pos.y };
+    const z = getAppZoom();
     const box = panel.current.getBoundingClientRect();
     const move = (ev: PointerEvent) =>
-      useStore.setState({ settingsPos: clampOffset(start.x + ev.clientX - start.px, start.y + ev.clientY - start.py, box.width, box.height) });
+      useStore.setState({ settingsPos: clampOffset(start.x + (ev.clientX - start.px) / z, start.y + (ev.clientY - start.py) / z, box.width / z, box.height / z, z) });
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);

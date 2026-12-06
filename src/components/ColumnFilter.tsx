@@ -2,6 +2,7 @@
 // filter. Dates and sizes are offered as ranges (Today, Large…) rather than every distinct value.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { getAppZoom, toZoomCss } from "../util/appZoom";
 
 export function ColumnFilter({
   label,
@@ -42,7 +43,11 @@ export function ColumnFilter({
   useEffect(() => {
     const r = box.current?.getBoundingClientRect();
     if (!r) return;
-    setPos({ left: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)), top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) });
+    const z = getAppZoom();
+    setPos({
+      left: toZoomCss(Math.max(4, Math.min(x, window.innerWidth - r.width - 4)), z),
+      top: toZoomCss(Math.max(4, Math.min(y, window.innerHeight - r.height - 4)), z),
+    });
   }, [x, y, facets.length]);
 
   const all = useMemo(() => facets.map(([v]) => v), [facets]);

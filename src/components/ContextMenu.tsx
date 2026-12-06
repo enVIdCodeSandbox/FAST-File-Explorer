@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { createPortal } from "react-dom";
 import { usePhoneChrome } from "../util/chrome";
 import { useMobile } from "../util/device";
+import { getAppZoom, toZoomCss } from "../util/appZoom";
 import { Icon } from "./Icons";
 
 export interface MenuItem {
@@ -122,9 +123,10 @@ function Panel({
     const el = ref.current;
     if (!el) return;
     const { width, height } = el.getBoundingClientRect();
+    const z = getAppZoom();
     const clamped = clampMenuPos(x, y, width, height, window.innerWidth, window.innerHeight, depth, anchorLeft);
-    el.style.left = `${clamped.x}px`;
-    el.style.top = `${clamped.y}px`;
+    el.style.left = `${toZoomCss(clamped.x, z)}px`;
+    el.style.top = `${toZoomCss(clamped.y, z)}px`;
     if (depth === 0 && !focusedOnce.current) {
       focusedOnce.current = true;
       el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
@@ -156,13 +158,14 @@ function Panel({
   };
 
   const active = open && items.find((i) => i.id === open.id && i.children);
+  const z = getAppZoom();
   const initPos =
     typeof window !== "undefined"
       ? clampMenuPos(x, y, 240, Math.min(items.length * 30 + 8, window.innerHeight - 8), window.innerWidth, window.innerHeight, depth, anchorLeft)
       : { x, y };
   return (
     <>
-      <div ref={ref} className="context-menu" role="menu" data-depth={depth} style={{ left: initPos.x, top: initPos.y }} onKeyDown={onKeyDown}>
+      <div ref={ref} className="context-menu" role="menu" data-depth={depth} style={{ left: toZoomCss(initPos.x, z), top: toZoomCss(initPos.y, z) }} onKeyDown={onKeyDown}>
         {items.map((item) => (
           <div key={item.id} role="none">
             {item.separatorBefore && <div className="menu-separator" role="separator" />}

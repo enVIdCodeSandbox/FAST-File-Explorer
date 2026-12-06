@@ -14,6 +14,7 @@ import { pickFile } from "../util/pickFile";
 import { DetailsPane } from "./DetailsPane";
 import { Icon } from "./Icons";
 import { Select } from "./CustomSelect";
+import { getAppZoom, toZoomCss } from "../util/appZoom";
 
 /** Both versions of a file that exists on both sides: a picture (when there is one), size and date, and which is newer or bigger. */
 function ConflictPreview({ c }: { c: NonNullable<DialogRequest["compare"]> }) {
@@ -164,8 +165,9 @@ export function PropertiesDialog() {
 export function DragOverlay() {
   const view = useDragView((s) => s.view);
   if (!view) return null;
+  const z = getAppZoom();
   return (
-    <div className="drag-ghost" data-ok={view.ok || undefined} style={{ left: view.x + 14, top: view.y + 12 }}>
+    <div className="drag-ghost" data-ok={view.ok || undefined} style={{ left: toZoomCss(view.x + 14, z), top: toZoomCss(view.y + 12, z) }}>
       <span className="drag-ghost-name">{view.label}</span>
       {view.count > 1 && <span className="drag-ghost-count">{view.count}</span>}
       {view.text && <span className="drag-ghost-text">{view.text}</span>}
@@ -321,11 +323,12 @@ export function OpenWithDialog() {
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
     const [sx, sy, ox, oy] = [e.clientX, e.clientY, offset.x, offset.y];
+    const z = getAppZoom();
     const box = el.parentElement!.getBoundingClientRect();
     // Keep the whole window on the screen.
-    const limitX = Math.max(0, (window.innerWidth - box.width) / 2);
-    const limitY = Math.max(0, (window.innerHeight - box.height) / 2);
-    const move = (ev: PointerEvent) => setOffset({ x: Math.max(-limitX, Math.min(limitX, ox + ev.clientX - sx)), y: Math.max(-limitY, Math.min(limitY, oy + ev.clientY - sy)) });
+    const limitX = Math.max(0, (window.innerWidth - box.width) / (2 * z));
+    const limitY = Math.max(0, (window.innerHeight - box.height) / (2 * z));
+    const move = (ev: PointerEvent) => setOffset({ x: Math.max(-limitX, Math.min(limitX, ox + (ev.clientX - sx) / z)), y: Math.max(-limitY, Math.min(limitY, oy + (ev.clientY - sy) / z)) });
     const up = () => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);

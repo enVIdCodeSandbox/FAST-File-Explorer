@@ -9,6 +9,7 @@ import { Icon } from "./Icons";
 import { useStore } from "../store";
 import { NARROW_WINDOW, SIDEBAR_LIMITS, clampFloat, clampPanelSize, panelRange } from "../util/limits";
 import { Select } from "./CustomSelect";
+import { getAppZoom } from "../util/appZoom";
 
 export function useLayout(): [Layout, (next: Layout) => void] {
   const saved = useStore((s) => s.settings?.appearance.layout);
@@ -80,8 +81,8 @@ function Frame({ id, layout, setLayout, children, onGrab }: FrameProps) {
   const sidebarFolded = useStore((st) => !!st.settings?.appearance.sidebarCollapsed);
   const limits: React.CSSProperties | undefined = range
     ? sideDock
-      ? { minWidth: range[0], maxWidth: `min(${range[1]}px, 60vw)` }
-      : { minHeight: range[0], maxHeight: `min(${range[1]}px, 60vh)` }
+      ? { minWidth: range[0], maxWidth: `min(${range[1]}px, calc(0.6 * var(--vw, 100vw)))` }
+      : { minHeight: range[0], maxHeight: `min(${range[1]}px, calc(0.6 * var(--vh, 100vh)))` }
     : id === "sidebar" && sideDock
       ? { minWidth: sidebarFolded ? SIDEBAR_LIMITS.collapsed : SIDEBAR_LIMITS.min }
       : undefined;
@@ -96,11 +97,12 @@ function Frame({ id, layout, setLayout, children, onGrab }: FrameProps) {
     const at = sideDock ? e.clientX : e.clientY;
     // Dragging towards the middle of the window makes the panel bigger.
     const sign = state.dock === "right" || state.dock === "bottom" ? -1 : 1;
+    const z = getAppZoom();
     const room = (el.closest(".shell") as HTMLElement | null)?.getBoundingClientRect();
-    const roomAlong = sideDock ? room?.width ?? 1200 : room?.height ?? 800;
+    const roomAlong = (sideDock ? room?.width ?? 1200 : room?.height ?? 800) / z;
     let latest = start;
     const move = (m: PointerEvent) => {
-      latest = clampPanelSize(id, state.dock, start + sign * ((sideDock ? m.clientX : m.clientY) - at), roomAlong);
+      latest = clampPanelSize(id, state.dock, start + sign * (((sideDock ? m.clientX : m.clientY) - at) / z), roomAlong);
       setDragSize(latest);
     };
     const up = () => {

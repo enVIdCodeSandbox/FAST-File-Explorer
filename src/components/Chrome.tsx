@@ -4,6 +4,7 @@
 import { sk } from "../util/shortcutText";
 import { shellFor } from "../util/shellWords";
 import { viewLevelOf } from "../util/viewLevel";
+import { getAppZoom, toZoomCss } from "../util/appZoom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Select } from "./CustomSelect";
@@ -564,12 +565,12 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
      {!vertical && <div className="title-drag" data-tauri-drag-region />}
      {controls && os !== "macos" && side === "right" && <WindowControls />}
      {drag && draggedGroup && (
-       <div className="tab-group-chip tab-ghost-chip" style={{ left: drag.x - drag.w / 2, top: drag.y - 10, ["--group-color" as string]: draggedGroup.color }}>
+       <div className="tab-group-chip tab-ghost-chip" style={{ left: toZoomCss(drag.x) - drag.w / 2, top: toZoomCss(drag.y) - 10, ["--group-color" as string]: draggedGroup.color }}>
          {draggedGroup.name}
        </div>
      )}
      {drag && dragged && (
-       <div className="tab tab-ghost" data-detach={(!drag.inside && !drag.split) || undefined} style={{ left: drag.x - drag.w / 2, top: drag.y - 17, width: drag.w }}>
+       <div className="tab tab-ghost" data-detach={(!drag.inside && !drag.split) || undefined} style={{ left: toZoomCss(drag.x) - drag.w / 2, top: toZoomCss(drag.y) - 17, width: drag.w }}>
          <FileIcon kind={isAppLocation(dragged.location) ? "file" : "folder"} size={14} />
          <span className="tab-title">{tabs.length < 2 && !drag.inside && !drag.split ? "The only tab stays here" : tabTitle(dragged.location)}</span>
          {drag.split ? <span className="tab-ghost-hint">{tabs.length < 2 ? "Opens a copy" : "Split here"}</span> : !drag.inside && tabs.length > 1 && <span className="tab-ghost-hint">New window</span>}
@@ -1548,10 +1549,11 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
     if (next.subfolders && folder) navigate(searchLocation(toSearchQuery(next), folder), { replace: true });
   };
 
-  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - 336));
+  const z = getAppZoom();
+  const left = toZoomCss(Math.max(8, Math.min(anchor.left, window.innerWidth - 336 * z)), z);
   return createPortal(
     <div className="menu-backdrop" onMouseDown={onClose}>
-      <div className="filter-panel" style={{ left, top: anchor.bottom + 4 }} onMouseDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === "Escape" && onClose()}>
+      <div className="filter-panel" style={{ left, top: toZoomCss(anchor.bottom + 4, z) }} onMouseDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === "Escape" && onClose()}>
         <label className="filter-field">
           <span>Name contains</span>
           <input className="text-input" autoFocus value={filter.text} placeholder="Type to filter" onChange={(e) => change({ text: e.target.value })} />
@@ -2118,7 +2120,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           : {
               width,
               minWidth: collapsed ? Math.round(COLLAPSED_WIDTH * leftScale) : Math.round(MIN_WIDTH * leftScale),
-              maxWidth: collapsed ? Math.round(COLLAPSED_WIDTH * leftScale) : `min(${Math.round(MAX_WIDTH * leftScale)}px, 45vw)`,
+              maxWidth: collapsed ? Math.round(COLLAPSED_WIDTH * leftScale) : `min(${Math.round(MAX_WIDTH * leftScale)}px, calc(0.45 * var(--vw, 100vw)))`,
             }
       }
     >

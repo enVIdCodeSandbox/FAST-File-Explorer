@@ -9,6 +9,7 @@ import type React from "react";
 import { adv } from "../settings/advanced";
 import { useStore } from "../store";
 import { touchedIndexes, type BandGeometry } from "../util/band";
+import { getAppZoom } from "../util/appZoom";
 
 interface Options {
   scroller: React.RefObject<HTMLDivElement | null>;
@@ -48,8 +49,9 @@ export function useSelectionBand(o: Options) {
       return;
     }
     const rect = el.getBoundingClientRect();
+    const z = getAppZoom();
     // Not on the scrollbars.
-    if (ev.clientX >= rect.left + el.clientWidth || ev.clientY >= rect.top + el.clientHeight) return;
+    if (ev.clientX >= rect.left + el.clientWidth * z || ev.clientY >= rect.top + el.clientHeight * z) return;
     ev.preventDefault();
     el.focus();
     const ctrl = ev.ctrlKey || ev.metaKey;
@@ -59,8 +61,8 @@ export function useSelectionBand(o: Options) {
       o.onClearAll?.();
       o.commit(new Set());
     }
-    const startX = ev.clientX - rect.left + el.scrollLeft;
-    const startY = ev.clientY - rect.top + el.scrollTop;
+    const startX = (ev.clientX - rect.left) / z + el.scrollLeft;
+    const startY = (ev.clientY - rect.top) / z + el.scrollTop;
     let pointer = { x: ev.clientX, y: ev.clientY };
     let moved = false;
     let raf = 0;
@@ -69,8 +71,8 @@ export function useSelectionBand(o: Options) {
 
     const update = () => {
       const r0 = el.getBoundingClientRect();
-      const x = clamp(pointer.x - r0.left + el.scrollLeft, Math.max(el.scrollWidth, el.clientWidth));
-      const y = clamp(pointer.y - r0.top + el.scrollTop, Math.max(el.scrollHeight, el.clientHeight));
+      const x = clamp((pointer.x - r0.left) / z + el.scrollLeft, Math.max(el.scrollWidth, el.clientWidth));
+      const y = clamp((pointer.y - r0.top) / z + el.scrollTop, Math.max(el.scrollHeight, el.clientHeight));
       const l = Math.min(startX, x), r = Math.max(startX, x), t = Math.min(startY, y), b = Math.max(startY, y);
       if (!moved && Math.hypot(pointer.x - ev.clientX, pointer.y - ev.clientY) < 4) return;
       moved = true;
@@ -94,9 +96,9 @@ export function useSelectionBand(o: Options) {
     const tick = () => {
       // Near or past the top or bottom edge, the list scrolls, faster the further out.
       const r0 = el.getBoundingClientRect();
-      const top = r0.top + live.current.geometry.headerHeight;
-      const dy = pointer.y < top + zone ? -(top + zone - pointer.y) : pointer.y > r0.bottom - zone ? pointer.y - (r0.bottom - zone) : 0;
-      const dx = pointer.x < r0.left + zone ? -(r0.left + zone - pointer.x) : pointer.x > r0.right - zone ? pointer.x - (r0.right - zone) : 0;
+      const top = r0.top + live.current.geometry.headerHeight * z;
+      const dy = (pointer.y < top + zone * z ? -(top + zone * z - pointer.y) : pointer.y > r0.bottom - zone * z ? pointer.y - (r0.bottom - zone * z) : 0) / z;
+      const dx = (pointer.x < r0.left + zone * z ? -(r0.left + zone * z - pointer.x) : pointer.x > r0.right - zone * z ? pointer.x - (r0.right - zone * z) : 0) / z;
       if (autoScroll && moved && (dy || dx)) {
         el.scrollTop += Math.sign(dy) * Math.min(fastest, 4 + Math.abs(dy) / 2);
         el.scrollLeft += Math.sign(dx) * Math.min(fastest, 4 + Math.abs(dx) / 2);

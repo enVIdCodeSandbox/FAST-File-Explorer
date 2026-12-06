@@ -5,6 +5,7 @@
 // is shown here after a short delay. It hides on any click, key press or scroll.
 
 import { useEffect, useState } from "react";
+import { getAppZoom, toZoomCss } from "../util/appZoom";
 
 interface Tip {
   text: string;
@@ -62,13 +63,15 @@ export function Tooltips() {
   }, []);
 
   if (!tip) return null;
-  const below = tip.bottom + 40 < window.innerHeight;
-  const half = 160;
+  const z = getAppZoom();
+  const below = tip.bottom + 40 * z < window.innerHeight;
+  const half = 160 * z;
+  const visualLeft = Math.min(Math.max(tip.x, half + 6), window.innerWidth - half - 6);
   return (
     <div
       className="tooltip"
       role="tooltip"
-      style={{ left: Math.min(Math.max(tip.x, half + 6), window.innerWidth - half - 6), top: below ? tip.bottom + 6 : undefined, bottom: below ? undefined : window.innerHeight - tip.top + 6 }}
+      style={{ left: toZoomCss(visualLeft, z), top: below ? toZoomCss(tip.bottom + 6, z) : undefined, bottom: below ? undefined : toZoomCss(window.innerHeight - tip.top + 6, z) }}
     >
       {tip.text}
     </div>
