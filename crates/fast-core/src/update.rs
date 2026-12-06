@@ -15,7 +15,7 @@ pub fn artifact_name() -> Option<&'static str> {
     if cfg!(target_os = "windows") {
         Some(if cfg!(target_arch = "aarch64") { "fast-file-explorer-build-windows-arm64" } else { "fast-file-explorer-build-windows-x64" })
     } else if cfg!(target_os = "macos") {
-        Some("fast-file-explorer-build-macos-universal")
+        Some(if cfg!(target_arch = "aarch64") { "fast-file-explorer-build-macos-arm64" } else { "fast-file-explorer-build-macos-x64" })
     } else if cfg!(target_os = "android") {
         Some("fast-file-explorer-android")
     } else if cfg!(target_os = "ios") {
@@ -523,6 +523,12 @@ mod tests {
         assert_eq!(name(Target { os: "linux", arm: false, appimage: false }), "FAST.File.Explorer_0.3.0_amd64.deb");
         assert_eq!(name(Target { os: "linux", arm: true, appimage: true }), "FAST.File.Explorer_0.3.0_aarch64.AppImage");
         assert_eq!(name(Target { os: "macos", arm: true, appimage: false }), "FAST.File.Explorer_0.3.0_universal.dmg");
+        let split_mac = [
+            json!({"id": 1, "name": "FAST.File.Explorer_42.3.0_aarch64.dmg", "size": 5000, "browser_download_url": "https://github.com/o/r/releases/download/v42.3/arm.dmg"}),
+            json!({"id": 2, "name": "FAST.File.Explorer_42.3.0_x64.dmg", "size": 5000, "browser_download_url": "https://github.com/o/r/releases/download/v42.3/x64.dmg"}),
+        ];
+        assert_eq!(pick_asset(&split_mac, Target { os: "macos", arm: true, appimage: false }).unwrap()["name"], "FAST.File.Explorer_42.3.0_aarch64.dmg");
+        assert_eq!(pick_asset(&split_mac, Target { os: "macos", arm: false, appimage: false }).unwrap()["name"], "FAST.File.Explorer_42.3.0_x64.dmg");
         assert!(pick_asset(&assets[8..], Target { os: "windows", arm: false, appimage: false }).is_none());
     }
 
