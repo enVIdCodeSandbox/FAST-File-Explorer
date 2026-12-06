@@ -90,13 +90,15 @@ function guidanceFor(platform: PlatformId, arch: ArchId): { displayName: string;
   }
   if (platform === "android") {
     return {
-      displayName: "Android",
-      guidance: "Direct APK package for Android 7.0 and newer.",
+      displayName: "Android (Experimental)",
+      guidance:
+        "Experimental / in-development APK for Android 7.0+. Unstable — do not use on primary user devices.",
     };
   }
   return {
-    displayName: "iOS / iPadOS",
-    guidance: "Unsigned IPA package for sideloading with AltStore or Sideloadly.",
+    displayName: "iOS / iPadOS (Experimental)",
+    guidance:
+      "Experimental / in-development unsigned IPA for sideloading. Unstable — do not use on primary user devices.",
   };
 }
 
@@ -629,11 +631,19 @@ export function ReleaseMatrix({
               <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
                 <Smartphone className="h-4 w-4" />
               </span>
-              <div>
-                <h3 className="font-display text-lg font-bold text-ink-strong">Phones &amp; Tablets</h3>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-lg font-bold text-ink-strong">Phones &amp; Tablets</h3>
+                  <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                    Experimental · In Dev
+                  </span>
+                </div>
                 <p className="text-xs text-muted">Android 7+ APK and unsigned iOS/iPadOS IPA</p>
               </div>
             </div>
+            <p className="mt-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              <strong>Experimental downloads:</strong> Mobile builds are unstable and in active development — do not use on primary user devices (especially the iOS download).
+            </p>
             <div className="mt-4 flex flex-wrap gap-2">
               {mobileAssets.map((a) => (
                 <button
@@ -643,7 +653,11 @@ export function ReleaseMatrix({
                   className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-bg px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-accent hover:bg-accent-soft"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>{a.platform === "android" ? "Android (.apk)" : "iOS Unsigned (.ipa)"}</span>
+                  <span>
+                    {a.platform === "android"
+                      ? "Android (.apk) · Experimental"
+                      : "iOS Unsigned (.ipa) · Experimental"}
+                  </span>
                   <span className="opacity-70">{a.sizeFormatted}</span>
                 </button>
               ))}
