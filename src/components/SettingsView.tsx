@@ -20,6 +20,7 @@ import { Icon } from "./Icons";
 import { DeleteGuardPanel, LocksPanel, SshLoginsPanel } from "./Locks";
 import { MacAccessPanel } from "./MacAccess";
 import { UpdatesPanel } from "./UpdatesPanel";
+import { FeatureRequestBox } from "./FeatureRequestBox";
 import { PerfPresetsPanel, ProfilesPanel, ResourcesPanel, UiPresetsPanel } from "./PresetPanels";
 import { shouldShowBatteryWarning, useBatteryStatus } from "../util/battery";
 import { ActivityLogPanel } from "./ActivityLogPanel";
@@ -204,6 +205,8 @@ function ControlFor({ def }: { def: SettingDef }) {
       return <MetricsSettingsSection />;
     case "thumbBgDirs":
       return <ThumbBgDirsPanel />;
+    case "featureRequest":
+      return <FeatureRequestBox />;
     case "menuItems": {
       const hidden = new Set(value as string[]);
       return (
@@ -409,7 +412,7 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
             <section key={name}>
               <h3>{t(name)}</h3>
               {defs.map((d) => {
-                const wide = ["css", "menuItems", "themes", "imports", "layout", "storage", "activityLog", "perfPresets", "uiPresets", "profiles", "resources", "locks", "deleteGuard", "macAccess", "methods", "metrics", "icons", "fontAreas", "thumbBgDirs", "updates"].includes(d.control.type);
+                const wide = ["css", "menuItems", "themes", "imports", "layout", "storage", "activityLog", "perfPresets", "uiPresets", "profiles", "resources", "locks", "deleteGuard", "macAccess", "methods", "metrics", "icons", "fontAreas", "thumbBgDirs", "updates", "featureRequest"].includes(d.control.type);
                 const lockable = PRESET_CONTROLLED_KEYS.has(d.key);
                 const locked = lockable && !!settings && isSettingLocked(settings, d.key);
                 return (

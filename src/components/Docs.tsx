@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DOC_PAGES, searchDocs, type DocPage } from "../docs/pages";
 import { Markdown, slug } from "../docs/markdown";
+import { FeatureRequestBox } from "./FeatureRequestBox";
 
 export function Docs() {
   const [pageId, setPageId] = useState(DOC_PAGES[0].id);
@@ -66,6 +67,9 @@ export function Docs() {
         <article className="doc-article">
           <Markdown text={page.text} open={open} />
         </article>
+        <section className="docs-feedback">
+          <FeatureRequestBox />
+        </section>
       </div>
     </div>
   );

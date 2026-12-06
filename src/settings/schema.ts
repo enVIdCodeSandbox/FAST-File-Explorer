@@ -36,7 +36,8 @@ export type Control =
   | { type: "fontFamily"; fixedWidth?: boolean }
   | { type: "methods" }
   | { type: "metrics" }
-  | { type: "thumbBgDirs" };
+  | { type: "thumbBgDirs" }
+  | { type: "featureRequest" };
 
 export interface SettingDef {
   /** Dotted path into the Settings object, e.g. "general.showHidden". */
@@ -234,6 +235,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "updates.repo", section: "Updates", label: "Repository", description: "owner/name on GitHub whose builds are used.", control: { type: "text", placeholder: "enVIdPluginSuite/file-explorer" }, keywords: "github source fork" },
   { key: "updates.branch", section: "Updates", label: "Branch", description: "Only builds made from this branch are offered.", control: { type: "text", placeholder: "main" }, keywords: "github channel" },
   { key: "updates.token", section: "Updates", label: "GitHub access token (optional)", description: "GitHub lets only signed-in accounts download builds from its Actions page. With a token that may read Actions the app downloads from GitHub itself. Without one it uses nightly.link, which works only for repositories that have it installed. The token stays on this computer and is never part of exports or profiles.", control: { type: "text", secret: true, placeholder: "github_pat_…" }, keywords: "pat key secret password nightly" },
+  { key: "updates.featureRequest", section: "Updates", label: "Feature requests", description: "Share an idea or improvement directly with the developer.", control: { type: "featureRequest" }, keywords: "feature request feedback suggestion idea" },
 
   // ---- File transfers ----
   { key: "transfer.conflict", section: "File transfers", label: "When a file already exists", description: "Ask me shows, for each file that exists on both sides, how the two compare and lets you Replace, Skip or Keep both, for that file or for all that follow. Folders with the same name are merged, and the files inside are asked about one by one.", control: { type: "select", options: [{ value: "ask", label: "Ask me" }, { value: "keepBoth", label: "Keep both" }, { value: "overwrite", label: "Replace" }, { value: "skip", label: "Skip" }] }, keywords: "conflict duplicate overwrite" },

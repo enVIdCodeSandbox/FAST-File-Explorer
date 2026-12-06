@@ -1165,6 +1165,9 @@ export const api = {
   crashLogs: () => invoke<CrashLog[]>("crash_logs"),
   crashLogRead: (name: string) => invoke<string>("crash_log_read", { name }),
   crashSend: (name: string) => invoke<string>("crash_send", { name }),
+  featureRequestStatus: () => invoke<FeatureRequestStatus>("feature_request_status"),
+  featureRequestSend: (text: string, includeMetrics: boolean, excludedMetrics: string[]) =>
+    invoke<FeatureRequestStatus>("feature_request_send", { text, includeMetrics, excludedMetrics }),
   crashFolder: () => invoke<string>("crash_folder"),
   crashOpenFolder: () => invoke<void>("crash_open_folder"),
   saveTextFile: (name: string, variants: { label: string; ext: string; contents: string }[]) => invoke<string | null>("save_text_file", { name, variants }),
@@ -1377,6 +1380,19 @@ export interface DirectoryStorageProfile {
   estimatedPossibleItems: number;
   predictedOverallPercent: number;
   sections: DirectorySectionProfile[];
+}
+
+export interface TelemetryMetric {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export interface FeatureRequestStatus {
+  canSend: boolean;
+  lastSentAt: number | null;
+  nextAllowedAt: number | null;
+  metrics: TelemetryMetric[];
 }
 
 export interface UpdateLatest {

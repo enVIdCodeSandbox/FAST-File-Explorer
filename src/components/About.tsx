@@ -7,6 +7,7 @@ import { api, type BatteryInfo, type FullReport, type Lifespan, type PhysicalDis
 import { DEVELOPER, PROJECT } from "../about";
 import { useStore } from "../store";
 import { Icon } from "./Icons";
+import { FeatureRequestBox } from "./FeatureRequestBox";
 import { formatCount, formatDate, formatDuration, formatMemory, formatSize, shortVersion } from "../util/format";
 
 type Row = [label: string, value: React.ReactNode];
@@ -440,6 +441,10 @@ export function About() {
             Rebuild index now
           </button>
         </div>
+      </Section>
+
+      <Section title="Feature requests">
+        <FeatureRequestBox />
       </Section>
     </div>
   );

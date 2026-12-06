@@ -121,22 +121,31 @@ impl Drop for Claim {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn send(path: &std::path::Path) -> CmdResult<String> {
-    let _claim = Claim::take(path)?;
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let body = form_body(&text);
+pub(crate) fn post_google_form(url: &str, field: &str, text: &str, max_chars: usize, ua: &str) -> CmdResult<()> {
+    let body = form_body_for(field, text, max_chars);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(15)))
         .timeout_global(Some(std::time::Duration::from_secs(40)))
         .http_status_as_error(false)
         // A redirect is how Google says "sign in first": it must be seen, not followed.
         .max_redirects(0)
-        .user_agent("FAST-File-Explorer-crash")
+        .user_agent(ua)
         .build()
         .into();
-    let resp = agent.post(FORM_URL).content_type("application/x-www-form-urlencoded").send(body).map_err(|e| format!("Could not reach Google Forms: {e}. Check the internet connection and try again."))?;
+    let resp = agent
+        .post(url)
+        .content_type("application/x-www-form-urlencoded")
+        .send(body)
+        .map_err(|e| format!("Could not reach Google Forms: {e}. Check the internet connection and try again."))?;
     let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string);
-    outcome(resp.status().as_u16(), location.as_deref())?;
+    outcome(resp.status().as_u16(), location.as_deref())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn send(path: &std::path::Path) -> CmdResult<String> {
+    let _claim = Claim::take(path)?;
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    post_google_form(FORM_URL, FORM_FIELD, &text, FORM_MAX_CHARS, "FAST-File-Explorer-crash")?;
     crashlog::mark_sent(path);
     Ok("Sent to the developer. Thank you.".into())
 }
@@ -158,8 +167,13 @@ fn outcome(code: u16, location: Option<&str>) -> Result<(), String> {
 
 /// The answer as the form wants it: one field, the whole report, shortened in the middle if it is very long.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn form_body_for(field: &str, text: &str, max_chars: usize) -> String {
+    format!("{field}={}", enc(&shorten(text, max_chars)))
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 fn form_body(text: &str) -> String {
-    format!("{FORM_FIELD}={}", enc(&shorten(text, FORM_MAX_CHARS)))
+    form_body_for(FORM_FIELD, text, FORM_MAX_CHARS)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

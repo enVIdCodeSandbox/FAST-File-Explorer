@@ -3,6 +3,7 @@
 mod commands;
 mod iconpacks;
 mod crash;
+mod feedback;
 mod launch;
 mod metrics;
 // Used by the desktop build only; a phone compiles the code but never calls it.
@@ -560,6 +561,8 @@ pub fn run() {
             crash::crash_send,
             crash::crash_log_save,
             crash::save_text_file,
+            feedback::feature_request_status,
+            feedback::feature_request_send,
         ])
         .build(tauri::generate_context!())
         .expect("error while building FAST File Explorer")

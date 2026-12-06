@@ -77,6 +77,8 @@ const PATHS: Record<string, string> = {
   phone: "M5 1.5h6a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM7 12.5h2",
   camera: "M2 5h3l1-1.5h4L11 5h3v8H2zM8 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
   usb: "M8 14V3M8 3 6.5 4.5M8 3l1.5 1.5M8 9.5 5 8V6.5M8 11.5l3-1.5V8.5M4 5h2v1.5H4zM10 7h2v1.5h-2z",
+  download: "M8 2.5v8M5 7.5 8 10.5l3-3M3 13h10",
+  send: "M2 8l12-5-4 11-2.5-4.5zM7.5 9.5L14 3",
 };
 
 /** An icon from an icon pack, drawn in the text color. Only SVG that passed `safeSvg` is ever kept, and it is checked again here. */
