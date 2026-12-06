@@ -1,7 +1,10 @@
 // Settings: one searchable screen, divided into sections, generated from
 // src/settings/schema.ts. Changes apply and save immediately.
 
-import { isMobileNow } from "../util/device";
+import { isMobileNow, useMobile } from "../util/device";
+import { Select } from "./CustomSelect";
+import { usePhoneChrome } from "../util/chrome";
+import { applyUiPreset, UI_PRESETS } from "../settings/presets";
 import { useT } from "../i18n";
 import { About } from "./About";
 import { Docs } from "./Docs";
@@ -88,13 +91,12 @@ function ControlFor({ def }: { def: SettingDef }) {
     }
     case "select":
       return (
-        <select aria-label={t(def.label)} value={String(value)} onChange={(e) => set(e.target.value)}>
-          {c.options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {t(o.label)}
-            </option>
-          ))}
-        </select>
+        <Select
+          ariaLabel={t(def.label)}
+          value={String(value)}
+          options={c.options.map((o) => ({ value: o.value, label: t(o.label) }))}
+          onChange={(v) => set(v)}
+        />
       );
     case "number": {
       const clamped = (raw: string) => Math.max(c.min, Math.min(c.max, Math.round(Number(raw) || 0)));
@@ -270,22 +272,94 @@ function SaveBar() {
   );
 }
 
+export interface MobileSectionGroup {
+  title: string;
+  items: { id: string; icon: string; subtitle: string }[];
+}
+
+const MOBILE_SECTION_GROUPS: MobileSectionGroup[] = [
+  {
+    title: "Personalize",
+    items: [
+      { id: "Appearance", icon: "star", subtitle: "Density, row spacing, fonts & style" },
+      { id: "Themes", icon: "grid", subtitle: "Dark mode, colors & accent palettes" },
+      { id: "Presets and profiles", icon: "preset", subtitle: "Google, Samsung, Apple looks & speed" },
+      { id: "Folder views", icon: "list", subtitle: "List, grid, columns & sort defaults" },
+    ],
+  },
+  {
+    title: "Files & Performance",
+    items: [
+      { id: "General", icon: "home", subtitle: "Start page, hidden files & delete rules" },
+      { id: "Thumbnails", icon: "camera", subtitle: "Image & video preview quality and cache" },
+      { id: "Performance", icon: "cpu", subtitle: "Worker threads, memory caps & smoothness" },
+      { id: "File transfers", icon: "forward", subtitle: "Copy speed, verification & conflicts" },
+      { id: "Search", icon: "search", subtitle: "Search index & folder scope defaults" },
+    ],
+  },
+  {
+    title: "System & Safety",
+    items: [
+      { id: "Storage", icon: "drive", subtitle: "Caches, disk footprint & storage paths" },
+      { id: "Privacy and locks", icon: "lock", subtitle: "Saved logins, delete guard & telemetry" },
+      { id: "Notifications", icon: "info", subtitle: "Alerts & completion notices" },
+      { id: "Updates", icon: "download", subtitle: "Release checks & mobile download link" },
+      { id: "Right-click menu", icon: "more", subtitle: "Customize context & sheet actions" },
+      { id: "Terminal", icon: "terminal", subtitle: "Shell options & SSH terminal styling" },
+    ],
+  },
+  {
+    title: "Diagnostics & Info",
+    items: [
+      { id: "Metrics", icon: "chart", subtitle: "Live timings & telemetry viewer" },
+      { id: "Logs", icon: "clock", subtitle: "Recent activity & problem logs" },
+      { id: "Advanced", icon: "settings", subtitle: "Custom commands & maintenance" },
+      { id: "Documentation", icon: "folderOpen", subtitle: "User guide & troubleshooting" },
+      { id: "About", icon: "info", subtitle: "Version, build info & license" },
+    ],
+  },
+];
+
+export function mobileSectionGroupsFor(
+  available: SettingDef[],
+  os: string | undefined,
+): MobileSectionGroup[] {
+  const alwaysShown = new Set<string>(["Folder views", "Advanced", "Documentation", "About"]);
+  const allowed = new Set<string>(
+    SECTIONS.filter(
+      (s) =>
+        (s !== "macOS permissions" || os === "macos") &&
+        s !== "Layout" &&
+        s !== "Navigation pane" &&
+        (sectionHasSettings(available, s) || alwaysShown.has(s)),
+    ),
+  );
+  return MOBILE_SECTION_GROUPS.map((g) => ({
+    title: g.title,
+    items: g.items.filter((i) => allowed.has(i.id)),
+  })).filter((g) => g.items.length > 0);
+}
+
 export function SettingsView({ detached = false }: { detached?: boolean }) {
   const t = useT();
+  const mobile = useMobile();
+  const phoneChrome = usePhoneChrome();
   const os = useStore((s) => s.info?.os);
   const settings = useStore((s) => s.settings);
+  const initialQuery = useRef(useStore.getState().settingsQuery);
+  const initialSection = useRef(useStore.getState().settingsSection);
   const [query, setQuery] = useState(() => {
-    // Opened from somewhere that knows what to look for (the Tasks window's Settings button).
-    const q = useStore.getState().settingsQuery;
+    const q = initialQuery.current;
     if (q) useStore.setState({ settingsQuery: "" });
     return q;
   });
   const [section, setSection] = useState<string>(() => {
-    // Opened from a notice that points at one section (a crash report points at Storage).
-    const want = useStore.getState().settingsSection;
+    const want = initialSection.current;
     return (SECTIONS as readonly string[]).includes(want) ? want : SECTIONS[0];
   });
-  // (forgotten after mounting, not inside the initializer above, which React may run twice)
+  const [mobilePage, setMobilePage] = useState<"index" | "detail">(() =>
+    initialQuery.current || (SECTIONS as readonly string[]).includes(initialSection.current) ? "detail" : "index",
+  );
   useEffect(() => {
     if (useStore.getState().settingsSection) useStore.setState({ settingsSection: "" });
   }, []);
@@ -341,19 +415,25 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
   };
 
   const available = useMemo(() => SETTINGS.filter((d) => !d.os || (os && d.os.includes(os))), [os]);
+  const mobileGroups = useMemo(() => mobileSectionGroupsFor(available, os), [available, os]);
   const battery = useBatteryStatus();
   const q = query.trim().toLowerCase();
   const bySection = useMemo(
     () => groupSettingsBySection(available, SECTIONS, section, q),
     [available, q, section],
   );
+  const showMobileIndex = mobile && !q && mobilePage === "index";
+  const mobilePresets = useMemo(() => UI_PRESETS.filter((p) => p.mobile), []);
+  const density = settings?.appearance.density ?? "comfortable";
 
   const dialog = (
       <div
         ref={panel}
         className="settings"
         data-detached={detached || undefined}
-        style={detached ? undefined : { transform: `translate(${pos.x}px, ${pos.y}px)` }}
+        data-mobile={mobile || undefined}
+        data-mobile-page={mobile ? (showMobileIndex ? "index" : "detail") : undefined}
+        style={detached || mobile ? undefined : { transform: `translate(${pos.x}px, ${pos.y}px)` }}
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
@@ -363,52 +443,179 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
           e.stopPropagation();
         }}
       >
-        <aside className="settings-nav">
-          <h2
-            className="settings-drag"
-            data-draggable={!detached || undefined}
-            title={detached ? undefined : "Drag to move. Double-click to put it back in the middle."}
-            onPointerDown={startDrag}
-            onDoubleClick={() => useStore.setState({ settingsPos: { x: 0, y: 0 } })}
-          >
-            Settings
-          </h2>
-          <div className="search-box">
-            <Icon name="search" size={14} />
-            <input autoFocus={!isMobileNow()} value={query} placeholder="Search settings" aria-label="Search settings" onChange={(e) => setQuery(e.target.value)} />
-          </div>
-          {SECTIONS.filter((s) => sectionHasSettings(available, s) || ["Folder views", "Advanced", "Documentation", "About"].includes(s)).map((s) => (
-            <button
-              key={s}
-              className="side-item"
-              data-active={(!q && section === s) || undefined}
-              onClick={() => {
-                setQuery("");
-                setSection(s);
-              }}
+        {mobile ? (
+          <header className="m-settings-head">
+            <div className="m-settings-top">
+              {!showMobileIndex ? (
+                <button
+                  type="button"
+                  className="m-back m-settings-back"
+                  aria-label="Back to settings categories"
+                  onClick={() => {
+                    if (q) setQuery("");
+                    else setMobilePage("index");
+                  }}
+                >
+                  <Icon name={phoneChrome === "google" ? "back" : "chevron"} size={phoneChrome === "google" ? 20 : 18} />
+                  {phoneChrome === "apple" && <span>Settings</span>}
+                </button>
+              ) : (
+                <span className="m-settings-spacer" aria-hidden="true" />
+              )}
+              <h2 className="m-settings-title">{showMobileIndex ? t("Settings") : q ? t("Results") : t(section)}</h2>
+              <button type="button" className="m-text-button m-settings-done" aria-label="Close settings" onClick={close}>
+                {phoneChrome === "apple" ? t("Done") : <Icon name="close" size={20} />}
+              </button>
+            </div>
+            {(showMobileIndex || q) && (
+              <div className="m-settings-search-wrap">
+                <div className="m-search m-settings-search">
+                  <Icon name="search" size={17} />
+                  <input
+                    value={query}
+                    placeholder={t("Search all settings…")}
+                    aria-label={t("Search settings")}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                  {query && (
+                    <button type="button" className="m-icon-button" aria-label="Clear search" onClick={() => setQuery("")}>
+                      <Icon name="close" size={15} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </header>
+        ) : (
+          <aside className="settings-nav">
+            <h2
+              className="settings-drag"
+              data-draggable={!detached || undefined}
+              title={detached ? undefined : "Drag to move. Double-click to put it back in the middle."}
+              onPointerDown={startDrag}
+              onDoubleClick={() => useStore.setState({ settingsPos: { x: 0, y: 0 } })}
             >
-              {s}
-            </button>
-          ))}
-        </aside>
+              Settings
+            </h2>
+            <div className="search-box">
+              <Icon name="search" size={14} />
+              <input autoFocus={!isMobileNow()} value={query} placeholder="Search settings" aria-label="Search settings" onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            {SECTIONS.filter((s) => sectionHasSettings(available, s) || ["Folder views", "Advanced", "Documentation", "About"].includes(s)).map((s) => (
+              <button
+                key={s}
+                className="side-item"
+                data-active={(!q && section === s) || undefined}
+                onClick={() => {
+                  setQuery("");
+                  setSection(s);
+                }}
+              >
+                {s}
+              </button>
+            ))}
+          </aside>
+        )}
         <div className="settings-body">
           <div className="settings-scroll">
-          <div className="settings-close">
-            {detached ? (
-              <button className="secondary reattach" title="Put Settings back inside the main window" onClick={() => void api.reattach("settings").catch((err) => useStore.getState().showToast(String(err)))}>
-                <Icon name="popin" size={13} /> Reattach to window
+          {!mobile && (
+            <div className="settings-close">
+              {detached ? (
+                <button className="secondary reattach" title="Put Settings back inside the main window" onClick={() => void api.reattach("settings").catch((err) => useStore.getState().showToast(String(err)))}>
+                  <Icon name="popin" size={13} /> Reattach to window
+                </button>
+              ) : (
+                <button className="icon-button" aria-label="Open in its own window" title="Open in its own window: move it anywhere and resize it" onClick={detach}>
+                  <Icon name="popout" />
+                </button>
+              )}
+              <button className="icon-button" aria-label="Close settings" onClick={close}>
+                <Icon name="close" />
               </button>
-            ) : (
-              <button className="icon-button" aria-label="Open in its own window" title="Open in its own window: move it anywhere and resize it" onClick={detach}>
-                <Icon name="popout" />
-              </button>
-            )}
-            <button className="icon-button" aria-label="Close settings" onClick={close}>
-              <Icon name="close" />
-            </button>
-          </div>
-          {q && bySection.length === 0 && <p className="muted">No settings match "{query}".</p>}
-          {bySection.map(([name, defs]) => (
+            </div>
+          )}
+          {showMobileIndex ? (
+            <div className="m-settings-home">
+              <section className="m-settings-quick">
+                <div className="m-quick-card">
+                  <div className="m-quick-head">
+                    <strong>Device Look</strong>
+                    <span className="muted">Switch interface theme & layout</span>
+                  </div>
+                  <div className="m-quick-pills" role="group" aria-label="Mobile look preset">
+                    {mobilePresets.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="m-quick-pill"
+                        data-on={phoneChrome === p.id || undefined}
+                        onClick={() => {
+                          const dark = typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+                          useStore.getState().updateSettings((s) => applyUiPreset(s, p, !!dark));
+                        }}
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="m-quick-card">
+                  <div className="m-quick-head">
+                    <strong>Folder Spacing</strong>
+                    <span className="muted">Expanded Samsung cards vs compact rows</span>
+                  </div>
+                  <div className="m-quick-pills" role="group" aria-label="Folder spacing">
+                    {(
+                      [
+                        ["comfortable", "Expanded"],
+                        ["compact", "Compact"],
+                        ["ultraCompact", "Dense"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className="m-quick-pill"
+                        data-on={density === id || undefined}
+                        onClick={() => useStore.getState().updateSettings((s) => void (s.appearance.density = id))}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+              {mobileGroups.map((group) => (
+                <section key={group.title} className="m-settings-group">
+                  <h3>{group.title}</h3>
+                  <div className="m-settings-card">
+                    {group.items.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="m-settings-row"
+                        onClick={() => {
+                          setQuery("");
+                          setSection(item.id);
+                          setMobilePage("detail");
+                        }}
+                      >
+                        <span className="m-settings-row-icon"><Icon name={item.icon} size={18} /></span>
+                        <span className="m-settings-row-text">
+                          <strong>{t(item.id)}</strong>
+                          <span>{item.subtitle}</span>
+                        </span>
+                        <Icon name="chevron" size={15} />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          ) : (
+            <>
+              {q && bySection.length === 0 && <p className="muted">No settings match "{query}".</p>}
+              {bySection.map(([name, defs]) => (
             <section key={name}>
               <h3>{t(name)}</h3>
               {defs.map((d) => {
@@ -475,6 +682,8 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
               <h3>About</h3>
               <About />
             </section>
+          )}
+            </>
           )}
           </div>
           <SaveBar />
