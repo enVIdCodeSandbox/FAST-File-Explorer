@@ -1164,7 +1164,10 @@ export const api = {
   activityNote: (level: "info" | "warn" | "error", area: string, what: string, detail = "") => invoke<void>("activity_note", { level, area, what, detail }),
   crashLogs: () => invoke<CrashLog[]>("crash_logs"),
   crashLogRead: (name: string) => invoke<string>("crash_log_read", { name }),
-  crashSend: (name: string) => invoke<string>("crash_send", { name }),
+  crashPreview: (name: string, includeMetrics = true, excludedMetrics: string[] = []) =>
+    invoke<BugReportPreview>("crash_preview", { name, includeMetrics, excludedMetrics }),
+  crashSend: (name: string, includeMetrics = true, excludedMetrics: string[] = []) =>
+    invoke<string>("crash_send", { name, includeMetrics, excludedMetrics }),
   featureRequestStatus: () => invoke<FeatureRequestStatus>("feature_request_status"),
   featureRequestSend: (text: string, includeMetrics: boolean, excludedMetrics: string[]) =>
     invoke<FeatureRequestStatus>("feature_request_send", { text, includeMetrics, excludedMetrics }),
@@ -1393,6 +1396,12 @@ export interface FeatureRequestStatus {
   lastSentAt: number | null;
   nextAllowedAt: number | null;
   metrics: TelemetryMetric[];
+}
+
+export interface BugReportPreview {
+  name: string;
+  metrics: TelemetryMetric[];
+  previewText: string;
 }
 
 export interface UpdateLatest {

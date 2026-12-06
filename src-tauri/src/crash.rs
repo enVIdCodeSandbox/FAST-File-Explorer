@@ -2,9 +2,11 @@
 //! Automatic sending is off until the person turns it on in Settings (`crash.github`), or presses Send on one report.
 
 use crate::commands::CmdResult;
+use crate::feedback::TelemetryMetric;
 use crate::state::Shared;
 use fast_core::crashlog;
 use serde::Serialize;
+use std::collections::HashSet;
 use tauri::State;
 
 #[derive(Serialize)]
@@ -64,15 +66,185 @@ pub async fn crash_log_read(state: State<'_, Shared>, name: String) -> CmdResult
         .map_err(|e| e.to_string())?
 }
 
-/// Sends one report to the developer: it is filled into the project's bug report form (a Google Form that needs no
-/// sign-in and collects no e-mail address), so there is nothing for the person to do.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BugReportPreview {
+    pub name: String,
+    pub metrics: Vec<TelemetryMetric>,
+    pub preview_text: String,
+}
+
+fn parse_crash_metrics(raw: &str) -> Vec<TelemetryMetric> {
+    let mut vals: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    let mut has_context = false;
+    let mut has_events = false;
+    for line in raw.lines() {
+        let trimmed = line.trim_end();
+        if let Some(rest) = trimmed.strip_prefix("App:") {
+            vals.insert("appVersion", rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("Build:") {
+            if let Some(app) = vals.get_mut("appVersion") {
+                app.push_str(&format!(" ({})", rest.trim()));
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("OS:") {
+            vals.insert("os", rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("Arch:") {
+            vals.insert("arch", rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("CPU:") {
+            vals.insert("cpu", rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("Memory:") {
+            vals.insert("memory", rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("WebView:") {
+            vals.insert("webview", rest.trim().to_string());
+        } else if trimmed.starts_with("--- Window state") {
+            has_context = true;
+        } else if trimmed.starts_with("--- What happened last") || trimmed.starts_with("--- Commands still running") {
+            has_events = true;
+        }
+    }
+    let mut out = vec![
+        TelemetryMetric {
+            id: "appVersion".into(),
+            label: "App version & build".into(),
+            value: vals.remove("appVersion").unwrap_or_else(|| "FAST File Explorer".into()),
+        },
+        TelemetryMetric {
+            id: "os".into(),
+            label: "Operating system & kernel".into(),
+            value: vals.remove("os").unwrap_or_else(|| "Not recorded".into()),
+        },
+        TelemetryMetric {
+            id: "arch".into(),
+            label: "CPU architecture".into(),
+            value: vals.remove("arch").unwrap_or_else(|| std::env::consts::ARCH.into()),
+        },
+        TelemetryMetric {
+            id: "cpu".into(),
+            label: "Processor & logical cores".into(),
+            value: vals.remove("cpu").unwrap_or_else(|| "Not recorded".into()),
+        },
+        TelemetryMetric {
+            id: "memory".into(),
+            label: "Memory total, free & swap".into(),
+            value: vals.remove("memory").unwrap_or_else(|| "Not recorded".into()),
+        },
+        TelemetryMetric {
+            id: "webview".into(),
+            label: "WebView runtime".into(),
+            value: vals.remove("webview").unwrap_or_else(|| "Not recorded".into()),
+        },
+    ];
+    if has_context {
+        out.push(TelemetryMetric {
+            id: "context".into(),
+            label: "Last window state (redacted)".into(),
+            value: "Active tab / view layout summary".into(),
+        });
+    }
+    if has_events {
+        out.push(TelemetryMetric {
+            id: "events".into(),
+            label: "Recent operations trail (redacted)".into(),
+            value: "Commands & timestamps leading up to crash".into(),
+        });
+    }
+    out
+}
+
+pub fn filter_crash_report(raw: &str, include_metrics: bool, excluded_metrics: &[String]) -> String {
+    let excluded: HashSet<&str> = excluded_metrics.iter().map(|s| s.as_str()).collect();
+    let strip = |id: &str| !include_metrics || excluded.contains(id);
+
+    let mut out = String::with_capacity(raw.len());
+    let mut skip_section: Option<&'static str> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("--- ") || trimmed.starts_with("=== ") {
+            skip_section = None;
+            if trimmed.starts_with("--- Window state") && strip("context") {
+                skip_section = Some("context");
+                continue;
+            }
+            if (trimmed.starts_with("--- What happened last") || trimmed.starts_with("--- Commands still running"))
+                && strip("events")
+            {
+                skip_section = Some("events");
+                continue;
+            }
+        }
+        if skip_section.is_some() {
+            continue;
+        }
+        if (line.starts_with("App:") || line.starts_with("Build:")) && strip("appVersion") {
+            continue;
+        }
+        if line.starts_with("OS:") && strip("os") {
+            continue;
+        }
+        if line.starts_with("Arch:") && strip("arch") {
+            continue;
+        }
+        if line.starts_with("CPU:") && strip("cpu") {
+            continue;
+        }
+        if line.starts_with("Memory:") && strip("memory") {
+            continue;
+        }
+        if line.starts_with("WebView:") && strip("webview") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    crashlog::redact(&out)
+}
+
 #[tauri::command]
-pub async fn crash_send(state: State<'_, Shared>, name: String) -> CmdResult<String> {
+pub async fn crash_preview(
+    state: State<'_, Shared>,
+    name: String,
+    include_metrics: Option<bool>,
+    excluded_metrics: Option<Vec<String>>,
+) -> CmdResult<BugReportPreview> {
     if !safe_name(&name) {
         return Err("Not a crash log".into());
     }
     let path = state.paths.crash.join(&name);
-    tauri::async_runtime::spawn_blocking(move || send(&path)).await.map_err(|e| e.to_string())?
+    let inc = include_metrics.unwrap_or(true);
+    let exc = excluded_metrics.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let metrics = parse_crash_metrics(&raw);
+        let preview_text = filter_crash_report(&raw, inc, &exc);
+        Ok(BugReportPreview {
+            name,
+            metrics,
+            preview_text,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Sends one report to the developer: it is filled into the project's bug report form (a Google Form that needs no
+/// sign-in and collects no e-mail address), so there is nothing for the person to do.
+#[tauri::command]
+pub async fn crash_send(
+    state: State<'_, Shared>,
+    name: String,
+    include_metrics: Option<bool>,
+    excluded_metrics: Option<Vec<String>>,
+) -> CmdResult<String> {
+    if !safe_name(&name) {
+        return Err("Not a crash log".into());
+    }
+    let path = state.paths.crash.join(&name);
+    let inc = include_metrics.unwrap_or(true);
+    let exc = excluded_metrics.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || send_filtered(&path, inc, &exc))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Where the form takes its answers, and the one question in it (a paragraph box).
@@ -85,7 +257,7 @@ const FORM_FIELD: &str = "entry.1859183185";
 const FORM_MAX_CHARS: usize = 40_000;
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn send(_path: &std::path::Path) -> CmdResult<String> {
+fn send_filtered(_path: &std::path::Path, _include_metrics: bool, _excluded: &[String]) -> CmdResult<String> {
     Err("Sending crash reports is available on computers only. Copy the report from Settings > Storage instead.".into())
 }
 
@@ -142,10 +314,11 @@ pub(crate) fn post_google_form(url: &str, field: &str, text: &str, max_chars: us
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn send(path: &std::path::Path) -> CmdResult<String> {
+fn send_filtered(path: &std::path::Path, include_metrics: bool, excluded_metrics: &[String]) -> CmdResult<String> {
     let _claim = Claim::take(path)?;
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    post_google_form(FORM_URL, FORM_FIELD, &text, FORM_MAX_CHARS, "FAST-File-Explorer-crash")?;
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let filtered = filter_crash_report(&raw, include_metrics, excluded_metrics);
+    post_google_form(FORM_URL, FORM_FIELD, &filtered, FORM_MAX_CHARS, "FAST-File-Explorer-crash")?;
     crashlog::mark_sent(path);
     Ok("Sent to the developer. Thank you.".into())
 }
@@ -246,11 +419,57 @@ mod form_tests {
         assert!(outcome(429, None).unwrap_err().contains("too many"));
         assert!(outcome(500, None).unwrap_err().contains("500"));
     }
+
+    #[test]
+    fn filter_crash_report_strips_excluded_telemetry_metrics() {
+        let raw = "\
+=== FAST File Explorer crash report ===
+Kind: Panic
+
+--- Problem ---
+index out of bounds
+
+--- Computer ---
+App:        FAST File Explorer 40.0.0
+OS:         Windows 11
+CPU:        Ryzen 9 (16 logical cores)
+Memory:     64.0 GB total, 40.0 GB free
+WebView:    132.0
+
+--- Window state (last known) ---
+tab: C:\\Work
+
+--- What happened last (oldest first, last 1 events) ---
+12:00:00 -> open
+=== end ===
+";
+        let filtered = filter_crash_report(raw, true, &["cpu".into(), "context".into()]);
+        assert!(filtered.contains("index out of bounds"));
+        assert!(filtered.contains("OS:         Windows 11"));
+        assert!(!filtered.contains("Ryzen 9"));
+        assert!(!filtered.contains("Window state"));
+        assert!(filtered.contains("What happened last"));
+
+        let stripped_all = filter_crash_report(raw, false, &[]);
+        assert!(stripped_all.contains("index out of bounds"));
+        assert!(!stripped_all.contains("Windows 11"));
+        assert!(!stripped_all.contains("What happened last"));
+    }
 }
 
 /// At start: if sending is on, send reports that were not sent yet (a few at most, quietly).
 pub fn send_pending(st: &crate::state::AppState) {
-    let on = st.settings.read().advanced.get("crash.github").and_then(|v| v.as_bool()).unwrap_or(false);
+    let (on, include_metrics, excluded_metrics) = {
+        let adv = &st.settings.read().advanced;
+        let on = adv.get("crash.github").and_then(|v| v.as_bool()).unwrap_or(false);
+        let inc = adv.get("feedback.bugIncludeMetrics").and_then(|v| v.as_bool()).unwrap_or(true);
+        let exc: Vec<String> = adv
+            .get("feedback.bugExcludedMetrics")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        (on, inc, exc)
+    };
     if !on {
         return;
     }
@@ -260,7 +479,7 @@ pub fn send_pending(st: &crate::state::AppState) {
     }
     std::thread::spawn(move || {
         for l in todo {
-            if send(&l.path).is_err() {
+            if send_filtered(&l.path, include_metrics, &excluded_metrics).is_err() {
                 break;
             }
         }

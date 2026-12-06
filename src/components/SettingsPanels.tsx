@@ -23,6 +23,7 @@ import {
 import { ALL_METHODS, METHOD_NAME, METHOD_NOTE, jobGroup } from "../util/methods";
 import { isMobileOs, openAppDefaults } from "../util/native";
 import { pickFolder } from "../util/pickFile";
+import { BugReportModal } from "./BugReportModal";
 import { RULES_KEY, cacheRules } from "../util/cacheRules";
 import { DOCK_LABEL, PANELS, PRESETS, moveTo, nudge, panelsAt, type Dock } from "../util/layout";
 import { THEMES } from "../util/themes";
@@ -1044,19 +1045,7 @@ export function StoragePanel() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
-  const [sending, setSending] = useState<string | null>(null);
-  const sendLog = (name: string) => {
-    if (sending) return;
-    setSending(name);
-    void api
-      .crashSend(name)
-      .then((m) => showToast(m))
-      .catch((e) => showToast(String(e)))
-      .finally(() => {
-        setSending(null);
-        void api.crashLogs().then(setCrashes).catch(() => {});
-      });
-  };
+  const [reviewCrash, setReviewCrash] = useState<string | null>(null);
 
   if (!loaded) return <p className="muted">Measuring…</p>;
   return (
@@ -1158,8 +1147,8 @@ export function StoragePanel() {
                   Save as text file
                 </button>
                 {!c.sent && (
-                  <button className="secondary" disabled={sending !== null} onClick={() => sendLog(c.name)}>
-                    {sending === c.name ? "Sending…" : "Send to the developer"}
+                  <button className="secondary" onClick={() => setReviewCrash(c.name)}>
+                    Send to the developer…
                   </button>
                 )}
                 {c.name in shown && <pre className="crash-text">{shown[c.name]}</pre>}
@@ -1169,6 +1158,13 @@ export function StoragePanel() {
           </>
         )}
       </div>
+      {reviewCrash && (
+        <BugReportModal
+          name={reviewCrash}
+          onClose={() => setReviewCrash(null)}
+          onSent={() => void api.crashLogs().then(setCrashes).catch(() => {})}
+        />
+      )}
       <div className="button-row">
         <button className="secondary" onClick={reload}>
           Refresh sizes

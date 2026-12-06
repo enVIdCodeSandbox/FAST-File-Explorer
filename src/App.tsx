@@ -33,6 +33,7 @@ import { PickBar } from "./components/PickBar";
 import { latestLabel } from "./components/UpdatesPanel";
 import { Notices } from "./components/Notices";
 import { DetachedTransfers, Transfers } from "./components/Transfers";
+import { BugReportModal } from "./components/BugReportModal";
 import { DrivesView, HomeView, SearchView } from "./components/Views";
 import { commandById, commandsFor, mouseComboOf } from "./settings/keys";
 import { noteFsActivity, startLiveTracker, useLive } from "./util/liveFiles";
@@ -155,6 +156,7 @@ function AppInner() {
       window.removeEventListener("keydown", esc);
     };
   }, []);
+  const [reviewBugName, setReviewBugName] = useState<string | null>(null);
   // Tell the person when the last run stopped unexpectedly, and where the report is.
   useEffect(() => {
     if (!ready) return;
@@ -167,10 +169,8 @@ function AppInner() {
         seconds: 90,
         actions: [
           {
-            label: "Send to developer",
-            // Filled into the bug report form for the person: nothing to open, nothing to press.
-            // Once: the backend refuses a report that was already sent, and says so.
-            run: () => void api.crashSend(name).then((m) => showToast(m)).catch((e) => showToast(String(e))),
+            label: "Send to developer…",
+            run: () => setReviewBugName(name),
           },
           {
             label: "View crash log",
@@ -624,6 +624,7 @@ function AppInner() {
       <PermissionsDialog />
       <OpenWithDialog />
       <LockDialog />
+      {reviewBugName && <BugReportModal name={reviewBugName} onClose={() => setReviewBugName(null)} />}
       <IconPickerDialog />
       <IconContextMenu />
       <ChooseDetails />

@@ -558,6 +558,7 @@ pub fn run() {
             crash::crash_report,
             crash::crash_logs,
             crash::crash_log_read,
+            crash::crash_preview,
             crash::crash_send,
             crash::crash_log_save,
             crash::save_text_file,
