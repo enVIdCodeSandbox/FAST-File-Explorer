@@ -132,7 +132,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.event_name != 'pull_request' }}
+          key: test-${{ matrix.os }}
+          # Non-gating test caches are read-only here so they never evict release caches
+          # under GitHub's 10 GB per-repo cache cap.
+          save-if: false
       - name: Test the engine
         run: cargo test -p fast-core
 
@@ -154,11 +157,16 @@ jobs:
             os: windows-latest
             args: "--bundles nsis,msi"
             targets: ""
-          - name: macOS universal (.dmg, Apple silicon and Intel)
-            artifact: macos-universal
+          - name: macOS Apple Silicon (.dmg)
+            artifact: macos-arm64
             os: macos-latest
-            args: "--target universal-apple-darwin --bundles dmg,app"
-            targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+            args: "--target aarch64-apple-darwin --bundles dmg,app"
+            targets: "aarch64-apple-darwin"
+          - name: macOS Intel (.dmg)
+            artifact: macos-x64
+            os: macos-latest
+            args: "--target x86_64-apple-darwin --bundles dmg,app"
+            targets: "x86_64-apple-darwin"
           # These two need runners that not every account has, or a toolchain
           # the runner image may lack. A failure here does not fail the run.
           - name: Windows ARM64 (.exe)
@@ -192,7 +200,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.artifact }}
-          save-if: ${{ github.event_name != 'pull_request' }}
+          save-if: ${{ github.event_name != 'pull_request' && !matrix.optional }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -321,12 +329,20 @@ jobs:
         run: |
           find build-files -type f | sort
           missing=0
-          for pattern in '*x64-setup.exe' '*x64_en-US.msi' '*.AppImage' '*.deb' '*.rpm' '*universal.dmg'; do
+          for pattern in '*x64-setup.exe' '*x64_en-US.msi' '*.AppImage' '*.deb' '*.rpm'; do
             if ! find build-files -type f -iname "$pattern" | grep -q .; then
               echo "::error::No installer matching $pattern: not publishing."
               missing=1
             fi
           done
+          if ! find build-files -type f \( -iname '*aarch64.dmg' -o -iname '*arm64.dmg' \) | grep -q .; then
+            echo "::error::No Apple Silicon macOS .dmg found: not publishing."
+            missing=1
+          fi
+          if ! find build-files -type f \( -iname '*x64.dmg' -o -iname '*x86_64.dmg' \) | grep -q .; then
+            echo "::error::No Intel macOS .dmg found: not publishing."
+            missing=1
+          fi
           for pattern in '*.apk' '*.ipa'; do
             if ! find build-files -type f -iname "$pattern" | grep -q .; then
               echo "::warning::No $pattern was built (see the Mobile jobs): publishing without it."
