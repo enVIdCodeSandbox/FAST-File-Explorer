@@ -244,6 +244,17 @@ fn cache_source_allowed(
     (kind, allowed)
 }
 
+static ACTIVE_DIR: std::sync::LazyLock<parking_lot::Mutex<Option<String>>> = std::sync::LazyLock::new(Default::default);
+
+fn allow_listing_ram(st: &Shared, path: &str) -> bool {
+    if advanced_bool(st, "cache.everythingInMemory", false) {
+        return true;
+    }
+    let depth = advanced_u64(st, "cache.memoryDepth", 1).clamp(0, 16) as usize;
+    let active = ACTIVE_DIR.lock().clone();
+    fast_core::foldercache::within_memory_window(active.as_deref(), path, depth)
+}
+
 fn schedule_folder_cache_flush(st: &Shared) {
     st.mark_cache_write("listings");
     static ARMED: AtomicBool = AtomicBool::new(false);
@@ -252,7 +263,8 @@ fn schedule_folder_cache_flush(st: &Shared) {
     }
     let st2 = st.clone();
     st.pools.background_io().spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        let slow_bg = st2.budget.read().background && !advanced_bool(&st2, "perf.bgFullPower", false);
+        std::thread::sleep(std::time::Duration::from_millis(if slow_bg { 2000 } else { 250 }));
         ARMED.store(false, Ordering::Release);
         loop {
             let (batch, max_bytes) = {
@@ -313,6 +325,8 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         let (source_kind, source_allowed) = cache_source_allowed(&st, &path, &drives);
         let remember = meta_caching && source_allowed;
         let now_u64 = now_secs().max(0) as u64;
+        *ACTIVE_DIR.lock() = Some(path.clone());
+        let ram_ok = allow_listing_ram(&st, &path);
 
         if remember && !force_refresh {
             let intensity = st.budget.read().intensity;
@@ -322,7 +336,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                     fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &path, show_hidden, ttl_secs, now_u64)
                 {
                     let prio = listing_priority(&st, &path, intensity, now_u64 as i64);
-                    st.listings.lock().put_with_priority(&path, disk_entries.clone(), show_hidden, src, saved_at, false, prio);
+                    st.listings.lock().put_with_policy(&path, disk_entries.clone(), show_hidden, src, saved_at, false, prio, ram_ok);
                     st.mark_cache_write("listings");
                     hit = Some((disk_entries, fresh));
                 }
@@ -334,7 +348,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                 if let Some(idx_entries) = st.index.read().direct_children(Path::new(&path), show_hidden) {
                     let entries = Arc::new(idx_entries);
                     let prio = listing_priority(&st, &path, intensity, now_u64 as i64);
-                    st.listings.lock().put_with_priority(&path, entries.clone(), show_hidden, source_kind, now_u64, false, prio);
+                    st.listings.lock().put_with_policy(&path, entries.clone(), show_hidden, source_kind, now_u64, false, prio, ram_ok);
                     st.mark_cache_write("listings");
                     hit = Some((entries, false));
                 }
@@ -365,7 +379,8 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                         if entry::fingerprint(&fresh_arc) != entry::fingerprint(&shown) {
                             let now2 = now_secs().max(0) as u64;
                             let prio = listing_priority(&st2, &path2, st2.budget.read().intensity, now2 as i64);
-                            st2.listings.lock().put_with_priority(&path2, fresh_arc.clone(), show_hidden, source_kind, now2, true, prio);
+                            let ram_ok2 = allow_listing_ram(&st2, &path2);
+                            st2.listings.lock().put_with_policy(&path2, fresh_arc.clone(), show_hidden, source_kind, now2, true, prio, ram_ok2);
                             schedule_folder_cache_flush(&st2);
                             if !is_remote_src {
                                 note_index_change(&st2, &[PathBuf::from(&path2)]);
@@ -386,7 +401,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             };
             if remember {
                 let prio = listing_priority(&st, &path, st.budget.read().intensity, now_u64 as i64);
-                st.listings.lock().put_with_priority(&path, res.entries.clone(), show_hidden, source_kind, now_u64, true, prio);
+                st.listings.lock().put_with_policy(&path, res.entries.clone(), show_hidden, source_kind, now_u64, true, prio, ram_ok);
                 schedule_folder_cache_flush(&st);
             }
             return Ok(res);
@@ -412,7 +427,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         st.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&path));
         if remember {
             let prio = listing_priority(&st, &path, st.budget.read().intensity, now_u64 as i64);
-            st.listings.lock().put_with_priority(&path, entries.clone(), show_hidden, source_kind, now_u64, true, prio);
+            st.listings.lock().put_with_policy(&path, entries.clone(), show_hidden, source_kind, now_u64, true, prio, ram_ok);
             schedule_folder_cache_flush(&st);
         }
         if streamed && entries.len() > 25_000 {
@@ -687,14 +702,16 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
                 warmed_bytes += est;
                 let path_str = p.to_string_lossy().into_owned();
                 let prio = listing_priority(st, &path_str, intensity, now);
-                st.listings.lock().put_with_priority(
+                let ram_ok = allow_listing_ram(st, &path_str);
+                st.listings.lock().put_with_policy(
                     &path_str,
                     Arc::new(entries),
                     show_hidden,
                     src_kind,
-                    now.max(0) as u64,
+                    now as u64,
                     disk_on,
                     prio,
+                    ram_ok,
                 );
                 flushed_any |= disk_on;
             }
@@ -1698,8 +1715,10 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                     }
                     let enabled = {
                         let b = state.budget.read().clone();
+                        let bg_full = advanced_bool(&state, "perf.bgFullPower", false);
                         b.thumbnails
                             && b.intensity > 25
+                            && (!b.background || bg_full)
                             && advanced_bool(&state, "cache.thumbnails", true)
                             && advanced_bool(&state, "thumbs.bgCacheEnabled", false)
                     };
@@ -1809,8 +1828,11 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                                     }
                                 }
                             }
-                            // Gentle pacing so CPU and disk remain free for user work.
-                            let pace_ms = if state.budget.read().intensity >= 75 { 45 } else { 110 };
+                            // Gentle pacing so CPU and disk remain free for user work (~88% slower if backgrounded).
+                            let b_now = state.budget.read().clone();
+                            let bg_full = advanced_bool(&state, "perf.bgFullPower", false);
+                            let base_pace = if b_now.intensity >= 75 { 45 } else { 110 };
+                            let pace_ms = if b_now.background && !bg_full { base_pace * 8 } else { base_pace };
                             tokio::select! {
                                 _ = wake.notified() => break,
                                 _ = tokio::time::sleep(std::time::Duration::from_millis(pace_ms)) => {}
@@ -2544,6 +2566,13 @@ pub fn start_indexing(app: AppHandle, st: Shared) {
     std::thread::Builder::new()
         .name("indexer".into())
         .spawn(move || {
+            // Delay saved index hydration slightly so startup stays feathery and paints UI before loading index RAM.
+            for _ in 0..3 {
+                if st.shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
             load_saved_index(&app, &st);
             loop {
                 if st.shutdown.load(Ordering::Relaxed) {
@@ -4237,12 +4266,14 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
 pub fn apply_budget(app: &AppHandle, st: &Shared) {
     let perf = st.settings.read().performance.clone();
     let base = resources::compute(&perf, &resources::snapshot());
+    let ramped = resources::startup_ramp(&base, st.started.elapsed().as_secs());
     let attention = match st.attention.load(Ordering::Relaxed) {
         0 => resources::Attention::Active,
         1 => resources::Attention::Behind,
         _ => resources::Attention::Away,
     };
-    let budget = resources::dimmed(&base, &perf.background_mode, attention);
+    let bg_full = advanced_bool(st, "perf.bgFullPower", false);
+    let budget = resources::background_throttled(&ramped, &perf.background_mode, attention, bg_full);
     fast_core::proc::apply_process_priority(&perf.process_priority, budget.intensity, budget.background);
     let old = st.budget.read().clone();
     let changed = old != budget;

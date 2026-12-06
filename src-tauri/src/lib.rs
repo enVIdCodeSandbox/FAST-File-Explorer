@@ -98,7 +98,8 @@ pub fn run() {
                     fast_core::openwith::load_app_defaults(&open_path);
                 });
             }
-            let budget = resources::compute(&settings.performance, &resources::snapshot());
+            let base_budget = resources::compute(&settings.performance, &resources::snapshot());
+            let budget = resources::startup_ramp(&base_budget, 0);
             fast_core::proc::apply_process_priority(&settings.performance.process_priority, budget.intensity, false);
             if budget.intensity < 85 {
                 webview_perf::set_memory_target(app.handle(), true);
@@ -200,6 +201,10 @@ pub fn run() {
                     && state.budget.read().cache_mb > 16;
                 if load_sizes {
                     let _ = std::thread::Builder::new().name("size-cache".into()).spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        if st.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
                         let loaded = fast_core::sizecache::SizeCache::load(&st.paths.sizes);
                         st.folder_sizes.lock().finish_loading(loaded);
                     });
@@ -236,7 +241,8 @@ pub fn run() {
             std::thread::Builder::new().name("governor".into()).spawn(move || {
                 let mut tick: u64 = 0;
                 loop {
-                    for _ in 0..30 {
+                    let secs = if tick < 12 { 5 } else { 30 };
+                    for _ in 0..secs {
                         if state.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                             return;
                         }
