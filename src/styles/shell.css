@@ -237,7 +237,7 @@
 .bytes { color: var(--accent); }
 .files { color: var(--warning); }
 .typical { color: var(--text-muted); }
-.transfer-window { position: fixed; z-index: 62; right: 24px; bottom: 36px; width: min(760px, calc(100vw - 48px)); height: min(560px, calc(100vh - 100px)); display: flex; flex-direction: column; background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: calc(var(--radius) + 2px); box-shadow: var(--shadow); overflow: hidden; }
+.transfer-window { position: fixed; z-index: 95; right: 24px; bottom: 36px; width: min(760px, calc(100vw - 48px)); height: min(560px, calc(100vh - 100px)); display: flex; flex-direction: column; background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: calc(var(--radius) + 2px); box-shadow: var(--shadow); overflow: hidden; }
 .transfer-window-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--border); font-weight: 600; }
 .transfer-window-body { flex: 1; overflow-y: auto; padding: 6px; }
 .transfer-section { border-radius: var(--radius-small); }
@@ -330,7 +330,7 @@
 
 /* ---- Action notices ---------------------------------------------------------- */
 .transfers { bottom: calc(36px + var(--notices-h, 0px)); }
-.notices { position: fixed; z-index: 64; display: flex; flex-direction: column; gap: 6px; width: 320px; max-width: calc(100vw - 24px); pointer-events: none; }
+.notices { position: fixed; z-index: 50; display: flex; flex-direction: column; gap: 6px; width: 320px; max-width: calc(100vw - 24px); pointer-events: none; }
 .notices > * { pointer-events: auto; }
 .notices[data-position="bottom-right"] { right: 16px; bottom: 36px; align-items: flex-end; }
 .notices[data-position="bottom-left"] { left: 16px; bottom: 36px; align-items: flex-start; }
@@ -538,10 +538,27 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .dialog-buttons .primary:disabled { opacity: 0.45; cursor: default; }
 
 /* ---- Connect to server -------------------------------------------------- */
-.dialog.connect-server { width: min(560px, calc(100vw - 40px)); }
-.connect-server .check-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-.connect-error { margin: 0 0 6px; padding: 8px 10px; border-radius: var(--radius-small, 4px); background: color-mix(in srgb, var(--danger, #c42b1c) 16%, transparent); color: var(--text); white-space: pre-wrap; word-break: break-word; }
-.connect-warning { margin: 10px 0 0; padding: 8px 10px; border-radius: var(--radius-small, 4px); background: color-mix(in srgb, #f7b500 18%, transparent); color: var(--text); font-size: var(--font-size-small); }
+.dialog.connect-server { width: min(580px, calc(100vw - 40px)); display: flex; flex-direction: column; gap: 10px; }
+.cs-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.cs-dialog-head h3 { margin: 0; font-size: 16px; }
+.cs-dialog-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.cs-dialog-icon { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); flex: none; }
+.cs-proto-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: calc(var(--radius) + 2px); background: var(--bg); border: 1px solid var(--border); }
+.cs-proto-tab { height: 34px; border-radius: var(--radius-small); font-size: 13px; color: var(--text-muted); transition: background 0.12s ease, color 0.12s ease; }
+.cs-proto-tab:hover { background: var(--surface-hover); color: var(--text); }
+.cs-proto-tab[data-on] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+.cs-saved-strip { display: flex; align-items: center; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.cs-saved-strip::-webkit-scrollbar { display: none; }
+.cs-saved-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; font-size: 12px; background: var(--bg); border: 1px solid var(--border-strong); color: var(--text); }
+.cs-saved-chip:hover { border-color: var(--accent); color: var(--accent); }
+.cs-section-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius); background: color-mix(in srgb, var(--bg) 55%, var(--surface-raised)); border: 1px solid var(--border); }
+.cs-section-card .batch-field, .cs-section-card .batch-row { margin-top: 0; }
+.cs-host-row { display: flex; gap: 10px; }
+.cs-host-field { flex: 1 1 0; min-width: 0; }
+.cs-port-field { width: 92px; flex: none; }
+.connect-server .check-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.connect-error { margin: 4px 0 0; padding: 8px 10px; border-radius: var(--radius-small, 4px); background: color-mix(in srgb, var(--danger, #c42b1c) 16%, transparent); border: 1px solid color-mix(in srgb, var(--danger, #c42b1c) 45%, transparent); color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.connect-warning { margin: 6px 0 0; padding: 8px 10px; border-radius: var(--radius-small, 4px); background: color-mix(in srgb, #f7b500 16%, transparent); border: 1px solid color-mix(in srgb, #f7b500 40%, transparent); color: var(--text); font-size: var(--font-size-small); }
 .connect-fingerprint { margin: 8px 0; word-break: break-all; }
 .connect-fingerprint code { user-select: all; }
 
@@ -671,7 +688,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .preset-card[data-clickable] { cursor: pointer; } .preset-card[data-clickable]:hover { background: var(--surface-hover); }
 
 /* ---- First-run setup wizard: fills the window, one topic per view ---- */
-.setup-backdrop { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; overflow: hidden;
+.setup-backdrop { position: fixed; inset: 0; z-index: 120; display: flex; flex-direction: column; overflow: hidden;
   background: radial-gradient(1100px 600px at 12% -10%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 60%),
               radial-gradient(900px 600px at 100% 110%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%), var(--bg); }
 .setup-backdrop .caption-strip { background: transparent; flex: none; }
