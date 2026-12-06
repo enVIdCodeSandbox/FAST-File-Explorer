@@ -94,7 +94,7 @@ Not covered by automated tests, and worth checking by hand on the real OS after 
 
 ## Releasing
 
-Tag `vX.Y.Z` and push: the workflow builds installers for Windows, macOS (universal) and Linux and drafts a GitHub release. Bump the version in `Cargo.toml` (workspace), `src-tauri/tauri.conf.json` and `package.json` first.
+Tag `vX.Y.Z` and push: the workflow builds installers for Windows, macOS (Apple Silicon & Intel) and Linux and drafts a GitHub release. Bump the version in `Cargo.toml` (workspace), `src-tauri/tauri.conf.json` and `package.json` first.
 
 ## License
 

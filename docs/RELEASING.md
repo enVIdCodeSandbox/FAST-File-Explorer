@@ -1,6 +1,6 @@
 # Releasing
 
-Installers are built by `.github/workflows/build.yml` for Windows (x64, ARM64), macOS (universal) and Linux (x64, ARM64). Push a tag to get a draft GitHub release with all of them attached:
+Installers are built by `.github/workflows/build.yml` for Windows (x64, ARM64), macOS (Apple Silicon & Intel) and Linux (x64, ARM64). Push a tag to get a draft GitHub release with all of them attached:
 
 ```
 git tag v0.1.0 && git push origin v0.1.0
