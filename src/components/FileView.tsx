@@ -47,7 +47,8 @@ import { LockedCard } from "./Locks";
 import { MacAccessHelp } from "./MacAccess";
 import { grantMobileConsent, isMobileConsented, isMobilePath, mobileDeviceRoot } from "../util/mobileConsent";
 import { commandsFor, keyFor } from "../settings/keys";
-import { beginDrag, type DragPayload } from "../dnd";
+import { beginDrag, cancelPendingDrag, type DragPayload } from "../dnd";
+import { createDoublePressTracker } from "../util/doublePress";
 import { analyzeLocation, archiveUrl, dirKey, insideArchive, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, baseName, joinPath, parentPath, remoteLabel, splitArchive } from "../util/path";
 import { classifyRemoteFile } from "../util/remoteFileKind";
 import { useTerminal } from "../terminal/state";
@@ -1216,6 +1217,7 @@ export function FileView({ path }: { path: string }) {
   /** Set when a plain press landed on an already-selected item (narrows in standard mode, untoggles in continuous mode on release). */
   const collapseOnClick = useRef<number | null>(null);
   const toggleOffOnClick = useRef<number | null>(null);
+  const doublePress = useMemo(() => createDoublePressTracker(), []);
   const selectIndex = (i: number, e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, fromKeyboard = false) => {
     const entry = entries[i];
     if (!entry) return;
@@ -1545,6 +1547,14 @@ export function FileView({ path }: { path: string }) {
       collapseOnClick.current = null;
       toggleOffOnClick.current = null;
       const plain = ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey;
+      const itemKey = `${key}\0${e.name}`;
+      if (!renaming && !singleOpen(e) && doublePress.onMouseDown(ev, itemKey)) {
+        cancelPendingDrag();
+        ev.preventDefault();
+        ev.stopPropagation();
+        open(e, true);
+        return;
+      }
       if (plain && singleOpen(e)) {
         // A click that opens the item does not also alter the selection.
         cursor.current = i;
@@ -1577,7 +1587,10 @@ export function FileView({ path }: { path: string }) {
       }
       if (singleOpen(e) && ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey) open(e);
     },
-    onDoubleClick: () => !singleOpen(e) && open(e, true),
+    onDoubleClick: () => {
+      const itemKey = `${key}\0${e.name}`;
+      if (!singleOpen(e) && doublePress.shouldRunDoubleClick(itemKey)) open(e, true);
+    },
     onMouseEnter: () => onHover(e),
     onAuxClick: (ev: React.MouseEvent) => {
       if (ev.button === 1 && e.isDir && adv<string>(settings, "files.middleClick") === "newTab") newTab(fullPath(e.name), { background: true });

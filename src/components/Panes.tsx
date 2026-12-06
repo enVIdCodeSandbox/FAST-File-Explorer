@@ -10,7 +10,8 @@ import { baseName, dirKey, joinPath, parentPath } from "../util/path";
 import { formatDate, formatSize } from "../util/format";
 import { FileIcon, Icon } from "./Icons";
 import { Thumb } from "./Thumb";
-import { beginDrag } from "../dnd";
+import { beginDrag, cancelPendingDrag } from "../dnd";
+import { createDoublePressTracker } from "../util/doublePress";
 import { PaneTabs } from "./PaneTabs";
 import { cyclePane, focusPane, navigatePane, otherPane, stepPane, useSplit } from "../split/state";
 import {
@@ -113,6 +114,7 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
   const chosen = [...picked].map(full);
 
   const open = (e: FileEntry) => (e.isDir ? go(full(e.name)) : void openFile(full(e.name)));
+  const doublePress = useMemo(() => createDoublePressTracker(), []);
   const click = (e: FileEntry, ev: React.MouseEvent) => {
     root.current?.focus();
     if (ev.shiftKey && anchor && entries) {
@@ -207,7 +209,21 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
         {loading && <div className="loading-bar" />}
         {error && <div className="empty-state"><span>{error}</span></div>}
         {entries?.map((e) => (
-          <div key={e.name} className="second-pane-row" role="option" aria-selected={picked.has(e.name)} data-selected={picked.has(e.name) || undefined} onClick={(ev) => click(e, ev)} onDoubleClick={() => open(e)}
+          <div
+            key={e.name}
+            className="second-pane-row"
+            role="option"
+            aria-selected={picked.has(e.name)}
+            data-selected={picked.has(e.name) || undefined}
+            onMouseDown={(ev) => {
+              if (doublePress.onMouseDown(ev, `${path}\0${e.name}`)) {
+                cancelPendingDrag();
+                ev.preventDefault();
+                open(e);
+              }
+            }}
+            onClick={(ev) => click(e, ev)}
+            onDoubleClick={() => doublePress.shouldRunDoubleClick(`${path}\0${e.name}`) && open(e)}
             data-drop={e.isDir ? "folder" : undefined} data-drop-path={e.isDir ? full(e.name) : undefined}
             onPointerDown={(ev) => beginDrag(ev, () => {
               const names = picked.has(e.name) ? [...picked] : [e.name];
@@ -232,6 +248,7 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
 function Column({ path, chosen, focus, onPick, onOpen }: { path: string; chosen: string | null; focus: boolean; onPick: (e: FileEntry) => void; onOpen: (e: FileEntry) => void }) {
   const { entries, error, loading, disconnected } = useFolder(path);
   const ref = useRef<HTMLDivElement>(null);
+  const doublePress = useMemo(() => createDoublePressTracker(), []);
   useEffect(() => ref.current?.querySelector<HTMLElement>("[data-chosen]")?.scrollIntoView({ block: "nearest" }), [chosen, entries]);
   return (
     <div ref={ref} className="miller-col" data-focus={focus || undefined} role="listbox" aria-label={baseName(path) || path}>
@@ -247,7 +264,21 @@ function Column({ path, chosen, focus, onPick, onOpen }: { path: string; chosen:
       {loading && <div className="loading-bar" />}
       {error && <div className="empty-state"><span>{error}</span></div>}
       {entries?.map((e) => (
-        <div key={e.name} className="miller-row" role="option" aria-selected={chosen === e.name} data-chosen={chosen === e.name || undefined} onClick={() => onPick(e)} onDoubleClick={() => onOpen(e)}>
+        <div
+          key={e.name}
+          className="miller-row"
+          role="option"
+          aria-selected={chosen === e.name}
+          data-chosen={chosen === e.name || undefined}
+          onMouseDown={(ev) => {
+            if (doublePress.onMouseDown(ev, `${path}\0${e.name}`)) {
+              ev.preventDefault();
+              onOpen(e);
+            }
+          }}
+          onClick={() => onPick(e)}
+          onDoubleClick={() => doublePress.shouldRunDoubleClick(`${path}\0${e.name}`) && onOpen(e)}
+        >
           <FileIcon kind={e.isDir ? "folder" : "file"} name={e.name} size={16} />
           <span className="miller-name" title={e.name}>{e.name}</span>
           {e.isDir && <Icon name="expand" size={9} />}

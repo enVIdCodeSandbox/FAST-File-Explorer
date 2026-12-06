@@ -24,7 +24,8 @@ import {
 } from "../util/deviceConnection";
 import { applyFilter, isFiltering } from "../util/filter";
 import { adv } from "../settings/advanced";
-import { beginDrag, type DragPayload } from "../dnd";
+import { beginDrag, cancelPendingDrag, type DragPayload } from "../dnd";
+import { createDoublePressTracker } from "../util/doublePress";
 import type { FileEntry } from "../api";
 import { extensionOf, typeLabel } from "../util/format";
 import { rankHits } from "../util/searchHits";
@@ -186,6 +187,7 @@ export function DrivesView() {
   const { navigate, updateSettings } = useStore.getState();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [folded, setFolded] = useState<Record<string, boolean>>({});
+  const doublePress = useMemo(() => createDoublePressTracker(), []);
   const showSpace = appearance.showDriveSpace;
   // Every time this page is shown the drives are read again, network ones included: is the server there?
   useEffect(() => {
@@ -319,7 +321,13 @@ export function DrivesView() {
                       data-offline={!d.online || undefined}
                       data-nearly-full={usedFraction > 0.9 || undefined}
                       data-chart={appearance.driveChart}
-                      onDoubleClick={() => navigate(d.mount)}
+                      onMouseDown={(e) => {
+                        if (doublePress.onMouseDown(e, `drive:${d.mount}`)) {
+                          e.preventDefault();
+                          navigate(d.mount);
+                        }
+                      }}
+                      onDoubleClick={() => doublePress.shouldRunDoubleClick(`drive:${d.mount}`) && navigate(d.mount)}
                       onKeyDown={(e) => e.key === "F2" && void renameDrive(d)}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -384,7 +392,13 @@ export function DrivesView() {
                       key={d.id}
                       className="card drive-card"
                       data-offline={unconnected || undefined}
-                      onDoubleClick={() => void openDevice(d)}
+                      onMouseDown={(e) => {
+                        if (doublePress.onMouseDown(e, `dev:${d.id}`)) {
+                          e.preventDefault();
+                          void openDevice(d);
+                        }
+                      }}
+                      onDoubleClick={() => doublePress.shouldRunDoubleClick(`dev:${d.id}`) && void openDevice(d)}
                       onKeyDown={(e) => e.key === "Enter" && void openDevice(d)}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -434,7 +448,13 @@ export function DrivesView() {
                   <button
                     key={sv.name}
                     className="card drive-card"
-                    onDoubleClick={() => navigate(url)}
+                    onMouseDown={(e) => {
+                      if (doublePress.onMouseDown(e, `srv:${url}`)) {
+                        e.preventDefault();
+                        navigate(url);
+                      }
+                    }}
+                    onDoubleClick={() => doublePress.shouldRunDoubleClick(`srv:${url}`) && navigate(url)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") navigate(url);
                       else if (e.key === "F2") void renameServer(sv);
@@ -526,6 +546,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
   const anchor = useRef(0);
   const cursor = useRef(0);
   const collapseOnClick = useRef<string | null>(null);
+  const doublePress = useMemo(() => createDoublePressTracker(), []);
 
   // Results arrive in two parts: what the index knew at once, then batches
   // streamed from folders it does not cover yet. Each search has its own id,
@@ -981,6 +1002,12 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
                       ev.stopPropagation();
                       collapseOnClick.current = null;
                       if (ev.button !== 0) return;
+                      if (doublePress.onMouseDown(ev, h.path)) {
+                        cancelPendingDrag();
+                        ev.preventDefault();
+                        open(h);
+                        return;
+                      }
                       const plain = !ev.ctrlKey && !ev.shiftKey && !ev.metaKey;
                       if (plain && selected.size > 1 && selected.has(h.path) && adv<boolean>(settings, "files.keepSelectionOnDrag")) {
                         collapseOnClick.current = h.path;
@@ -994,7 +1021,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
                         select(i, { ctrlKey: false, metaKey: false, shiftKey: false });
                       }
                     }}
-                    onDoubleClick={() => open(h)}
+                    onDoubleClick={() => doublePress.shouldRunDoubleClick(h.path) && open(h)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();

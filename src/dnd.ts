@@ -191,6 +191,13 @@ function targetAt(x: number, y: number, p: DragPayload): Hit {
   return null;
 }
 
+let cancelActiveDrag: (() => void) | null = null;
+
+/** Disarm any pending drag-threshold tracker (e.g. when a second click opens the item on mousedown). */
+export function cancelPendingDrag(): void {
+  cancelActiveDrag?.();
+}
+
 /** Start dragging once the pointer moves a few pixels. `get` is read at that moment. */
 export function beginDrag(
   down: { clientX: number; clientY: number; button: number; ctrlKey: boolean; shiftKey: boolean; pointerId?: number; currentTarget?: EventTarget | null; target?: EventTarget | null },
@@ -393,6 +400,7 @@ export function beginDrag(
   const nativeDrag = (e: Event) => e.preventDefault();
 
   function finish(commit: boolean) {
+    if (cancelActiveDrag === cancel) cancelActiveDrag = null;
     if (!handingOver) stopFetching();
     if (captured && pointerId !== null && captureEl && "releasePointerCapture" in captureEl) {
       captured = false;
@@ -426,6 +434,7 @@ export function beginDrag(
     if (commit && done.payload && done.verdict.ok) void drop(done.payload, done.hit, done.verdict, mods);
   }
   const cancel = () => finish(false);
+  cancelActiveDrag = cancel;
 
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);

@@ -27,6 +27,7 @@ import { analyzeLocation, baseName, isInside, parentPath } from "../util/path";
 import { colorFor, layoutNested, typeColor, type Tile } from "../util/treemap";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
 import { FileIcon, Icon } from "./Icons";
+import { createDoublePressTracker } from "../util/doublePress";
 import { sameShell, useShellItems } from "./shellMenu";
 import { grantMobileConsent, isMobileConsented, isMobilePath, mobileDeviceRoot } from "../util/mobileConsent";
 
@@ -68,6 +69,7 @@ export function AnalyzerView({ path }: { path: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const menuTicket = useRef(0);
+  const doublePress = useMemo(() => createDoublePressTracker(), []);
   const { fetchFor, peek } = useShellItems();
   const settings = useStore((s) => s.settings);
   const mobileGate = isMobilePath(path) && !isMobileConsented(settings, path);
@@ -511,6 +513,14 @@ export function AnalyzerView({ path }: { path: string }) {
               setHover(t ? { tile: t, x: e.clientX, y: e.clientY } : null);
             }}
             onMouseLeave={() => setHover(null)}
+            onMouseDown={(e) => {
+              const t = tileAt(e);
+              const dir = t?.node.path ? (t.node.isDir ? t.node.path : parentPath(t.node.path)) : null;
+              if (dir && doublePress.onMouseDown(e, `map:${dir}`)) {
+                e.preventDefault();
+                navigate(dir);
+              }
+            }}
             onClick={(e) => {
               const t = tileAt(e);
               const target = t && zoomTarget(t);
@@ -519,7 +529,7 @@ export function AnalyzerView({ path }: { path: string }) {
             onDoubleClick={(e) => {
               const t = tileAt(e);
               const dir = t?.node.path ? (t.node.isDir ? t.node.path : parentPath(t.node.path)) : null;
-              if (dir) navigate(dir);
+              if (dir && doublePress.shouldRunDoubleClick(`map:${dir}`)) navigate(dir);
             }}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -647,8 +657,14 @@ export function AnalyzerView({ path }: { path: string }) {
                   key={c.path || c.name}
                   className="contents-row"
                   title={c.path}
+                  onMouseDown={(e) => {
+                    if (c.path && doublePress.onMouseDown(e, `row:${c.path}`)) {
+                      e.preventDefault();
+                      c.isDir ? navigate(c.path) : void openFile(c.path);
+                    }
+                  }}
                   onClick={() => c.isDir && c.path && setFocus(c.path)}
-                  onDoubleClick={() => c.path && (c.isDir ? navigate(c.path) : void openFile(c.path))}
+                  onDoubleClick={() => c.path && doublePress.shouldRunDoubleClick(`row:${c.path}`) && (c.isDir ? navigate(c.path) : void openFile(c.path))}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     if (c.path) openMenu(e.clientX, e.clientY, { path: c.path, name: c.name, isDir: c.isDir });

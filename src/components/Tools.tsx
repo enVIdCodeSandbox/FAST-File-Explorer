@@ -9,6 +9,7 @@ import { joinPath } from "../util/userCommands";
 import { archiveUrl } from "../util/path";
 import { parseSize } from "../util/selectGroup";
 import { Icon } from "./Icons";
+import { createDoublePressTracker } from "../util/doublePress";
 import type { ToolTab } from "./toolsOpen";
 
 const TABS: [ToolTab, string][] = [
@@ -475,6 +476,7 @@ function Grep({ folder, paths, go, busy }: Ctx) {
     setSum(null);
     void go<GrepSummary>({ kind: "grep", roots: roots.split(";").map((r) => r.trim()).filter(Boolean), opts: { pattern: text, regex, caseSensitive: cs, wholeWord: word, masks, includeArchives: archives, includeHidden: hidden, includeBinary: binary, maxFileSize: 256 << 20, maxHits: 20000 } }, { hits: (h) => setHits((x) => (x.length > 20000 ? x : [...x, ...h])) }, setSum);
   };
+  const doublePress = useMemo(() => createDoublePressTracker(), []);
   const open = (h: GrepHit) => {
     if (h.entry) useStore.getState().navigate(h.path);
     else useStore.getState().openViewer(h.path, { siblings: [h.path] });
@@ -499,7 +501,20 @@ function Grep({ folder, paths, go, busy }: Ctx) {
       {(hits.length > 0 || sum) && <p className="tools-result">{hits.length.toLocaleString()} matches{sum ? ` in ${sum.files.toLocaleString()} files searched${sum.truncated ? " (stopped at the limit)" : ""}.` : " so far…"}</p>}
       <div className="tools-list" role="list" aria-label="Matches">
         {hits.slice(0, 5000).map((h, i) => (
-          <div key={i} className="tools-item tools-hit" role="listitem" onDoubleClick={() => open(h)} title="Double-click to open">
+          <div
+            key={i}
+            className="tools-item tools-hit"
+            role="listitem"
+            onMouseDown={(e) => {
+              const hk = `${h.path}\0${h.entry ?? ""}\0${h.line}`;
+              if (doublePress.onMouseDown(e, hk)) {
+                e.preventDefault();
+                open(h);
+              }
+            }}
+            onDoubleClick={() => doublePress.shouldRunDoubleClick(`${h.path}\0${h.entry ?? ""}\0${h.line}`) && open(h)}
+            title="Double-click to open"
+          >
             <span className="tools-item-name">{h.path}{h.entry ? ` ▸ ${h.entry}` : ""}</span>
             <span className="muted tools-item-meta">line {h.line}</span>
             <code className="tools-hit-text">{h.text.slice(0, 300)}</code>

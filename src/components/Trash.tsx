@@ -9,6 +9,7 @@ import { trashLabel } from "../util/path";
 import { pickFolder } from "../util/pickFile";
 import { ContextMenu, type MenuState } from "./ContextMenu";
 import { FileIcon, Icon } from "./Icons";
+import { createDoublePressTracker } from "../util/doublePress";
 
 type Order = "deleted" | "name" | "from" | "size";
 
@@ -22,6 +23,7 @@ export function TrashView() {
   const [busy, setBusy] = useState(false);
   const anchor = useRef<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const doublePress = useMemo(() => createDoublePressTracker(), []);
   const refreshedAt = useStore((s) => s.refreshedAt);
 
   const load = useCallback(() => {
@@ -211,8 +213,14 @@ export function TrashView() {
               className="trash-row"
               aria-selected={picked.has(i.id)}
               data-selected={picked.has(i.id) || undefined}
+              onMouseDown={(e) => {
+                if (doublePress.onMouseDown(e, i.id)) {
+                  e.preventDefault();
+                  open(i);
+                }
+              }}
               onClick={(e) => click(e, i)}
-              onDoubleClick={() => open(i)}
+              onDoubleClick={() => doublePress.shouldRunDoubleClick(i.id) && open(i)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 const now = picked.has(i.id) ? chosen : [i];
