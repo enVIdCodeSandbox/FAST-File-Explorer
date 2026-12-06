@@ -302,7 +302,7 @@ export const ADVANCED: AdvDef[] = [
   yn(false, "transfers.openWindow", "Transfers", "Open the larger transfer window automatically"),
 
   // ---- Search ----
-  num(140, "search.debounceMs", "Search", "Wait after typing before searching", 0, 1500, "ms"),
+  num(75, "search.debounceMs", "Search", "Wait after typing before searching", 0, 1500, "ms"),
 
   // ---- Thumbnails ----
   yn(true, "thumbs.images", "Thumbnails", "Pictures", "Show the picture itself instead of a type icon: JPEG, PNG, GIF, WebP and BMP."),

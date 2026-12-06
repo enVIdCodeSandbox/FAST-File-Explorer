@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { mergeHits } from "../util/searchHits";
 import { levelHits } from "../util/levelSearch";
 import { api, on, type Device, type Drive, type Hit, type SearchResponse, type ServerProtocol } from "../api";
-import { ask, compressPaths, deletePaths, extractArchive, isArchiveName, openFile, promptText, renamePath, thisPcLabel, useStore } from "../store";
+import { NO_FILTER, ask, compressPaths, deletePaths, extractArchive, isArchiveName, openFile, promptText, renamePath, thisPcLabel, useStore, type FilterState } from "../store";
 import { sameShell, useShellItems } from "./shellMenu";
 import { driveLetter, driveName, driveRemote, hidesAddress, visibleDrives, withoutLetter } from "../util/drives";
 import { iconMenuItems } from "./IconPicker";
@@ -530,8 +530,11 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
   const settings = useStore((s) => s.settings)!;
   const indexStatus = useStore((s) => s.indexStatus);
   const clipboard = useStore((s) => s.clipboard);
-  const filter = useStore((s) => s.filter);
-  const { navigate, newTab, addRecent, showToast, setClipboard, pasteInto, setFilter } = useStore.getState();
+  const { navigate, newTab, addRecent, showToast, setClipboard, pasteInto } = useStore.getState();
+  // Search starts with its own clean filter state so folder filters don't hide search results.
+  const [filter, setFilterState] = useState<FilterState>(() => ({ ...NO_FILTER }));
+  const setFilter = (patch: Partial<FilterState> | null) =>
+    setFilterState((cur) => (patch ? { ...cur, ...patch } : { ...NO_FILTER }));
   const [result, setResult] = useState<SearchResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -551,13 +554,24 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
     let alive = true;
     const id = ++searchSeq;
     const limit = settings.search.limit;
+    const startedAt = performance.now();
     setBusy(true);
     setError(null);
     setScanned(0);
     setSelected(new Set());
     const sub = on("search-hits", (b) => {
       if (!alive || b.id !== id) return;
-      setResult((cur) => (cur ? { ...cur, hits: mergeHits(cur.hits, b.hits, limit), searching: !b.done } : cur));
+      setResult((cur) =>
+        cur
+          ? {
+              ...cur,
+              hits: mergeHits(cur.hits, b.hits, limit),
+              searching: !b.done,
+              complete: cur.complete || b.done,
+              ...(b.done ? { elapsedMs: performance.now() - startedAt, searchedEntries: Math.max(cur.searchedEntries, b.scanned) } : {}),
+            }
+          : cur,
+      );
       setScanned(b.scanned);
       if (b.done) setBusy(false);
     });
@@ -846,7 +860,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
     : !result
       ? "Searching…"
       : result.searching
-        ? `${count} so far · looking through folders that are not indexed yet (${formatCount(scanned)} items checked)`
+        ? `${hits.length > 0 ? `${count} so far · ` : ""}Searching…${scanned > 0 ? ` (${formatCount(scanned)} items checked)` : ""}`
         : `${count} in ${ms} ms · ${formatCount(result.searchedEntries)} items searched ${
             result.source === "index" ? "from the index" : "by reading the folder"
           }${result.complete ? "" : " (partial)"}`;
@@ -962,10 +976,17 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
       {busy && <div className="loading-bar" />}
       <div ref={scroller} className="file-scroller" tabIndex={0} onKeyDown={onKeyDown} onMouseDown={startBand}>
         {result && hits.length === 0 ? (
-          <div className="empty-state">
-            <strong>{narrowed && all.length ? "Nothing matches the filters" : `No matches for "${query}"`}</strong>
-            <span>{narrowed && all.length ? `${formatCount(all.length)} found before filtering` : "Filters: ext:pdf · type:folder · size:>10mb · wildcards like *.txt"}</span>
-          </div>
+          result.searching ? (
+            <div className="empty-state">
+              <strong>Searching…</strong>
+              <span>Checking folders and index…</span>
+            </div>
+          ) : (
+            <div className="empty-state">
+              <strong>{narrowed && all.length ? "Nothing matches the filters" : `No matches for "${query}"`}</strong>
+              <span>{narrowed && all.length ? `${formatCount(all.length)} found before filtering` : "Filters: ext:pdf · type:folder · size:>10mb · wildcards like *.txt"}</span>
+            </div>
+          )
         ) : (
           <>
             <div className="file-header search-header" role="row" onMouseDown={(e) => e.stopPropagation()}>

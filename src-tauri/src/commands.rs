@@ -2624,7 +2624,7 @@ pub async fn search(app: AppHandle, state: State<'_, Shared>, query: String, sco
         let set = st.index.read().clone();
         let everything = advanced_bool(&st, "cache.everythingInMemory", false);
 
-        let (hits, mut disk_parts, mut live_roots): (Vec<Hit>, Vec<PathBuf>, Vec<PathBuf>) =
+        let (hits, disk_parts, mut live_roots): (Vec<Hit>, Vec<PathBuf>, Vec<PathBuf>) =
             st.pools.active_io().install(|| match &scope_path {
                 Some(p) if everything && set.covers(p) => (set.search(&q, Some(p), include_hidden, limit), vec![], vec![]),
                 Some(p) => {
@@ -2697,29 +2697,41 @@ pub async fn search(app: AppHandle, state: State<'_, Shared>, query: String, sco
         std::thread::Builder::new()
             .name("live-search".into())
             .spawn(move || {
-                let mut base = 0usize;
-                for pf in disk_parts.drain(..) {
-                    if cancel.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if let Ok((part_hits, total_entries, covered)) =
-                        Index::search_disk(&pf, &q, scope_path.as_deref(), include_hidden, limit, &cancel)
-                    {
-                        base += total_entries;
-                        if covered {
-                            let filtered: Vec<Hit> = if st_live.locks.read().is_empty() {
-                                part_hits
-                            } else {
-                                part_hits.into_iter().filter(|h| !is_locked(&st_live, &h.path)).collect()
-                            };
-                            if !filtered.is_empty() && !cancel.load(Ordering::Relaxed) {
-                                let _ = app.emit("search-hits", SearchBatch { id, hits: filtered, scanned: base, done: false });
+                use rayon::prelude::*;
+                let scanned_base = std::sync::atomic::AtomicUsize::new(0);
+                let extra_roots = parking_lot::Mutex::new(Vec::<PathBuf>::new());
+                if !disk_parts.is_empty() {
+                    st_live.pools.active_io().install(|| {
+                        disk_parts.par_iter().for_each(|pf| {
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
                             }
-                        } else if let Some(sp) = scope_path.as_deref() {
-                            if sp.is_dir() && !live_roots.iter().any(|l| l == sp) {
-                                live_roots.push(sp.to_path_buf());
+                            if let Ok((part_hits, total_entries, covered)) =
+                                Index::search_disk(pf, &q, scope_path.as_deref(), include_hidden, limit, &cancel)
+                            {
+                                let cur_scanned = scanned_base.fetch_add(total_entries, Ordering::Relaxed) + total_entries;
+                                if covered {
+                                    let filtered: Vec<Hit> = if st_live.locks.read().is_empty() {
+                                        part_hits
+                                    } else {
+                                        part_hits.into_iter().filter(|h| !is_locked(&st_live, &h.path)).collect()
+                                    };
+                                    if !filtered.is_empty() && !cancel.load(Ordering::Relaxed) {
+                                        let _ = app.emit("search-hits", SearchBatch { id, hits: filtered, scanned: cur_scanned, done: false });
+                                    }
+                                } else if let Some(sp) = scope_path.as_deref() {
+                                    if sp.is_dir() {
+                                        extra_roots.lock().push(sp.to_path_buf());
+                                    }
+                                }
                             }
-                        }
+                        });
+                    });
+                }
+                let mut base = scanned_base.load(Ordering::Relaxed);
+                for sp in extra_roots.into_inner() {
+                    if !live_roots.iter().any(|l| l == &sp) {
+                        live_roots.push(sp);
                     }
                 }
                 let opts = fast_core::search::LiveOptions {

@@ -652,15 +652,19 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
   const onSearch = (text: string) => {
     setQuery(text);
     clearTimeout(timer.current);
+    const trimmed = text.trim();
     // Nothing typed: no search, so the folder shows as it was.
-    if (!text.trim()) {
+    if (!trimmed) {
       if (loc.kind === "search") useStore.getState().closeSearch();
       return;
     }
+    const baseMs = adv<number>(settings, "search.debounceMs");
+    // Give single-character bare input a short pause before firing a full index scan so fast typing skips wasted intermediate work.
+    const delay = trimmed.length === 1 && !/[:*?]/.test(trimmed) ? Math.max(baseMs, 220) : baseMs;
     // Search as you type; the same tab is reused so history stays clean.
     timer.current = setTimeout(() => {
       navigate(searchLocation(text, scopeRef.current, modeRef.current), { replace: loc.kind === "search" });
-    }, adv<number>(settings, "search.debounceMs"));
+    }, delay);
   };
 
   useEffect(() => {

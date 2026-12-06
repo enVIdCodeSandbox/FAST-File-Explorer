@@ -182,8 +182,10 @@ impl Index {
 
         let anchor = q.terms.iter().max_by_key(|t| t.len());
         let mut scored: Vec<(u32, u32)> = Vec::new(); // (score, id)
+        let mut exact_hits = 0usize;
+        let mut min_needed_score = 0u32;
 
-        let consider = |id: u32, scored: &mut Vec<(u32, u32)>| {
+        let consider = |id: u32, scored: &mut Vec<(u32, u32)>, exact_hits: &mut usize, min_needed_score: &mut u32| {
             let node = self.node(id);
             if node.parent == crate::index::NO_PARENT {
                 return; // roots are not search results
@@ -192,6 +194,10 @@ impl Index {
                 return;
             }
             let name = self.lower_name(id);
+            let sc = score(name, anchor.map(|a| a.as_bytes()));
+            if sc < *min_needed_score {
+                return;
+            }
             if !q.matches_name(name, node.is_dir(), node.size) {
                 return;
             }
@@ -200,7 +206,13 @@ impl Index {
                     return;
                 }
             }
-            scored.push((score(name, anchor.map(|a| a.as_bytes())), id));
+            if sc == 100 {
+                *exact_hits += 1;
+                if limit > 0 && *exact_hits >= limit {
+                    *min_needed_score = 100;
+                }
+            }
+            scored.push((sc, id));
         };
 
         match anchor {
@@ -213,7 +225,7 @@ impl Index {
                         continue; // several matches inside the same name
                     }
                     last = id;
-                    consider(id, &mut scored);
+                    consider(id, &mut scored, &mut exact_hits, &mut min_needed_score);
                     if scored.len() >= MAX_CANDIDATES {
                         break;
                     }
@@ -225,7 +237,7 @@ impl Index {
                     None => (0, self.len() as u32),
                 };
                 for id in start..end {
-                    consider(id, &mut scored);
+                    consider(id, &mut scored, &mut exact_hits, &mut min_needed_score);
                     if scored.len() >= MAX_CANDIDATES {
                         break;
                     }
@@ -317,12 +329,20 @@ impl Index {
         let anchor_bytes = anchor.map(|a| a.as_bytes());
         let finder = anchor_bytes.map(memmem::Finder::new);
 
-        let mut scored: Vec<(u32, u32, u16)> = Vec::new(); // (score, id, lower_len_hint)
+        let mut scored: Vec<(u32, u16, u64, u32)> = Vec::new(); // (score, lower_len_hint, prefix8, id)
         let mut buf: Vec<u8> = vec![0u8; CHUNK_CAP];
         let mut carry_len = 0usize;
         let mut file_rel_off = 0u64;
         let mut cur_id = 0u32;
-        let mut lo_hint = 0u32;
+        let mut exact_hits = 0usize;
+        let mut min_needed_score = 0u32;
+        let name_only_filters = q.want_dir.is_none() && q.min_size.is_none() && q.max_size.is_none();
+        let pack_prefix = |name: &[u8]| -> u64 {
+            let mut p = [0u8; 8];
+            let k = name.len().min(8);
+            p[..k].copy_from_slice(&name[..k]);
+            u64::from_be_bytes(p)
+        };
 
         while file_rel_off < lower_len && scored.len() < MAX_CANDIDATES {
             if cancel.load(Ordering::Relaxed) {
@@ -348,34 +368,67 @@ impl Index {
                 valid
             };
             let chunk = &buf[..proc_end];
-            let chunk_base_off = file_rel_off.saturating_sub(carry_len as u64);
 
             if let Some(ref fnd) = finder {
-                let mut last_id = u32::MAX;
+                // Fast sequential ordinal tracking via L1-cached SEP counting — avoids ~23 seek+read binary search syscalls per hit.
+                let mut scan_pos = 0usize;
+                let mut last_entry_end = 0usize;
                 for pos in fnd.find_iter(chunk) {
-                    let abs_off = chunk_base_off as usize + pos;
-                    let Some((id, node)) = reader.node_at_lower_offset(abs_off, lo_hint) else { continue };
-                    lo_hint = id;
-                    if id == last_id {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Ok((Vec::new(), total_nodes, true));
+                    }
+                    if pos < last_entry_end {
+                        continue; // second occurrence of anchor inside the same name
+                    }
+                    let entry_start = memchr::memrchr(SEP, &chunk[scan_pos..pos])
+                        .map(|i| scan_pos + i + 1)
+                        .unwrap_or(scan_pos);
+                    let entry_end = memchr::memchr(SEP, &chunk[pos..])
+                        .map(|i| pos + i)
+                        .unwrap_or(chunk.len());
+                    cur_id = cur_id.saturating_add(memchr::memchr_iter(SEP, &chunk[scan_pos..entry_start]).count() as u32);
+                    let id = cur_id;
+                    if entry_end < chunk.len() && chunk[entry_end] == SEP {
+                        cur_id = cur_id.saturating_add(1);
+                        scan_pos = entry_end + 1;
+                    } else {
+                        scan_pos = entry_end;
+                    }
+                    last_entry_end = scan_pos;
+
+                    let name_bytes = &chunk[entry_start..entry_end];
+                    let sc = score(name_bytes, anchor_bytes);
+                    if sc < min_needed_score {
                         continue;
                     }
-                    last_id = id;
+                    if name_only_filters && !q.matches_name(name_bytes, false, 0) {
+                        continue;
+                    }
+                    let Some(node) = reader.read_node(id) else {
+                        continue;
+                    };
                     if node.parent == crate::index::NO_PARENT {
                         continue;
                     }
                     if !include_hidden && node.is_hidden() {
                         continue;
                     }
-                    let Some(name_bytes) = crate::index::DiskIndexReader::lower_slice_from_node(&node, chunk_base_off, chunk) else {
-                        continue;
-                    };
-                    if !q.matches_name(name_bytes, node.is_dir(), node.size) {
+                    if !name_only_filters && !q.matches_name(name_bytes, node.is_dir(), node.size) {
                         continue;
                     }
-                    scored.push((score(name_bytes, anchor_bytes), id, name_bytes.len() as u16));
+                    if sc == 100 && scope.is_none() {
+                        exact_hits += 1;
+                        if limit > 0 && exact_hits >= limit {
+                            min_needed_score = 100;
+                        }
+                    }
+                    scored.push((sc, name_bytes.len() as u16, pack_prefix(name_bytes), id));
                     if scored.len() >= MAX_CANDIDATES {
                         break;
                     }
+                }
+                if scan_pos < chunk.len() {
+                    cur_id = cur_id.saturating_add(memchr::memchr_iter(SEP, &chunk[scan_pos..]).count() as u32);
                 }
             } else {
                 let mut entry_start = 0usize;
@@ -397,7 +450,7 @@ impl Index {
                             && (include_hidden || !node.is_hidden())
                             && q.matches_name(name_bytes, node.is_dir(), node.size)
                         {
-                            scored.push((score(name_bytes, anchor_bytes), id, name_bytes.len() as u16));
+                            scored.push((score(name_bytes, anchor_bytes), name_bytes.len() as u16, pack_prefix(name_bytes), id));
                             if scored.len() >= MAX_CANDIDATES {
                                 break;
                             }
@@ -416,12 +469,12 @@ impl Index {
 
         // Resolve scoped paths (if any) and materialize the top `limit` hits cleanly with ancestor path cache.
         let mut dir_cache = std::collections::HashMap::new();
-        scored.sort_unstable_by(|&(sa, ida, la), &(sb, idb, lb)| {
-            sb.cmp(&sa).then_with(|| la.cmp(&lb)).then_with(|| ida.cmp(&idb))
+        scored.sort_unstable_by(|&(sa, la, pa, ida), &(sb, lb, pb, idb)| {
+            sb.cmp(&sa).then_with(|| la.cmp(&lb)).then_with(|| pa.cmp(&pb)).then_with(|| ida.cmp(&idb))
         });
         let scope_str = scope.map(|s| s.to_string_lossy().into_owned());
         let mut hits = Vec::with_capacity(limit.min(scored.len()));
-        for (sc, id, _) in scored {
+        for (sc, _, _, id) in scored {
             let Some(node) = reader.read_node(id) else { continue };
             let Some((full_pb, leaf_name)) = reader.path_and_name_cached(id, &mut dir_cache) else { continue };
             if let Some(ref sc_str) = scope_str {
@@ -690,5 +743,9 @@ mod tests {
         let (scoped, _, cov_scope) = Index::search_disk(&file, &Query::parse("*.JPG"), Some(&scope), true, 50, &cancel).unwrap();
         assert!(cov_scope);
         assert_eq!(names(&scoped), vec!["Beach.JPG"]);
+
+        let q_single = Query::parse("e");
+        let (disk_single, _, _) = Index::search_disk(&file, &q_single, None, true, 3, &cancel).unwrap();
+        assert_eq!(names(&disk_single), names(&idx.search(&q_single, None, true, 3)));
     }
 }

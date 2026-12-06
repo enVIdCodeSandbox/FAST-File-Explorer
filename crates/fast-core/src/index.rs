@@ -776,12 +776,17 @@ fn decode_disk_node(b: &[u8]) -> Node {
     }
 }
 
-/// Low-memory reader over a `FASTIDX2` disk index file (~2 MB buffer, zero full-drive RAM retention).
+/// Low-memory reader over a `FASTIDX2` disk index file (~2 MB buffer + 64 KB node page cache, zero full-drive RAM retention).
 pub(crate) struct DiskIndexReader {
     file: fs::File,
     pub hdr: FastIdxHeader,
     pub roots: Vec<u32>,
+    node_buf: Vec<u8>,
+    node_buf_start: u32,
+    node_buf_count: u32,
 }
+
+const NODE_PAGE_COUNT: usize = 2048;
 
 impl DiskIndexReader {
     pub fn open(path: &Path) -> Result<Option<Self>> {
@@ -799,7 +804,14 @@ impl DiskIndexReader {
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
             .collect();
-        Ok(Some(DiskIndexReader { file: f, hdr, roots }))
+        Ok(Some(DiskIndexReader {
+            file: f,
+            hdr,
+            roots,
+            node_buf: Vec::new(),
+            node_buf_start: 0,
+            node_buf_count: 0,
+        }))
     }
 
     pub fn read_node(&mut self, id: u32) -> Option<Node> {
@@ -807,43 +819,32 @@ impl DiskIndexReader {
         if (id as u64) >= self.hdr.nodes_len {
             return None;
         }
+        if id >= self.node_buf_start && id < self.node_buf_start.saturating_add(self.node_buf_count) {
+            let idx = (id - self.node_buf_start) as usize * DISK_NODE_BYTES;
+            return Some(decode_disk_node(&self.node_buf[idx..idx + DISK_NODE_BYTES]));
+        }
+        let remaining = (self.hdr.nodes_len - id as u64).min(NODE_PAGE_COUNT as u64) as usize;
+        let want_bytes = remaining * DISK_NODE_BYTES;
+        if self.node_buf.len() < want_bytes {
+            self.node_buf.resize(want_bytes, 0);
+        }
         let off = self.hdr.nodes_offset() + (id as u64) * (DISK_NODE_BYTES as u64);
         self.file.seek(SeekFrom::Start(off)).ok()?;
-        let mut rec = [0u8; DISK_NODE_BYTES];
-        self.file.read_exact(&mut rec).ok()?;
-        Some(decode_disk_node(&rec))
-    }
-
-    pub fn node_at_lower_offset(&mut self, target_off: usize, lo_hint: u32) -> Option<(u32, Node)> {
-        let total = self.hdr.nodes_len as u32;
-        if total == 0 {
+        let mut filled = 0usize;
+        while filled < want_bytes {
+            match self.file.read(&mut self.node_buf[filled..want_bytes]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(_) => return None,
+            }
+        }
+        let got_nodes = (filled / DISK_NODE_BYTES) as u32;
+        if got_nodes == 0 {
             return None;
         }
-        // Fast local check right after `lo_hint` (sequential hits cluster near each other).
-        if lo_hint < total {
-            let n0 = self.read_node(lo_hint)?;
-            if target_off >= n0.lower_off as usize && target_off < n0.lower_off as usize + n0.lower_len as usize {
-                return Some((lo_hint, n0));
-            }
-            if lo_hint + 1 < total {
-                let n1 = self.read_node(lo_hint + 1)?;
-                if target_off >= n1.lower_off as usize && target_off < n1.lower_off as usize + n1.lower_len as usize {
-                    return Some((lo_hint + 1, n1));
-                }
-            }
-        }
-        let (mut lo, mut hi) = (lo_hint.min(total - 1), total);
-        while lo + 1 < hi {
-            let mid = lo + (hi - lo) / 2;
-            let nm = self.read_node(mid)?;
-            if nm.lower_off as usize <= target_off {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        let n = self.read_node(lo)?;
-        Some((lo, n))
+        self.node_buf_start = id;
+        self.node_buf_count = got_nodes;
+        Some(decode_disk_node(&self.node_buf[0..DISK_NODE_BYTES]))
     }
 
     pub fn read_name(&mut self, n: &Node) -> Option<String> {
@@ -892,12 +893,6 @@ impl DiskIndexReader {
         use std::io::{Read, Seek, SeekFrom};
         self.file.seek(SeekFrom::Start(self.hdr.lower_offset() + rel_off))?;
         self.file.read(dst)
-    }
-
-    pub(crate) fn lower_slice_from_node<'a>(n: &Node, base_off: u64, chunk: &'a [u8]) -> Option<&'a [u8]> {
-        let start = (n.lower_off as u64).checked_sub(base_off)? as usize;
-        let end = start + n.lower_len as usize;
-        chunk.get(start..end)
     }
 }
 
