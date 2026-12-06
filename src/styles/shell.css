@@ -1435,6 +1435,9 @@ body[data-dragging-nav] .side-gap[data-drop-over] { min-height: 22px; }
 .bug-report-preview-wrap { display: flex; flex-direction: column; gap: 4px; min-height: 0; flex: 1; }
 .bug-report-preview-label { font-size: var(--font-size-small); }
 .bug-report-pre { margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-small); background: var(--surface); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.4; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.about-project-links { display: flex; flex-wrap: wrap; gap: 10px 14px; margin-top: 8px; }
+.about-link { font-size: var(--font-size-small); font-weight: 500; color: var(--accent); text-decoration: none; }
+.about-link:hover { text-decoration: underline; }
 .update-failed { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--danger, #d13438); border-radius: var(--radius); background: color-mix(in srgb, var(--danger, #d13438) 10%, transparent); display: flex; flex-direction: column; gap: 6px; }
 .update-failed p { margin: 0; }
 /* "Stop all the other jobs" inside an open card: its own line under the header, right-aligned, clear of what follows. */

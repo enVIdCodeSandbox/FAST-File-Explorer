@@ -27,6 +27,11 @@ export const DEVELOPER: Developer = {
 export const PROJECT = {
   name: "FAST File Explorer",
   tagline: "A fast, cross-platform file explorer with a smart transfer engine.",
+  links: [
+    { label: "Website", url: "https://fileexplorer.etran.dev/" },
+    { label: "GitHub Repository", url: "https://github.com/enVId-tech/file-explorer" },
+    { label: "Releases", url: "https://github.com/enVId-tech/file-explorer/releases" },
+  ],
   licenseName: "GNU General Public License v3 or later",
   built: [
     ["Engine", "Rust: listing, indexing, search, disk usage and the transfer engine"],

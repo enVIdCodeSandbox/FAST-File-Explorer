@@ -253,6 +253,22 @@ export function About() {
         <div>
           <h2>{PROJECT.name}</h2>
           <p className="muted">{PROJECT.tagline}</p>
+          <div className="about-project-links" aria-label="Project links">
+            {PROJECT.links.map((l) => (
+              <a
+                key={l.url}
+                href={l.url}
+                className="about-link"
+                title={l.url}
+                onClick={(e) => {
+                  e.preventDefault();
+                  void api.openItem(l.url).catch((err) => showToast(String(err)));
+                }}
+              >
+                {l.label} ↗
+              </a>
+            ))}
+          </div>
         </div>
         <span className="version-pill">Version {shortVersion(info.version)}</span>
       </div>
