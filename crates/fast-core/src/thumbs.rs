@@ -592,6 +592,25 @@ fn note(dir: &Path, file: &Path, source: &Path) {
     }
 }
 
+/// Count cached thumbnail manifest entries under `root` vs total manifest entries without
+/// per-file stat calls so directory storage profiles stay near-instant.
+pub fn stats_under(cache_dir: &Path, root: &Path) -> (usize, usize) {
+    let manifest = cache_dir.join(MANIFEST);
+    let Ok(text) = fs::read_to_string(&manifest) else {
+        return (0, 0);
+    };
+    let rule = root.to_string_lossy().into_owned();
+    let (mut dir_items, mut total_items) = (0usize, 0usize);
+    for line in text.lines() {
+        let Some((_name, src)) = line.split_once('\t') else { continue };
+        total_items += 1;
+        if crate::cachepolicy::is_under(Path::new(src), &rule) {
+            dir_items += 1;
+        }
+    }
+    (dir_items, total_items)
+}
+
 /// Delete the cached thumbnails of every picture inside `root` (the folder
 /// itself, everything below it). Returns how many files and bytes went.
 pub fn clear_under(cache_dir: &Path, root: &Path) -> (usize, u64) {

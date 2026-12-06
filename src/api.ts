@@ -1319,6 +1319,7 @@ export const api = {
   folderSizesStart: (dir: string, names: string[], refresh: boolean, policy: SizePolicy) => invoke<void>("folder_sizes_start", { dir, names, refresh, policy }),
   cacheUsage: () => invoke<CacheEntry[]>("cache_usage"),
   cacheUsageActive: (watchIds?: string[]) => invoke<CacheEntry[]>("cache_usage_active", { watchIds }),
+  directoryStorageProfile: (path: string) => invoke<DirectoryStorageProfile>("directory_storage_profile", { path }),
   clearCache: (id: string) => invoke<void>("clear_cache", { id }),
   clearCacheFor: (path: string) => invoke<ForgetReport>("clear_cache_for", { path }),
 };
@@ -1349,6 +1350,33 @@ export interface IndexMemoryEstimate {
   inMemoryEntries: number;
   systemTotalBytes: number;
   systemPercent: number;
+}
+
+export interface DirectorySectionProfile {
+  id: string;
+  label: string;
+  items: number;
+  featureTotalItems: number;
+  inMemoryItems: number;
+  memoryPercent: number;
+  memoryBytes: number;
+  diskBytes: number;
+  shareOfFeaturePercent: number;
+  shareOfDirectoryPercent: number;
+  predictedPossiblePercent: number;
+}
+
+export interface DirectoryStorageProfile {
+  path: string;
+  excluded: boolean;
+  totalItems: number;
+  inMemoryItems: number;
+  memoryPercent: number;
+  totalMemoryBytes: number;
+  totalDiskBytes: number;
+  estimatedPossibleItems: number;
+  predictedOverallPercent: number;
+  sections: DirectorySectionProfile[];
 }
 
 export interface UpdateLatest {

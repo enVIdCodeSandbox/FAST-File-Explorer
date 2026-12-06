@@ -158,6 +158,22 @@ impl SizeCache {
         std::fs::rename(&tmp, file).map_err(|e| crate::CoreError::io(file, e))
     }
 
+    /// Lightweight stats for cached folder sizes under `root`:
+    /// `(dir_items, dir_mem_bytes, total_items, total_mem_bytes)`.
+    pub fn stats_under(&self, root: &Path) -> (usize, u64, usize, u64) {
+        let rule = root.to_string_lossy().into_owned();
+        let (mut dir_items, mut dir_bytes, mut total_bytes) = (0usize, 0u64, 0u64);
+        for k in self.map.keys() {
+            let b = (k.len() + 64) as u64;
+            total_bytes += b;
+            if crate::cachepolicy::is_under(Path::new(k), &rule) {
+                dir_items += 1;
+                dir_bytes += b;
+            }
+        }
+        (dir_items, dir_bytes, self.map.len(), total_bytes)
+    }
+
     /// Writes the file if anything changed since the last save.
     pub fn save(&mut self, file: &Path) -> crate::Result<()> {
         if let Some(bytes) = self.take_save_bytes()? {

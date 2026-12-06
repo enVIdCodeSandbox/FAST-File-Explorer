@@ -612,7 +612,13 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .locks-panel { width: 100%; }
 .smart-table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: var(--font-size-small); font-variant-numeric: tabular-nums; }
 .smart-table th, .smart-table td { padding: 3px 8px; text-align: left; border-bottom: 1px solid var(--border); }
+.smart-table th.num, .smart-table td.num { text-align: right; }
 .smart-table tr[data-failing] td { color: var(--danger); font-weight: 600; }
+.dir-profile-card { margin-top: 10px; padding: 10px 12px; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); }
+.dir-profile-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.dir-profile-summary { margin-top: 2px; font-size: var(--font-size-small); }
+.dir-profile-table { margin-top: 8px; }
+.dir-profile-sub { font-size: 11px; }
 .disk-facts { margin-top: 8px; }
 /* Window buttons on the left look like traffic lights */
 .window-controls[data-side="left"] { margin-left: 0; margin-right: 8px; align-self: center; gap: 8px; padding-left: 12px; order: -1; }

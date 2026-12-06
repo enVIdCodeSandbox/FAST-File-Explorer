@@ -5219,6 +5219,365 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
     })
 }
 
+/// Summary of a single storage feature for a selected parent folder or drive.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectorySectionProfile {
+    pub id: String,
+    pub label: String,
+    pub items: u64,
+    pub feature_total_items: u64,
+    pub in_memory_items: u64,
+    pub memory_percent: f32,
+    pub memory_bytes: u64,
+    pub disk_bytes: u64,
+    pub share_of_feature_percent: f32,
+    pub share_of_directory_percent: f32,
+    pub predicted_possible_percent: f32,
+}
+
+/// Lightweight per-directory breakdown across all storage features.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryStorageProfile {
+    pub path: String,
+    pub excluded: bool,
+    pub total_items: u64,
+    pub in_memory_items: u64,
+    pub memory_percent: f32,
+    pub total_memory_bytes: u64,
+    pub total_disk_bytes: u64,
+    pub estimated_possible_items: u64,
+    pub predicted_overall_percent: f32,
+    pub sections: Vec<DirectorySectionProfile>,
+}
+
+fn pct_f32(part: u64, whole: u64) -> f32 {
+    if whole == 0 || part == 0 {
+        0.0
+    } else {
+        ((part as f64 / whole as f64) * 100.0).min(100.0) as f32
+    }
+}
+
+fn compute_section_percentages(
+    sections: &mut [DirectorySectionProfile],
+    total_dir_items: u64,
+    total_dir_footprint: u64,
+) {
+    for s in sections.iter_mut() {
+        s.memory_percent = pct_f32(s.in_memory_items, s.items);
+        s.share_of_directory_percent = if total_dir_items > 0 {
+            pct_f32(s.items, total_dir_items)
+        } else if total_dir_footprint > 0 {
+            pct_f32(s.disk_bytes.saturating_add(s.memory_bytes), total_dir_footprint)
+        } else {
+            0.0
+        };
+    }
+}
+
+/// Compute a lightweight storage breakdown for `path` using only cached/in-memory metadata.
+#[tauri::command]
+pub async fn directory_storage_profile(state: State<'_, Shared>, path: String) -> CmdResult<DirectoryStorageProfile> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let trimmed = path.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("No directory or drive specified.".into());
+        }
+        let root = PathBuf::from(&trimmed);
+        let excluded = {
+            let settings = st.settings.read();
+            let rules = fast_core::cachepolicy::rules(&settings);
+            fast_core::cachepolicy::excluded(&rules, &root)
+        };
+
+        // 1. Search index stats (RAM + disk meta.json, zero deep scan)
+        let meta = read_index_meta(&st);
+        let (idx_ram_items, idx_ram_bytes, idx_ram_total, idx_covers_root) = {
+            let idx = st.index.read();
+            let (di, db) = idx.stats_under(&root);
+            (di as u64, db, idx.len() as u64, idx.covers(&root))
+        };
+        let mut idx_meta_total_entries = 0u64;
+        let mut idx_meta_dir_entries = 0u64;
+        let mut idx_meta_dir_disk = 0u64;
+        let mut idx_meta_total_disk = 0u64;
+        let mut has_meta_under = false;
+        for (k, m) in &meta {
+            idx_meta_total_entries = idx_meta_total_entries.saturating_add(m.entries as u64);
+            idx_meta_total_disk = idx_meta_total_disk.saturating_add(m.disk_bytes);
+            if fast_core::cachepolicy::is_under(Path::new(k), &trimmed) {
+                has_meta_under = true;
+                idx_meta_dir_entries = idx_meta_dir_entries.saturating_add(m.entries as u64);
+                idx_meta_dir_disk = idx_meta_dir_disk.saturating_add(m.disk_bytes);
+            }
+        }
+        let (disk_idx_total, _disk_idx_count, _) = summarize_index_disk(&st);
+        let idx_total_disk = idx_meta_total_disk.max(disk_idx_total);
+        let idx_feature_total = idx_meta_total_entries.max(idx_ram_total);
+        let idx_dir_items = idx_meta_dir_entries.max(idx_ram_items);
+        let idx_dir_in_mem = idx_ram_items.min(idx_dir_items);
+        let idx_dir_disk = if has_meta_under {
+            idx_meta_dir_disk
+        } else if idx_feature_total > 0 && idx_dir_items > 0 {
+            ((idx_total_disk as u128 * idx_dir_items as u128) / idx_feature_total as u128) as u64
+        } else {
+            0
+        };
+
+        // 2. Folder listings stats
+        let (list_dir, list_dir_mem, list_ram_total, _list_ram_mem_total, listed_children) =
+            st.listings.lock().ram_stats_under(&root);
+        let (list_disk_total_b, list_disk_total_items) = disk_footprint(&st.paths.folder_cache);
+        let list_dir_u64 = list_dir as u64;
+        let list_feature_total = (list_disk_total_items as u64).max(list_ram_total as u64);
+        let list_dir_disk = if list_ram_total > 0 && list_dir > 0 {
+            ((list_disk_total_b as u128 * list_dir as u128) / list_ram_total as u128) as u64
+        } else {
+            0
+        };
+
+        // 3. Folder sizes stats
+        let (sz_dir, sz_dir_mem, sz_total, _sz_mem_total, root_size_entry) = {
+            let sz = st.folder_sizes.lock();
+            let stats = sz.stats_under(&root);
+            (stats.0 as u64, stats.1, stats.2 as u64, stats.3, sz.get(&root))
+        };
+        let (sz_disk_total_b, _) = disk_footprint(&st.paths.sizes);
+        let sz_dir_disk = if sz_total > 0 && sz_dir > 0 {
+            ((sz_disk_total_b as u128 * sz_dir as u128) / sz_total as u128) as u64
+        } else {
+            0
+        };
+
+        // 4. Thumbnails stats (sources.tsv scan + footprint)
+        let (thumb_dir_u, thumb_manifest_total) = thumbs::stats_under(&st.paths.thumbs, &root);
+        let (thumb_disk_total_b, thumb_disk_files) = disk_footprint(&st.paths.thumbs);
+        let thumb_dir = thumb_dir_u as u64;
+        let thumb_feature_total = (thumb_manifest_total as u64).max(thumb_disk_files);
+        let thumb_dir_disk = if thumb_feature_total > 0 && thumb_dir > 0 {
+            ((thumb_disk_total_b as u128 * thumb_dir as u128) / thumb_feature_total as u128) as u64
+        } else {
+            0
+        };
+
+        // 5. Disk usage snapshots (12-byte header scan)
+        let (snap_dir_u, snap_dir_bytes, snap_total_u, _snap_total_bytes, has_exact_snap) =
+            fast_core::usage::snapshots_stats_under(&st.paths.usage, &root);
+        let snap_dir = snap_dir_u as u64;
+        let snap_total = snap_total_u as u64;
+
+        // 6. Access profile & predictions
+        let (pred_dir_u, pred_total_u, pred_dir_mem, _pred_total_mem) =
+            st.predictor.lock().stats_under(&root);
+        let (pred_disk_total_b, _) = disk_footprint(&st.paths.predictor);
+        let pred_dir = pred_dir_u as u64;
+        let pred_total = pred_total_u as u64;
+        let pred_dir_disk = if pred_total > 0 && pred_dir > 0 {
+            ((pred_disk_total_b as u128 * pred_dir as u128) / pred_total as u128) as u64
+        } else {
+            0
+        };
+
+        // Lightweight estimate of how many items possibly live inside `root`
+        let drive_used_bytes = {
+            st.drives
+                .read()
+                .iter()
+                .find(|d| {
+                    fast_core::cachepolicy::is_under(&root, &d.mount)
+                        && fast_core::cachepolicy::is_under(Path::new(&d.mount), &trimmed)
+                })
+                .map(|d| d.total.saturating_sub(d.available))
+                .unwrap_or(0)
+        };
+        let est_possible_items: u64 = if idx_covers_root || has_meta_under {
+            idx_dir_items.max(listed_children as u64).max(1)
+        } else if let Some(se) = root_size_entry {
+            se.files.saturating_add(se.files / 8).max(listed_children as u64).max(1)
+        } else if drive_used_bytes > 0 {
+            (drive_used_bytes / 180_000).clamp(64, 5_000_000).max(idx_dir_items)
+        } else {
+            (listed_children as u64 * 8)
+                .max(list_dir_u64 * 12)
+                .max(idx_dir_items)
+                .max(sz_dir * 4)
+                .max(1)
+        };
+        let est_folders = (est_possible_items / 8).max(list_dir_u64).max(sz_dir).max(1);
+        let est_media = (est_possible_items / 5).max(thumb_dir).max(1);
+        let est_pred_scope = est_folders.clamp(8, 10_000);
+
+        let idx_pred = if idx_covers_root || has_meta_under {
+            pct_f32(idx_dir_items, est_possible_items).max(if idx_dir_items > 0 { 95.0 } else { 0.0 }).min(100.0)
+        } else {
+            pct_f32(idx_dir_items, est_possible_items)
+        };
+
+        let mut sections = vec![
+            DirectorySectionProfile {
+                id: "index".into(),
+                label: "Search index".into(),
+                items: idx_dir_items,
+                feature_total_items: idx_feature_total,
+                in_memory_items: idx_dir_in_mem,
+                memory_percent: 0.0,
+                memory_bytes: idx_ram_bytes,
+                disk_bytes: idx_dir_disk,
+                share_of_feature_percent: pct_f32(idx_dir_items, idx_feature_total),
+                share_of_directory_percent: 0.0,
+                predicted_possible_percent: idx_pred,
+            },
+            DirectorySectionProfile {
+                id: "listings".into(),
+                label: "Folder listings".into(),
+                items: list_dir_u64,
+                feature_total_items: list_feature_total,
+                in_memory_items: list_dir_u64,
+                memory_percent: 0.0,
+                memory_bytes: list_dir_mem,
+                disk_bytes: list_dir_disk,
+                share_of_feature_percent: pct_f32(list_dir_u64, list_feature_total),
+                share_of_directory_percent: 0.0,
+                predicted_possible_percent: pct_f32(list_dir_u64, est_folders),
+            },
+            DirectorySectionProfile {
+                id: "sizes".into(),
+                label: "Folder sizes".into(),
+                items: sz_dir,
+                feature_total_items: sz_total,
+                in_memory_items: sz_dir,
+                memory_percent: 0.0,
+                memory_bytes: sz_dir_mem,
+                disk_bytes: sz_dir_disk,
+                share_of_feature_percent: pct_f32(sz_dir, sz_total),
+                share_of_directory_percent: 0.0,
+                predicted_possible_percent: pct_f32(sz_dir, est_folders),
+            },
+            DirectorySectionProfile {
+                id: "thumbnails".into(),
+                label: "Thumbnails".into(),
+                items: thumb_dir,
+                feature_total_items: thumb_feature_total,
+                in_memory_items: 0,
+                memory_percent: 0.0,
+                memory_bytes: 0,
+                disk_bytes: thumb_dir_disk,
+                share_of_feature_percent: pct_f32(thumb_dir, thumb_feature_total),
+                share_of_directory_percent: 0.0,
+                predicted_possible_percent: pct_f32(thumb_dir, est_media),
+            },
+            DirectorySectionProfile {
+                id: "usage".into(),
+                label: "Disk usage snapshots".into(),
+                items: snap_dir,
+                feature_total_items: snap_total,
+                in_memory_items: 0,
+                memory_percent: 0.0,
+                memory_bytes: 0,
+                disk_bytes: snap_dir_bytes,
+                share_of_feature_percent: pct_f32(snap_dir, snap_total),
+                share_of_directory_percent: 0.0,
+                predicted_possible_percent: if has_exact_snap {
+                    100.0
+                } else {
+                    pct_f32(snap_dir, (est_folders / 20).max(1))
+                },
+            },
+            DirectorySectionProfile {
+                id: "predictions".into(),
+                label: "Access profile & predictions".into(),
+                items: pred_dir,
+                feature_total_items: pred_total,
+                in_memory_items: pred_dir,
+                memory_percent: 0.0,
+                memory_bytes: pred_dir_mem,
+                disk_bytes: pred_dir_disk,
+                share_of_feature_percent: pct_f32(pred_dir, pred_total),
+                share_of_directory_percent: 0.0,
+                predicted_possible_percent: pct_f32(pred_dir, est_pred_scope),
+            },
+        ];
+
+        let total_items: u64 = sections.iter().map(|s| s.items).sum();
+        let in_memory_items: u64 = sections.iter().map(|s| s.in_memory_items).sum();
+        let total_memory_bytes: u64 = sections.iter().map(|s| s.memory_bytes).sum();
+        let total_disk_bytes: u64 = sections.iter().map(|s| s.disk_bytes).sum();
+        let footprint_sum = total_memory_bytes.saturating_add(total_disk_bytes);
+        compute_section_percentages(&mut sections, total_items, footprint_sum);
+
+        let predicted_overall_percent = if sections.is_empty() {
+            0.0
+        } else {
+            let sum: f32 = sections.iter().map(|s| s.predicted_possible_percent).sum();
+            (sum / sections.len() as f32).min(100.0)
+        };
+
+        Ok(DirectoryStorageProfile {
+            path: trimmed,
+            excluded,
+            total_items,
+            in_memory_items,
+            memory_percent: pct_f32(in_memory_items, total_items),
+            total_memory_bytes,
+            total_disk_bytes,
+            estimated_possible_items: est_possible_items,
+            predicted_overall_percent,
+            sections,
+        })
+    })
+    .await
+}
+
+#[cfg(test)]
+mod directory_profile_tests {
+    use super::*;
+
+    #[test]
+    fn pct_and_section_shares_sum_cleanly() {
+        assert_eq!(pct_f32(0, 100), 0.0);
+        assert_eq!(pct_f32(50, 0), 0.0);
+        assert!((pct_f32(25, 100) - 25.0).abs() < 0.01);
+        assert_eq!(pct_f32(200, 100), 100.0);
+
+        let mut secs = vec![
+            DirectorySectionProfile {
+                id: "index".into(),
+                label: "Search index".into(),
+                items: 750,
+                feature_total_items: 1000,
+                in_memory_items: 150,
+                memory_percent: 0.0,
+                memory_bytes: 1024,
+                disk_bytes: 2048,
+                share_of_feature_percent: 75.0,
+                share_of_directory_percent: 0.0,
+                predicted_possible_percent: 80.0,
+            },
+            DirectorySectionProfile {
+                id: "thumbnails".into(),
+                label: "Thumbnails".into(),
+                items: 250,
+                feature_total_items: 500,
+                in_memory_items: 0,
+                memory_percent: 0.0,
+                memory_bytes: 0,
+                disk_bytes: 4096,
+                share_of_feature_percent: 50.0,
+                share_of_directory_percent: 0.0,
+                predicted_possible_percent: 40.0,
+            },
+        ];
+        compute_section_percentages(&mut secs, 1000, 7168);
+        assert!((secs[0].memory_percent - 20.0).abs() < 0.01);
+        assert!((secs[0].share_of_directory_percent - 75.0).abs() < 0.01);
+        assert_eq!(secs[1].memory_percent, 0.0);
+        assert!((secs[1].share_of_directory_percent - 25.0).abs() < 0.01);
+    }
+}
+
 /// How much storage every kind of cache uses, so each can be cleared alone.
 #[tauri::command]
 pub async fn cache_usage(state: State<'_, Shared>) -> CmdResult<Vec<CacheEntry>> {

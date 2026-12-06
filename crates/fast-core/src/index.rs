@@ -565,6 +565,13 @@ impl Index {
         out
     }
 
+    /// Number of indexed entries at or below `dir` in RAM.
+    pub fn count_under(&self, dir: &Path) -> Option<usize> {
+        let id = self.find_path(dir)?;
+        let end = self.subtree_end(id);
+        Some((end - id) as usize)
+    }
+
     pub fn save(&self, file: &Path) -> Result<()> {
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir).map_err(|e| CoreError::io(dir, e))?;

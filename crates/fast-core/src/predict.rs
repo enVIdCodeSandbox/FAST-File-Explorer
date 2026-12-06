@@ -695,6 +695,33 @@ impl Predictor {
         self.visits.len() + self.file_visits.len() + trans_edges
     }
 
+    /// Lightweight count and RAM byte estimate of learned profile items under `root`:
+    /// `(dir_items, total_items, dir_mem_bytes, total_mem_bytes)`.
+    pub fn stats_under(&self, root: &std::path::Path) -> (usize, usize, u64, u64) {
+        let rule = root.to_string_lossy().into_owned();
+        let mut dir_items = 0usize;
+        let mut dir_bytes = 0u64;
+        for k in self.visits.keys() {
+            if crate::cachepolicy::is_under(std::path::Path::new(k), &rule) {
+                dir_items += 1;
+                dir_bytes += (k.len() + 32) as u64;
+            }
+        }
+        for (k, v) in &self.file_visits {
+            if crate::cachepolicy::is_under(std::path::Path::new(k), &rule) {
+                dir_items += 1;
+                dir_bytes += (k.len() + v.dir.len() + 48) as u64;
+            }
+        }
+        for (from, row) in &self.transitions {
+            if crate::cachepolicy::is_under(std::path::Path::new(from), &rule) {
+                dir_items += row.len();
+                dir_bytes += (from.len() + 24 + row.keys().map(|t| t.len() + 24).sum::<usize>()) as u64;
+            }
+        }
+        (dir_items, self.item_count(), dir_bytes, self.memory_bytes() as u64)
+    }
+
     /// The `n` folders most likely to be opened next from `dir`.
     pub fn predict(&self, dir: &str, n: usize, now: i64) -> Vec<String> {
         let mut scored: HashMap<&str, f64> = HashMap::new();

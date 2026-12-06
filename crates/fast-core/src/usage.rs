@@ -775,6 +775,34 @@ fn snapshot_root(file: &Path) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
+/// Lightweight header-only stats of disk-usage snapshots under `root`:
+/// `(dir_files, dir_bytes, total_files, total_bytes, has_exact_root)`.
+pub fn snapshots_stats_under(dir: &Path, root: &Path) -> (usize, u64, usize, u64, bool) {
+    let rule = root.to_string_lossy().into_owned();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, 0, 0, 0, false);
+    };
+    let (mut dir_files, mut dir_bytes, mut total_files, mut total_bytes, mut exact) = (0usize, 0u64, 0usize, 0u64, false);
+    for e in rd.filter_map(|e| e.ok()) {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "bin") {
+            continue;
+        }
+        let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+        total_files += 1;
+        total_bytes += len;
+        let Some(r) = snapshot_root(&path) else { continue };
+        if crate::cachepolicy::is_under(Path::new(&r), &rule) {
+            dir_files += 1;
+            dir_bytes += len;
+            if crate::cachepolicy::is_under(root, &r) {
+                exact = true;
+            }
+        }
+    }
+    (dir_files, dir_bytes, total_files, total_bytes, exact)
+}
+
 /// Delete the saved analyses of `root` and of every folder or drive below it.
 /// Returns how many files and bytes went.
 pub fn remove_snapshots_under(dir: &Path, root: &Path) -> (usize, u64) {

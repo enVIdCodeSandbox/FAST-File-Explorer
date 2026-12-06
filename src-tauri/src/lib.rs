@@ -542,6 +542,7 @@ pub fn run() {
             metrics::metrics_collect_admin,
             metrics::metrics_save_file,
             commands::disk_smart_admin,
+            commands::directory_storage_profile,
             commands::clear_cache,
             commands::clear_cache_for,
             crash::crash_previous,

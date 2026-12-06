@@ -93,6 +93,19 @@ impl IndexSet {
         self.parts.iter().any(|p| p.covers(path))
     }
 
+    /// Number of indexed entries and estimated RAM bytes at or below `dir`.
+    pub fn stats_under(&self, dir: &Path) -> (usize, u64) {
+        let (mut items, mut bytes) = (0usize, 0u64);
+        for part in self.parts.iter().filter(|p| p.covers(dir)) {
+            if let Some(n) = part.count_under(dir) {
+                items += n;
+                let total = part.len().max(1);
+                bytes += ((part.memory_bytes() as u128 * n as u128) / total as u128) as u64;
+            }
+        }
+        (items, bytes)
+    }
+
     /// Reconstruct immediate folder entries from whichever drive index covers `dir`.
     pub fn direct_children(&self, dir: &Path, show_hidden: bool) -> Option<Vec<crate::entry::FileEntry>> {
         self.parts.iter().filter(|p| p.covers(dir)).find_map(|p| p.direct_children(dir, show_hidden))

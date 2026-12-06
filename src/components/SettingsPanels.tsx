@@ -3,7 +3,7 @@
 
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Fragment, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, type AccessProfileSummary, type CopyMethod, type MethodsReport, type DefaultFmStatus, type ForgetReport, type Asset, type AssetKind, type CacheEntry, type CustomAction, type UserCommand, type HistoryInfo, type CrashLog } from "../api";
+import { api, type AccessProfileSummary, type CopyMethod, type DirectoryStorageProfile, type MethodsReport, type DefaultFmStatus, type ForgetReport, type Asset, type AssetKind, type CacheEntry, type CustomAction, type UserCommand, type HistoryInfo, type CrashLog } from "../api";
 import { KEYS_OFF, KEY_COMMANDS, KEY_GROUPS, MOUSE_BINDABLE, PICKER_KEYS, clashesOf, comboFrom, comboOf, commandById, keyFor, mouseComboOf, offList, piecesOf, type KeyCommand, type Pieces } from "../settings/keys";
 import { adv } from "../settings/advanced";
 import { ask, useStore } from "../store";
@@ -1197,10 +1197,40 @@ function CacheLocations({ onChanged }: { onChanged: () => void }) {
   const drives = useStore((s) => s.drives);
   const { updateSettings, showToast } = useStore.getState();
   const [target, setTarget] = useState("");
+  const [profile, setProfile] = useState<DirectoryStorageProfile | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileNonce, setProfileNonce] = useState(0);
   const rules = cacheRules(settings);
   const detached = (window as unknown as { __VIEW__?: string }).__VIEW__ === "settings";
   const place = target.trim();
   const covered = !!place && rules.some((r) => samePlace(r, place));
+
+  useEffect(() => {
+    if (!place) {
+      setProfile(null);
+      setProfileBusy(false);
+      return;
+    }
+    let alive = true;
+    setProfileBusy(true);
+    const t = setTimeout(() => {
+      void api
+        .directoryStorageProfile(place)
+        .then((p) => {
+          if (alive) setProfile(p);
+        })
+        .catch(() => {
+          if (alive) setProfile(null);
+        })
+        .finally(() => {
+          if (alive) setProfileBusy(false);
+        });
+    }, 180);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [place, profileNonce]);
 
   const setRules = (next: string[]) =>
     updateSettings((s) => {
@@ -1211,6 +1241,7 @@ function CacheLocations({ onChanged }: { onChanged: () => void }) {
     try {
       const r = await api.clearCacheFor(path);
       if (!quiet) showToast(describeForget(r));
+      setProfileNonce((n) => n + 1);
       onChanged();
     } catch (e) {
       showToast(String(e));
@@ -1237,12 +1268,12 @@ function CacheLocations({ onChanged }: { onChanged: () => void }) {
     <section className="cache-locations" aria-label="Caching for specific folders and drives">
       <h3>Folders and drives</h3>
       <p className="muted">
-        Clear what is saved about one place, or stop saving anything about it (listings, folder sizes, thumbnails, disk usage, predictions and search entries). A folder covers everything inside it. Searching still works there; it just reads the folder each time.
+        Clear what is saved about one place, inspect its storage profile across every feature, or stop saving anything about it. A folder covers everything inside it. Searching still works there; it just reads the folder each time.
       </p>
       <div className="loc-pick">
         <select
           aria-label="Pick a drive"
-          value=""
+          value={drives.some((d) => samePlace(d.mount, place)) ? drives.find((d) => samePlace(d.mount, place))!.mount : ""}
           onChange={(e) => e.target.value && setTarget(e.target.value)}
         >
           <option value="">Pick a drive…</option>
@@ -1272,6 +1303,65 @@ function CacheLocations({ onChanged }: { onChanged: () => void }) {
           {covered ? "Saving is already off here" : "Stop saving for this place"}
         </button>
       </div>
+      {place && (
+        <div className="dir-profile-card" aria-label="Directory storage profile">
+          <div className="dir-profile-head">
+            <div>
+              <strong>Storage profile for <code>{place}</code></strong>
+              {profile && (
+                <div className="muted dir-profile-summary">
+                  {profile.totalItems.toLocaleString()} item{profile.totalItems === 1 ? "" : "s"} tied here
+                  {" · "}
+                  {profile.memoryPercent.toFixed(1)}% in memory ({profile.inMemoryItems.toLocaleString()} items, {formatSize(profile.totalMemoryBytes)})
+                  {" · "}
+                  {formatSize(profile.totalDiskBytes)} on disk
+                  {" · "}
+                  Predicted coverage ~{profile.predictedOverallPercent.toFixed(0)}% of ~{profile.estimatedPossibleItems.toLocaleString()} estimated items
+                  {profile.excluded && " · Caching excluded"}
+                </div>
+              )}
+            </div>
+            {profileBusy && <span className="muted">Reading…</span>}
+          </div>
+          {profile && (
+            <table className="smart-table dir-profile-table">
+              <thead>
+                <tr>
+                  <th>Section</th>
+                  <th className="num">Items here</th>
+                  <th className="num">In memory</th>
+                  <th className="num">Share of dir</th>
+                  <th className="num">Share of feature</th>
+                  <th className="num">Est. cached</th>
+                </tr>
+              </thead>
+              <tbody>
+                {profile.sections.map((sec) => (
+                  <tr key={sec.id}>
+                    <td>
+                      <strong>{sec.label}</strong>
+                      {(sec.diskBytes > 0 || sec.memoryBytes > 0) && (
+                        <div className="muted dir-profile-sub">
+                          {sec.diskBytes > 0 ? `${formatSize(sec.diskBytes)} disk` : "no disk file"}
+                          {sec.memoryBytes > 0 ? ` · ${formatSize(sec.memoryBytes)} RAM` : ""}
+                        </div>
+                      )}
+                    </td>
+                    <td className="num">
+                      {sec.items.toLocaleString()}
+                      {sec.featureTotalItems > 0 && <span className="muted"> / {sec.featureTotalItems.toLocaleString()}</span>}
+                    </td>
+                    <td className="num">{sec.items > 0 ? `${sec.memoryPercent.toFixed(0)}%` : "0%"}</td>
+                    <td className="num">{sec.shareOfDirectoryPercent.toFixed(1)}%</td>
+                    <td className="num">{sec.shareOfFeaturePercent.toFixed(1)}%</td>
+                    <td className="num">{sec.predictedPossiblePercent.toFixed(0)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
       {rules.length > 0 && (
         <ul className="loc-rules" aria-label="Places where nothing is saved">
           {rules.map((r) => (

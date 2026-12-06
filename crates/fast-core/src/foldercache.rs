@@ -453,6 +453,21 @@ impl FolderCache {
     pub fn memory_bytes(&self) -> usize {
         self.current_ram_bytes
     }
+
+    /// Lightweight in-memory stats for listings under `root`:
+    /// `(dir_folders, dir_ram_bytes, total_ram_folders, total_ram_bytes, listed_child_items)`.
+    pub fn ram_stats_under(&self, root: &Path) -> (usize, u64, usize, u64, usize) {
+        let rule = root.to_string_lossy().into_owned();
+        let (mut dir_count, mut dir_bytes, mut children) = (0usize, 0u64, 0usize);
+        for e in self.ram.values() {
+            if crate::cachepolicy::is_under(Path::new(&e.display_path), &rule) {
+                dir_count += 1;
+                dir_bytes += e.approx_bytes as u64;
+                children += e.entries.len();
+            }
+        }
+        (dir_count, dir_bytes, self.ram.len(), self.current_ram_bytes as u64, children)
+    }
 }
 
 /// Compute directory layer distance from any normalized `active_roots` (0 = same dir, 1 = child or immediate parent).
