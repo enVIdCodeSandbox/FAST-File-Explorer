@@ -2239,14 +2239,73 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   -webkit-backdrop-filter: none !important;
 }
 
-/* ---- Lightweight GPU-composited UI animations (transform & opacity only) --- */
+/* ---- Lightweight GPU-composited UI animations (transform & opacity focus, ease-in-out) --- */
+.measuring-status { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.measuring-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+.measuring-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: fe-live-dot 1.2s ease-in-out infinite;
+}
+.details-stats-body { display: flex; flex-direction: column; gap: 2px; }
+
 @keyframes fe-fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+@keyframes fe-from-left {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-from-right {
+  from { opacity: 0; transform: translateX(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-from-top {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-from-bottom {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: none; }
+}
 @keyframes fe-menu-in {
   from { opacity: 0; transform: scale(0.96) translateY(-4px); }
   to { opacity: 1; transform: none; }
+}
+@keyframes fe-submenu-in {
+  from { opacity: 0; transform: translateX(-7px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-submenu-flip-in {
+  from { opacity: 0; transform: translateX(7px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-band-in {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fe-band-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.99); }
+}
+@keyframes fe-live-dot {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
 }
 @keyframes fe-modal-in {
   from { opacity: 0; transform: scale(0.97) translateY(8px); }
@@ -2287,6 +2346,14 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   transform-origin: top center;
   animation: fe-menu-in var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
 }
+:root[data-motion="on"] .context-menu[data-submenu="1"] {
+  transform-origin: left top;
+  animation: fe-submenu-in var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .context-menu[data-submenu="1"][data-flip="left"] {
+  transform-origin: right top;
+  animation-name: fe-submenu-flip-in;
+}
 
 :root[data-motion="on"] .modal-backdrop,
 :root[data-motion="on"] .viewer-backdrop {
@@ -2318,13 +2385,79 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   animation: fe-page-in var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
 }
 
+:root[data-motion="on"] .settings-section-stage,
+:root[data-motion="on"] .details-stats-body,
+:root[data-motion="on"] .measuring-status,
+:root[data-motion="on"] .storage-profile-drawer,
+:root[data-motion="on"] .analysis-banner,
+:root[data-motion="on"] .dir-loading {
+  animation: fe-from-bottom var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
+}
+
+:root[data-motion="on"] .sidebar-wrap,
+:root[data-motion="on"] .dock-left > .panel {
+  animation: fe-from-left var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .dock-right > .panel {
+  animation: fe-from-right var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .dock-top > .panel {
+  animation: fe-from-top var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .dock-bottom > .panel {
+  animation: fe-from-bottom var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
+}
+
+:root[data-motion="on"]:not([data-resizing]) .sidebar-wrap,
+:root[data-motion="on"]:not([data-resizing]) .panel[data-dock="left"],
+:root[data-motion="on"]:not([data-resizing]) .panel[data-dock="right"] {
+  transition: width var(--anim-mid, 140ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"]:not([data-resizing]) .panel[data-dock="top"],
+:root[data-motion="on"]:not([data-resizing]) .panel[data-dock="bottom"] {
+  transition: height var(--anim-mid, 140ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+
+/* Selection state, focus ring, marquee box, and checkbox transitions */
+:root[data-motion="on"] .file-row,
+:root[data-motion="on"] .second-pane-row,
+:root[data-motion="on"] .trash-row {
+  transition: background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), box-shadow var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .file-tile {
+  transition: background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), box-shadow var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .row-check {
+  transition: opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .file-row:not([data-selected]) .row-check,
+:root[data-motion="on"] .file-tile:not([data-selected]) .row-check {
+  transform: scale(0.88);
+}
+:root[data-motion="on"] .file-row[data-selected] .row-check,
+:root[data-motion="on"] .file-tile[data-selected] .row-check,
+:root[data-motion="on"] .file-row:hover .row-check,
+:root[data-motion="on"] .file-tile:hover .row-check {
+  transform: scale(1);
+}
+:root[data-motion="on"] .select-band {
+  transform-origin: top left;
+  animation: fe-band-in var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+  transition: border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .select-band[data-closing] {
+  animation: fe-band-out var(--anim-fast, 95ms) var(--anim-ease, ease-in-out) forwards;
+}
+:root[data-motion="on"] .meter-fill {
+  transition: width var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
+}
+
 :root[data-motion="on"] .tab {
   animation: fe-tab-in var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
   transition: transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
 }
 :root[data-motion="on"] .tab-close,
-:root[data-motion="on"] .search-history-x,
-:root[data-motion="on"] .row-check {
+:root[data-motion="on"] .search-history-x {
   transition: opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
 }
 
@@ -2347,11 +2480,11 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 :root[data-motion="on"] .primary,
 :root[data-motion="on"] .secondary,
 :root[data-motion="on"] .drive-card,
-:root[data-motion="on"] .file-tile,
+:root[data-motion="on"] .pin-card,
 :root[data-motion="on"] .palette-row,
 :root[data-motion="on"] .notion-hit,
 :root[data-motion="on"] .batch-token {
-  transition: transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+  transition: transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
 }
 
 :root[data-motion="on"] .toolbar button:active:not(:disabled),
@@ -2370,7 +2503,11 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 /* Rough tier (Barebones / Feather): strip decorative entrance slides on dense views, keep ultra-light stepped responsiveness. */
 :root[data-motion="on"][data-anim-tier="rough"] .page,
 :root[data-motion="on"][data-anim-tier="rough"] .details-pane,
-:root[data-motion="on"][data-anim-tier="rough"] .settings-scroll {
+:root[data-motion="on"][data-anim-tier="rough"] .settings-scroll,
+:root[data-motion="on"][data-anim-tier="rough"] .settings-section-stage,
+:root[data-motion="on"][data-anim-tier="rough"] .details-stats-body,
+:root[data-motion="on"][data-anim-tier="rough"] .sidebar-wrap,
+:root[data-motion="on"][data-anim-tier="rough"] .panel {
   animation-name: fe-fade-in;
 }
 
