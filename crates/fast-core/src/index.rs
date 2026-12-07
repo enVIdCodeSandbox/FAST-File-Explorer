@@ -941,7 +941,12 @@ impl DiskIndexReader {
         Some(buf)
     }
 
-    pub fn find_path_cancel(&mut self, path: &Path, cancel: Option<&AtomicBool>) -> Option<u32> {
+    pub fn find_path_cancel_with(
+        &mut self,
+        path: &Path,
+        cancel: Option<&AtomicBool>,
+        on_progress: Option<&(dyn Fn() + Sync)>,
+    ) -> Option<u32> {
         let eq_comp = |a: &str, b: &str| {
             if cfg!(windows) {
                 a.eq_ignore_ascii_case(b)
@@ -985,6 +990,11 @@ impl DiskIndexReader {
                 ticks = ticks.wrapping_add(1);
                 if ticks & 255 == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                     return None;
+                }
+                if ticks & 2047 == 0 {
+                    if let Some(beat) = on_progress {
+                        beat();
+                    }
                 }
                 let n = self.read_node(next)?;
                 if n.parent == NO_PARENT || n.parent < cur {
@@ -1303,8 +1313,8 @@ pub(crate) mod tests {
         let f = p.join("paged.fastidx2");
         idx.save(&f).unwrap();
         let mut reader = DiskIndexReader::open(&f).unwrap().unwrap();
-        assert!(reader.find_path_cancel(&p.join("docs/reports"), None).is_some());
+        assert!(reader.find_path_cancel_with(&p.join("docs/reports"), None, None).is_some());
         let cancel = AtomicBool::new(true);
-        assert!(reader.find_path_cancel(&p.join("docs/reports"), Some(&cancel)).is_none());
+        assert!(reader.find_path_cancel_with(&p.join("docs/reports"), Some(&cancel), None).is_none());
     }
 }

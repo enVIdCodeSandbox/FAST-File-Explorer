@@ -1296,7 +1296,7 @@ pub fn stats_from_disk_index_with(
     if let Some(beat) = on_progress {
         beat();
     }
-    let root = reader.find_path_cancel(path, cancel)?;
+    let root = reader.find_path_cancel_with(path, cancel, on_progress)?;
     let root_node = reader.read_node(root)?;
     if !root_node.is_dir() {
         return None;
@@ -1450,6 +1450,78 @@ pub fn stats_from_disk_index_with(
         empty_folders,
         complete: true,
     })
+}
+
+/// Compute `(total_bytes, files)` for every direct subfolder of `dir` in a single sequential pass
+/// over a `FASTIDX2` disk index file so listing views never re-open and scan huge indexes N times.
+pub fn child_sizes_from_disk_index(
+    disk_path: &Path,
+    dir: &Path,
+    cancel: Option<&AtomicBool>,
+    on_progress: Option<&(dyn Fn() + Sync)>,
+) -> HashMap<String, (u64, u64)> {
+    let mut out = HashMap::new();
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return out;
+    }
+    let Some(mut reader) = DiskIndexReader::open(disk_path).ok().flatten() else {
+        return out;
+    };
+    if reader.hdr.truncated {
+        return out;
+    }
+    let Some(parent_id) = reader.find_path_cancel_with(dir, cancel, on_progress) else {
+        return out;
+    };
+    let Some(parent_node) = reader.read_node(parent_id) else {
+        return out;
+    };
+    if !parent_node.is_dir() {
+        return out;
+    }
+    let total_nodes = reader.hdr.nodes_len as u32;
+    let mut active: Option<(String, u64, u64)> = None;
+    let mut ticks = 0u32;
+    let mut id = parent_id + 1;
+    while id < total_nodes {
+        ticks = ticks.wrapping_add(1);
+        if ticks & 1023 == 0 {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return out;
+            }
+            if let Some(beat) = on_progress {
+                beat();
+            }
+        }
+        let Some(n) = reader.read_node(id) else {
+            break;
+        };
+        if n.parent == NO_PARENT || n.parent < parent_id {
+            break;
+        }
+        if n.parent == parent_id {
+            if let Some((name, bytes, files)) = active.take() {
+                let key = if cfg!(windows) { name.to_ascii_lowercase() } else { name };
+                out.insert(key, (bytes, files));
+            }
+            if n.is_dir() {
+                if let Some(name) = reader.read_name(&n) {
+                    active = Some((name, 0, 0));
+                }
+            }
+        } else if let Some((_, ref mut bytes, ref mut files)) = active {
+            if !n.is_dir() {
+                *files += 1;
+                *bytes += n.size;
+            }
+        }
+        id += 1;
+    }
+    if let Some((name, bytes, files)) = active {
+        let key = if cfg!(windows) { name.to_ascii_lowercase() } else { name };
+        out.insert(key, (bytes, files));
+    }
+    out
 }
 
 /// SHA-256 of a file, streamed. Returns `None` if cancelled.
@@ -1653,5 +1725,18 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let aborted = multi_selection_stats(&paths, &set, &HashMap::new(), &HashMap::new(), true, true, &pool, Some(&cancel));
         assert_eq!(aborted.total_items, 0);
+    }
+
+    #[test]
+    fn child_sizes_from_disk_index_resolves_direct_subfolders_in_one_pass() {
+        let d = sample_tree();
+        fs::create_dir_all(d.path().join("hollow")).unwrap();
+        let disk = d.path().join("idx.fastidx2");
+        let idx = Index::scan(&[d.path().to_path_buf()], &ScanOptions { threads: 1, ..Default::default() });
+        idx.save(&disk).unwrap();
+        let sizes = child_sizes_from_disk_index(&disk, d.path(), None, None);
+        assert_eq!(sizes.get("docs").copied(), Some((8100, 3)));
+        assert_eq!(sizes.get("photos").copied(), Some((20000, 1)));
+        assert_eq!(sizes.get("hollow").copied(), Some((0, 0)));
     }
 }

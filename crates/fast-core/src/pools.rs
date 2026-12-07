@@ -24,7 +24,7 @@ pub struct WorkerPools {
 
 fn target_counts(budget: &Budget) -> (usize, usize, usize, usize, usize) {
     let active = if budget.background { 1 } else { budget.io_threads.max(1) };
-    let stats = if budget.background { 1 } else { budget.io_threads.clamp(2, 6) };
+    let stats = if budget.background { 1 } else { budget.io_threads.clamp(3, 8) };
     let bg = budget.index_threads.max(1);
     let tf = if budget.thumbnails { budget.thumb_threads.max(1) } else { 0 };
     let tb = if budget.thumbnails { budget.slow_thumb_threads.max(1) } else { 0 };
