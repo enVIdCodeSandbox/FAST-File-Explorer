@@ -1275,11 +1275,28 @@ pub fn stats_from_index(idx: &Index, root: u32) -> FolderStats {
 /// loading the whole drive index into memory. Returns `None` when the file is missing, truncated,
 /// or does not contain `path` as a directory.
 pub fn stats_from_disk_index(disk_path: &Path, path: &Path) -> Option<FolderStats> {
+    stats_from_disk_index_with(disk_path, path, None, None)
+}
+
+/// Same as [`stats_from_disk_index`], with cooperative cancellation and periodic heartbeat callbacks
+/// so large drive indexes abort immediately on navigation and never trigger false hung-command alarms.
+pub fn stats_from_disk_index_with(
+    disk_path: &Path,
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    on_progress: Option<&(dyn Fn() + Sync)>,
+) -> Option<FolderStats> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return None;
+    }
     let mut reader = DiskIndexReader::open(disk_path).ok().flatten()?;
     if reader.hdr.truncated {
         return None;
     }
-    let root = reader.find_path(path)?;
+    if let Some(beat) = on_progress {
+        beat();
+    }
+    let root = reader.find_path_cancel(path, cancel)?;
     let root_node = reader.read_node(root)?;
     if !root_node.is_dir() {
         return None;
@@ -1298,8 +1315,18 @@ pub fn stats_from_disk_index(disk_path: &Path, path: &Path) -> Option<FolderStat
     let mut newest: Option<(u32, i64)> = None;
     let mut oldest: Option<(u32, i64)> = None;
     let mut largest: Vec<(u64, u32)> = Vec::new();
+    let mut ticks = 0u32;
 
     while end < total_nodes {
+        ticks = ticks.wrapping_add(1);
+        if ticks & 1023 == 0 {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return None;
+            }
+            if let Some(beat) = on_progress {
+                beat();
+            }
+        }
         let n = reader.read_node(end)?;
         if n.parent == NO_PARENT || n.parent < root {
             break;
@@ -1346,7 +1373,15 @@ pub fn stats_from_disk_index(disk_path: &Path, path: &Path) -> Option<FolderStat
     let span = max_name_end.saturating_sub(min_name_off);
     if !file_slices.is_empty() && span > 0 && span <= 32 * 1024 * 1024 {
         let names_buf = reader.read_names_range(min_name_off, span as usize)?;
-        for (off, len, sz) in file_slices {
+        for (idx, (off, len, sz)) in file_slices.into_iter().enumerate() {
+            if idx & 4095 == 0 {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return None;
+                }
+                if let Some(beat) = on_progress {
+                    beat();
+                }
+            }
             let start = (off as u64 - min_name_off) as usize;
             let end_i = start.saturating_add(len as usize);
             if end_i <= names_buf.len() {
@@ -1361,7 +1396,15 @@ pub fn stats_from_disk_index(disk_path: &Path, path: &Path) -> Option<FolderStat
             }
         }
     } else {
-        for id in root + 1..end {
+        for (idx, id) in (root + 1..end).enumerate() {
+            if idx & 1023 == 0 {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return None;
+                }
+                if let Some(beat) = on_progress {
+                    beat();
+                }
+            }
             let rel = (id - root) as usize;
             if is_dir_flags[rel] {
                 continue;
@@ -1547,6 +1590,16 @@ mod tests {
         assert_eq!((disk.max_depth, disk.empty_folders, disk.complete), (live.max_depth, live.empty_folders, live.complete));
         assert_eq!(disk.by_type.len(), live.by_type.len());
         assert_eq!(disk.largest[0].value, live.largest[0].value);
+
+        // Cancelled disk index lookup must abort immediately with None, while progress beats fire when active.
+        let cancelled = AtomicBool::new(true);
+        assert!(stats_from_disk_index_with(&idx_file, d.path(), Some(&cancelled), None).is_none());
+        let beats = AtomicU64::new(0);
+        let active = stats_from_disk_index_with(&idx_file, d.path(), None, Some(&|| {
+            beats.fetch_add(1, Ordering::Relaxed);
+        }));
+        assert!(active.is_some());
+        assert!(beats.load(Ordering::Relaxed) >= 1);
     }
 
     #[test]

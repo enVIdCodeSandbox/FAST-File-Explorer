@@ -784,9 +784,13 @@ pub(crate) struct DiskIndexReader {
     node_buf: Vec<u8>,
     node_buf_start: u32,
     node_buf_count: u32,
+    name_buf: Vec<u8>,
+    name_buf_start: u64,
+    name_buf_len: usize,
 }
 
 const NODE_PAGE_COUNT: usize = 2048;
+const NAME_PAGE_BYTES: usize = 256 * 1024;
 
 impl DiskIndexReader {
     pub fn open(path: &Path) -> Result<Option<Self>> {
@@ -811,6 +815,9 @@ impl DiskIndexReader {
             node_buf: Vec::new(),
             node_buf_start: 0,
             node_buf_count: 0,
+            name_buf: Vec::new(),
+            name_buf_start: 0,
+            name_buf_len: 0,
         }))
     }
 
@@ -849,11 +856,39 @@ impl DiskIndexReader {
 
     pub fn read_name(&mut self, n: &Node) -> Option<String> {
         use std::io::{Read, Seek, SeekFrom};
-        let off = self.hdr.names_offset() + n.name_off as u64;
-        self.file.seek(SeekFrom::Start(off)).ok()?;
-        let mut buf = vec![0u8; n.name_len as usize];
-        self.file.read_exact(&mut buf).ok()?;
-        String::from_utf8(buf).ok()
+        let off = n.name_off as u64;
+        let len = n.name_len as usize;
+        if len == 0 {
+            return Some(String::new());
+        }
+        let avail = self.hdr.names_len.saturating_sub(off);
+        if (len as u64) > avail {
+            return None;
+        }
+        let end_rel = off + len as u64;
+        if off >= self.name_buf_start && end_rel <= self.name_buf_start.saturating_add(self.name_buf_len as u64) {
+            let start = (off - self.name_buf_start) as usize;
+            return std::str::from_utf8(&self.name_buf[start..start + len]).ok().map(str::to_string);
+        }
+        let want_bytes = (self.hdr.names_len - off).min(NAME_PAGE_BYTES.max(len) as u64) as usize;
+        if self.name_buf.len() < want_bytes {
+            self.name_buf.resize(want_bytes, 0);
+        }
+        self.file.seek(SeekFrom::Start(self.hdr.names_offset() + off)).ok()?;
+        let mut filled = 0usize;
+        while filled < want_bytes {
+            match self.file.read(&mut self.name_buf[filled..want_bytes]) {
+                Ok(0) => break,
+                Ok(nread) => filled += nread,
+                Err(_) => return None,
+            }
+        }
+        if filled < len {
+            return None;
+        }
+        self.name_buf_start = off;
+        self.name_buf_len = filled;
+        std::str::from_utf8(&self.name_buf[..len]).ok().map(str::to_string)
     }
 
     pub fn path_and_name_cached(&mut self, id: u32, dir_cache: &mut std::collections::HashMap<u32, PathBuf>) -> Option<(PathBuf, String)> {
@@ -906,7 +941,7 @@ impl DiskIndexReader {
         Some(buf)
     }
 
-    pub fn find_path(&mut self, path: &Path) -> Option<u32> {
+    pub fn find_path_cancel(&mut self, path: &Path, cancel: Option<&AtomicBool>) -> Option<u32> {
         let eq_comp = |a: &str, b: &str| {
             if cfg!(windows) {
                 a.eq_ignore_ascii_case(b)
@@ -917,6 +952,9 @@ impl DiskIndexReader {
         let mut best: Option<(u32, PathBuf)> = None;
         let path_str = path.to_string_lossy();
         for &r in &self.roots.clone() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return None;
+            }
             let rn = self.read_node(r)?;
             let rname = self.read_name(&rn)?;
             let matched = if let Ok(rest) = path.strip_prefix(&rname) {
@@ -942,7 +980,12 @@ impl DiskIndexReader {
             }
             let mut next = cur + 1;
             let mut found = None;
+            let mut ticks = 0u32;
             while next < total {
+                ticks = ticks.wrapping_add(1);
+                if ticks & 255 == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return None;
+                }
                 let n = self.read_node(next)?;
                 if n.parent == NO_PARENT || n.parent < cur {
                     break;
@@ -1250,5 +1293,18 @@ pub(crate) mod tests {
             let off = idx.node(id).lower_off as usize;
             assert_eq!(idx.node_at_lower_offset(off), id);
         }
+    }
+
+    #[test]
+    fn disk_index_reader_paged_names_and_cancel() {
+        let d = sample_tree();
+        let p = d.path();
+        let idx = Index::scan(&[p.to_path_buf()], &ScanOptions { threads: 1, ..Default::default() });
+        let f = p.join("paged.fastidx2");
+        idx.save(&f).unwrap();
+        let mut reader = DiskIndexReader::open(&f).unwrap().unwrap();
+        assert!(reader.find_path_cancel(&p.join("docs/reports"), None).is_some());
+        let cancel = AtomicBool::new(true);
+        assert!(reader.find_path_cancel(&p.join("docs/reports"), Some(&cancel)).is_none());
     }
 }
