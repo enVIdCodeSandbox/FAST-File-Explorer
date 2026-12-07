@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { classifyClientSignals, pickBestPlatformAsset } from "./deviceDetect";
-import { classifyAsset, type ReleaseAsset } from "./releases-shared";
+import { classifyClientSignals, pickBestPlatformAsset, pickStrictPlatformAsset } from "./deviceDetect";
+import {
+  classifyAsset,
+  missingDesktopTargets,
+  resolvePlatformReleaseFallback,
+  type NormalizedRelease,
+  type ReleaseAsset,
+} from "./releases-shared";
 
 function makeAsset(name: string, id = 1): ReleaseAsset {
   const c = classifyAsset(name);
@@ -103,5 +109,57 @@ describe("macOS DMG asset classification and selection", () => {
     expect(pickBestPlatformAsset(legacyAssets, "macos", "x64")?.name).toBe(
       "FAST.File.Explorer_42.2.0_universal.dmg"
     );
+  });
+});
+
+function makeRelease(id: number, tagName: string, assetNames: string[]): NormalizedRelease {
+  return {
+    id,
+    tagName,
+    version: tagName.replace(/^v/, ""),
+    name: `FAST File Explorer ${tagName}`,
+    publishedAt: "2026-12-07T00:00:00Z",
+    publishedRelative: "1h ago",
+    prerelease: false,
+    body: "",
+    htmlUrl: `https://example.com/releases/${tagName}`,
+    assets: assetNames.map((n, idx) => makeAsset(n, id * 100 + idx)),
+    totalDownloads: 0,
+  };
+}
+
+describe("partial CI release fallback & missing build indicators", () => {
+  it("falls back to the next previously available release when a platform failed on latest", () => {
+    const rNew = makeRelease(2, "v44.5", [
+      "FAST.File.Explorer_44.5.0_amd64.AppImage",
+      "FAST.File.Explorer_44.5.0_aarch64.dmg",
+    ]);
+    const rPrev = makeRelease(1, "v44.4", [
+      "FAST.File.Explorer_44.4.0_x64-setup.exe",
+      "FAST.File.Explorer_44.4.0_aarch64.dmg",
+      "FAST.File.Explorer_44.4.0_x64.dmg",
+      "FAST.File.Explorer_44.4.0_amd64.AppImage",
+    ]);
+    const releases = [rNew, rPrev];
+
+    expect(pickStrictPlatformAsset(rNew.assets, "windows", "x64")).toBeNull();
+
+    const winRes = resolvePlatformReleaseFallback(releases, rNew, "windows", "x64");
+    expect(winRes.isFallback).toBe(true);
+    expect(winRes.isLatest).toBe(false);
+    expect(winRes.release?.tagName).toBe("v44.4");
+    expect(winRes.assets.map((a) => a.name)).toEqual(["FAST.File.Explorer_44.4.0_x64-setup.exe"]);
+
+    const macIntelRes = resolvePlatformReleaseFallback(releases, rNew, "macos", "x64");
+    expect(macIntelRes.isFallback).toBe(true);
+    expect(macIntelRes.release?.tagName).toBe("v44.4");
+
+    const macArmRes = resolvePlatformReleaseFallback(releases, rNew, "macos", "arm64");
+    expect(macArmRes.isFallback).toBe(false);
+    expect(macArmRes.isLatest).toBe(true);
+    expect(macArmRes.release?.tagName).toBe("v44.5");
+
+    expect(missingDesktopTargets(rNew)).toEqual(["Windows x64", "macOS Intel"]);
+    expect(missingDesktopTargets(rPrev)).toEqual([]);
   });
 });
