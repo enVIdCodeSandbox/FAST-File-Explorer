@@ -35,8 +35,22 @@ describe("planRenames", () => {
   });
 
   it("puts the original name and the date into the template", () => {
-    const t = new Date(2024, 4, 9, 12).getTime() / 1000;
+    const t = new Date(2024, 4, 9, 12, 5, 7).getTime() / 1000;
     expect(names([file("a.txt", t)], { template: "{date} {name}" })).toEqual(["2024-05-09 a.txt"]);
+    expect(names([file("a.txt", t)], { template: "{datetime}_{parent}", parentName: "Trip" })).toEqual(["2024-05-09_12-05-07_Trip.txt"]);
+  });
+
+  it("generates distinct stable unique IDs and UUIDs per item and seed", () => {
+    const p1 = names([file("a.jpg"), file("b.jpg")], { template: "{id}_{name}", idSeed: "s1" });
+    const p2 = names([file("a.jpg"), file("b.jpg")], { template: "{id}_{name}", idSeed: "s2" });
+    expect(p1[0]).toMatch(/^[a-z0-9]{8}_a\.jpg$/);
+    expect(p1[1]).toMatch(/^[a-z0-9]{8}_b\.jpg$/);
+    expect(p1[0]).not.toBe(p1[1]);
+    expect(p1[0]).not.toBe(p2[0]);
+
+    const uuids = names([file("x.txt"), file("y.txt")], { template: "{uuid}", idSeed: "u1" });
+    expect(uuids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.txt$/);
+    expect(uuids[0]).not.toBe(uuids[1]);
   });
 
   it("changes case", () => {
