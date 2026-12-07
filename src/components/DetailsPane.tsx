@@ -177,7 +177,7 @@ function MultiSummary({ paths }: { paths: string[] }) {
     const isManual = nonce > seenManualNonce.current;
     seenManualNonce.current = nonce;
     if (isManual) setRefreshing(true);
-    const delay = isManual || multi === null ? 0 : 22;
+    const delay = isManual || multi === null ? 0 : 85;
     const t = setTimeout(() => {
       void api
         .multiSelectionStats(paths, autoMeasure || forceLive, isManual && forceLive)
@@ -585,7 +585,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
         : null;
   const statsRef = useRef<FolderStats | "loading" | null>(stats);
   statsRef.current = stats;
-  const [liveProgress, setLiveProgress] = useState<{ path: string; files: number; folders: number; totalBytes: number } | null>(null);
+  const [liveProgress, setLiveProgress] = useState<{ path: string; stats: FolderStats } | null>(null);
   const details =
     detailsState.key === targetKey && detailsState.data
       ? detailsState.data
@@ -886,7 +886,9 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     setHash("loading");
     api.hashFile(d.path).then(setHash).catch(() => setHash(null));
   };
-  const max = stats && stats !== "loading" ? Math.max(1, ...stats.byType.map((t) => t.bytes)) : 1;
+  const displayStats = stats === "loading" ? (liveProgress?.path === target ? liveProgress.stats : null) : stats;
+  const stillReading = stats === "loading";
+  const max = displayStats ? Math.max(1, ...displayStats.byType.map((t) => t.bytes)) : 1;
 
   return (
     <aside className="details-pane" data-embedded={embedded || undefined}>
@@ -1016,44 +1018,55 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
             <button className="secondary" onClick={calcStats}>
               Calculate folder size and contents
             </button>
-          ) : stats === "loading" ? (
-            <>
-              <div className="loading-bar" />
-              <span className="muted">
-                {liveProgress && (liveProgress.files > 0 || liveProgress.folders > 0)
-                  ? `Measuring folder… ${formatSize(liveProgress.totalBytes)} · ${formatCount(liveProgress.files)} files · ${formatCount(liveProgress.folders)} folders`
-                  : "Measuring folder…"}
-              </span>
-            </>
           ) : (
             <>
-              <dl className="details-list">
-                <Row label="Total size" value={`${formatSize(stats.totalBytes)}${stats.complete ? "" : " (partial)"}`} />
-                <Row label="Files" value={formatCount(stats.files)} />
-                <Row label="Folders" value={formatCount(stats.folders)} />
-                <Row label="Empty folders" value={stats.emptyFolders ? formatCount(stats.emptyFolders) : null} />
-                <Row label="Deepest level" value={stats.maxDepth} />
-                <Row label="Newest file" value={stats.newest ? `${baseName(stats.newest.path)} · ${formatDate(stats.newest.value)}` : null} />
-                <Row label="Oldest file" value={stats.oldest ? `${baseName(stats.oldest.path)} · ${formatDate(stats.oldest.value)}` : null} />
-              </dl>
-              {stats.byType.length > 0 && <h4>Space by type</h4>}
-              {stats.byType.map((t) => (
-                <div key={t.extension} className="type-row" title={`${formatCount(t.count)} files`}>
-                  <span className="type-name">.{t.extension}</span>
-                  <div className="meter">
-                    <div className="meter-fill" style={{ width: `${(t.bytes / max) * 100}%` }} />
+              {stillReading && (
+                <div className="measuring-status">
+                  <div className="loading-bar" />
+                  <div className="measuring-live-pill" role="status" aria-live="polite">
+                    <span className="measuring-dot" aria-hidden />
+                    <span>
+                      {displayStats
+                        ? "Still reading folder — updating stats periodically…"
+                        : "Still reading folder…"}
+                    </span>
                   </div>
-                  <span className="type-size">{formatSize(t.bytes)}</span>
                 </div>
-              ))}
-              {stats.largest.length > 0 && <h4>Largest files</h4>}
-              {stats.largest.slice(0, 5).map((f) => (
-                <div key={f.path} className="type-row" title={f.path}>
-                  <FileIcon kind={kindOf(f.path, false)} size={14} />
-                  <span className="grow file-name">{baseName(f.path)}</span>
-                  <span className="type-size">{formatSize(f.value)}</span>
+              )}
+              {displayStats && (
+                <div className="details-stats-body">
+                  <dl className="details-list">
+                    <Row
+                      label="Total size"
+                      value={`${formatSize(displayStats.totalBytes)}${displayStats.complete ? "" : " (reading…)"}`}
+                    />
+                    <Row label="Files" value={formatCount(displayStats.files)} />
+                    <Row label="Folders" value={formatCount(displayStats.folders)} />
+                    <Row label="Empty folders" value={displayStats.emptyFolders ? formatCount(displayStats.emptyFolders) : null} />
+                    <Row label="Deepest level" value={displayStats.maxDepth > 0 ? displayStats.maxDepth : null} />
+                    <Row label="Newest file" value={displayStats.newest ? `${baseName(displayStats.newest.path)} · ${formatDate(displayStats.newest.value)}` : null} />
+                    <Row label="Oldest file" value={displayStats.oldest ? `${baseName(displayStats.oldest.path)} · ${formatDate(displayStats.oldest.value)}` : null} />
+                  </dl>
+                  {displayStats.byType.length > 0 && <h4>Space by type</h4>}
+                  {displayStats.byType.map((t) => (
+                    <div key={t.extension} className="type-row" title={`${formatCount(t.count)} files`}>
+                      <span className="type-name">.{t.extension}</span>
+                      <div className="meter">
+                        <div className="meter-fill" style={{ width: `${(t.bytes / max) * 100}%` }} />
+                      </div>
+                      <span className="type-size">{formatSize(t.bytes)}</span>
+                    </div>
+                  ))}
+                  {displayStats.largest.length > 0 && <h4>Largest files</h4>}
+                  {displayStats.largest.slice(0, 5).map((f) => (
+                    <div key={f.path} className="type-row" title={f.path}>
+                      <FileIcon kind={kindOf(f.path, false)} size={14} />
+                      <span className="grow file-name">{baseName(f.path)}</span>
+                      <span className="type-size">{formatSize(f.value)}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </>
           )}
         </div>
