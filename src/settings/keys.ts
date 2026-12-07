@@ -20,6 +20,8 @@ export interface KeyCommand {
   shiftVariant?: boolean;
   /** The key also counts with or without Shift (zoom: "=" and "+" are one key). */
   shiftFree?: boolean;
+  /** Search aliases surfaced in the Command Palette. */
+  aliases?: string[];
 }
 
 const c = (id: string, label: string, group: string, scope: KeyScope, def: string, extra: Partial<KeyCommand> = {}): KeyCommand => ({ id, label, group, scope, default: def, ...extra });
@@ -36,7 +38,8 @@ export const KEY_COMMANDS: KeyCommand[] = [
   c("prevTab", "Previous tab", "Tabs and windows", "app", "Ctrl+Shift+Tab"),
   ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => c(`tab${n}`, `Go to tab ${n}`, "Tabs and windows", "app", `Ctrl+${n}`)),
   c("tabLast", "Go to the last tab", "Tabs and windows", "app", "Ctrl+9"),
-  c("settings", "Open settings", "Tabs and windows", "app", "Ctrl+,"),
+  c("settings", "Open settings", "Tabs and windows", "app", "Ctrl+,", { aliases: ["preferences", "options", "config"] }),
+  c("commandPalette", "Command palette", "Tabs and windows", "app", "Ctrl+Shift+P", { aliases: ["commands", "actions", "hotkeys", "shortcuts", "palette"] }),
   c("fullscreen", "Full screen on or off", "Tabs and windows", "app", "F11"),
 
   // Moving between folders
@@ -44,6 +47,7 @@ export const KEY_COMMANDS: KeyCommand[] = [
   c("forward", "Forward", "Moving between folders", "nav", "Alt+ArrowRight"),
   c("goUp", "Up one level", "Moving between folders", "nav", "Alt+ArrowUp"),
   c("goUpList", "Up one level (from the list)", "Moving between folders", "list", "Backspace"),
+  c("goTo", "Go to folder or path", "Moving between folders", "app", "Ctrl+G", { aliases: ["goto", "jump", "cd", "navigate", "path"] }),
   c("home", "Go to Home", "Moving between folders", "app", "Alt+Home"),
   c("thisPc", "Go to This PC", "Moving between folders", "app", "Ctrl+Shift+C"),
   c("refresh", "Refresh", "Moving between folders", "app", "F5"),
@@ -78,7 +82,7 @@ export const KEY_COMMANDS: KeyCommand[] = [
   c("openNewTab", "Open the selected folder in a new tab", "Files and folders", "list", "Ctrl+Enter"),
   c("view", "View the selected file (the file viewer)", "Files and folders", "list", "F3"),
   c("quickLook", "Quick look at the selected file", "Files and folders", "list", "Space"),
-  c("rename", "Rename", "Files and folders", "list", "F2"),
+  c("rename", "Rename", "Files and folders", "list", "F2", { aliases: ["batch rename", "edit name"] }),
   c("delete", "Delete (with Shift: delete for good)", "Files and folders", "list", "Delete", { shiftVariant: true }),
   c("copy", "Copy", "Files and folders", "list", "Ctrl+C"),
   c("cut", "Cut", "Files and folders", "list", "Ctrl+X"),
@@ -92,13 +96,13 @@ export const KEY_COMMANDS: KeyCommand[] = [
   c("redoAlt", "Redo (second key)", "Files and folders", "app", "Ctrl+Shift+Z"),
 
   // Search
-  c("focusSearch", "Search this folder (just its own level)", "Search", "nav", "Ctrl+F"),
-  c("searchGlobal", "Search everywhere", "Search", "nav", "Ctrl+Shift+F"),
-  c("searchInFiles", "Search in files (the file tools)", "Search", "app", "Alt+F7"),
+  c("focusSearch", "Search this folder (just its own level)", "Search", "nav", "Ctrl+F", { aliases: ["find", "filter"] }),
+  c("searchGlobal", "Search everywhere", "Search", "nav", "Ctrl+Shift+F", { aliases: ["find everywhere", "spotlight"] }),
+  c("searchInFiles", "Search in files (the file tools)", "Search", "app", "Alt+F7", { aliases: ["grep", "content search"] }),
 
   // View and panels
-  c("toggleSidebar", "Collapse or expand the navigation pane", "View and panels", "app", "Ctrl+B"),
-  c("toggleDetails", "Show or hide the details pane", "View and panels", "app", "Alt+P"),
+  c("toggleSidebar", "Collapse or expand the navigation pane", "View and panels", "app", "Ctrl+B", { aliases: ["sidebar", "navigation"] }),
+  c("toggleDetails", "Show or hide the Inspector (details pane)", "View and panels", "app", "Alt+P", { aliases: ["inspector", "peek", "preview", "details pane"] }),
   c("toggleTerminal", "Show or hide the built-in terminal", "View and panels", "app", "Ctrl+`"),
   c("toggleHidden", "Show or hide hidden files", "View and panels", "app", "Ctrl+H"),
   c("toggleTypeFind", "Turn type-to-find on or off", "View and panels", "app", ""),
@@ -151,7 +155,24 @@ const BY_CODE: Record<string, string> = {
   Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/",
   Digit0: "0", Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6", Digit7: "7", Digit8: "8", Digit9: "9",
 };
-const NUMPAD: Record<string, string> = { NumpadAdd: "Num+", NumpadSubtract: "Num-", NumpadMultiply: "Num*", NumpadDivide: "Num/" };
+const NUMPAD: Record<string, string> = {
+  NumpadAdd: "Num+",
+  NumpadSubtract: "Num-",
+  NumpadMultiply: "Num*",
+  NumpadDivide: "Num/",
+  NumpadDecimal: "Num.",
+  NumpadEnter: "NumEnter",
+  Numpad0: "Num0",
+  Numpad1: "Num1",
+  Numpad2: "Num2",
+  Numpad3: "Num3",
+  Numpad4: "Num4",
+  Numpad5: "Num5",
+  Numpad6: "Num6",
+  Numpad7: "Num7",
+  Numpad8: "Num8",
+  Numpad9: "Num9",
+};
 
 type KeyLike = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey"> & { code?: string };
 
@@ -213,6 +234,22 @@ export function commandsFor(settings: Settings | null, e: KeyboardEvent | MouseE
   return [...out];
 }
 
+/** Match a 2-step key sequence such as `"Ctrl+K Ctrl+S"` or `"G D"`. */
+export function commandsForSequence(settings: Settings | null, firstCombo: string, secondCombo: string): string[] {
+  if (!firstCombo || !secondCombo) return [];
+  const off = offList(settings);
+  const seq = `${firstCombo} ${secondCombo}`;
+  return KEY_COMMANDS.filter((k) => !off.has(k.id) && same(keyFor(settings, k.id), seq)).map((k) => k.id);
+}
+
+/** True when any live command uses a multi-step key sequence starting with `combo`. */
+export function hasSequencePrefix(settings: Settings | null, combo: string): boolean {
+  if (!combo) return false;
+  const off = offList(settings);
+  const prefix = `${combo.toLowerCase()} `;
+  return KEY_COMMANDS.some((k) => !off.has(k.id) && keyFor(settings, k.id).toLowerCase().startsWith(prefix));
+}
+
 /** The first command a key press or mouse button triggers, if any. */
 export function commandFor(settings: Settings | null, e: KeyboardEvent | MouseEvent): string | null {
   return commandsFor(settings, e)[0] ?? null;
@@ -247,7 +284,7 @@ export const PICKER_KEYS: { group: string; keys: string[] }[] = [
   { group: "Arrows and moving", keys: ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"] },
   { group: "Editing", keys: ["Enter", "Space", "Tab", "Backspace", "Delete", "Insert", "Escape"] },
   { group: "Symbols", keys: [",", ".", "/", ";", "'", "[", "]", "\\", "-", "=", "`"] },
-  { group: "Number pad", keys: ["Num+", "Num-", "Num*", "Num/"] },
+  { group: "Number pad", keys: ["Num0", "Num1", "Num2", "Num3", "Num4", "Num5", "Num6", "Num7", "Num8", "Num9", "Num+", "Num-", "Num*", "Num/", "Num.", "NumEnter"] },
   { group: "Mouse side buttons", keys: ["Mouse4", "Mouse5"] },
 ];
 
