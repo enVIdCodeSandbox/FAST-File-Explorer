@@ -688,7 +688,7 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
             </>
           )}
           </div>
-          <SaveBar />
+          {!mobile && <SaveBar />}
         </div>
       </div>
   );
