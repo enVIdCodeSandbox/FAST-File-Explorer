@@ -291,8 +291,12 @@ pub fn run() {
                 merge::moved(window);
             }
             #[cfg(desktop)]
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(true)) {
-                webview_perf::set_window_suspended(window.app_handle(), "main", false);
+            if window.label() == "main" {
+                if matches!(event, tauri::WindowEvent::Focused(true)) {
+                    webview_perf::set_window_suspended(window.app_handle(), "main", false);
+                } else if matches!(event, tauri::WindowEvent::Resized(_)) && !window.is_minimized().unwrap_or(false) {
+                    webview_perf::wake_if_unloaded(window.app_handle(), "main");
+                }
             }
             #[cfg(desktop)]
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {

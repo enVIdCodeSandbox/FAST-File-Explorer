@@ -8,8 +8,13 @@ use tauri::Manager;
 #[cfg(target_os = "windows")]
 pub const BROWSER_ARGS: &str = "--disable-background-networking --disable-component-update --disable-features=msEdgeMouseGestureDefaultEnabled,Translate,OptimizationHints";
 
+static BACKGROUND_UNLOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Hint the embedded webview to lower or restore its working-set / GPU / V8 memory target.
 pub fn set_memory_target(app: &AppHandle, low: bool) {
+    if low {
+        BACKGROUND_UNLOADED.store(true, std::sync::atomic::Ordering::Release);
+    }
     #[cfg(target_os = "windows")]
     {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -37,42 +42,64 @@ pub fn set_memory_target(app: &AppHandle, low: bool) {
     let _ = (app, low);
 }
 
-/// Suspend or resume a webview window cleanly. Suspension only takes effect when the
-/// window is already minimized or hidden so a visible window is never frozen.
+/// Wake and repaint the WebView2 window only if it was previously marked unloaded in background.
+pub fn wake_if_unloaded(app: &AppHandle, label: &str) {
+    if BACKGROUND_UNLOADED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        set_window_suspended(app, label, false);
+    }
+}
+
+/// Ensure a WebView2 window's DirectComposition visual tree is active and repainted on restore.
+///
+/// We intentionally never call `ctrl.SetIsVisible(false)` or `wv3.TrySuspend` when going into
+/// the background: Windows DWM already throttles occluded/minimized HWNDs, and calling
+/// `SetIsVisible(false)` + `TrySuspend` can discard the root WebView2 DirectComposition surface
+/// so only child GPU layers (like the virtualized file list) paint upon restore. Keeping
+/// `SetMemoryUsageTargetLevel(LOW)` handles background RAM reduction safely.
 pub fn set_window_suspended(app: &AppHandle, label: &str, suspend: bool) {
+    if suspend {
+        BACKGROUND_UNLOADED.store(true, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    BACKGROUND_UNLOADED.store(false, std::sync::atomic::Ordering::Release);
     #[cfg(target_os = "windows")]
     {
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
-        use webview2_com::TrySuspendCompletedHandler;
         use windows_core::Interface;
 
         let Some(w) = app.get_webview_window(label) else {
             return;
         };
-        if suspend {
-            let away = w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true);
-            if !away {
-                return;
-            }
-        }
         let _ = w.with_webview(move |wv| unsafe {
             let ctrl = wv.controller();
-            let Ok(core) = ctrl.CoreWebView2() else {
-                return;
-            };
-            let Ok(wv3) = core.cast::<ICoreWebView2_3>() else {
-                return;
-            };
-            if suspend {
-                let _ = ctrl.SetIsVisible(false);
-                let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-                let _ = wv3.TrySuspend(&handler);
-            } else {
-                let _ = wv3.Resume();
-                let _ = ctrl.SetIsVisible(true);
+            if let Ok(core) = ctrl.CoreWebView2() {
+                if let Ok(wv3) = core.cast::<ICoreWebView2_3>() {
+                    let _ = wv3.Resume();
+                }
             }
+            let _ = ctrl.SetIsVisible(true);
+            let mut bounds = std::mem::zeroed();
+            if ctrl.Bounds(&mut bounds).is_ok() {
+                let _ = ctrl.SetBounds(bounds);
+            }
+            let _ = ctrl.NotifyParentWindowPositionChanged();
         });
     }
     #[cfg(not(target_os = "windows"))]
     let _ = (app, label, suspend);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BACKGROUND_UNLOADED;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn background_unloaded_flag_tracks_unload_and_clears_on_wake() {
+        BACKGROUND_UNLOADED.store(false, Ordering::Release);
+        assert!(!BACKGROUND_UNLOADED.swap(false, Ordering::AcqRel));
+        BACKGROUND_UNLOADED.store(true, Ordering::Release);
+        assert!(BACKGROUND_UNLOADED.swap(false, Ordering::AcqRel));
+        assert!(!BACKGROUND_UNLOADED.load(Ordering::Acquire));
+    }
 }

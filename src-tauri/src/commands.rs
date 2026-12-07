@@ -5772,9 +5772,7 @@ pub async fn webview_memory_hint(
     trim_backend: String,
 ) -> CmdResult<()> {
     crate::webview_perf::set_memory_target(&app, low_memory);
-    if suspend {
-        crate::webview_perf::set_window_suspended(&app, "main", true);
-    } else if !low_memory {
+    if !suspend {
         crate::webview_perf::set_window_suspended(&app, "main", false);
     }
     let st = state.inner().clone();
