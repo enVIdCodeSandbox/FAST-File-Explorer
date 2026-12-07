@@ -375,6 +375,8 @@
 /* Tabs open at their full width and share the row once it is full, down to the minimum; only then does the bar scroll. */
 .tab-strip:not([data-vertical]) .tab-bar { flex: 0 1 auto; }
 .tab-strip:not([data-vertical]) .tab-slot { flex: 0 1 var(--tab-width, 200px); width: var(--tab-width, 200px); min-width: var(--tab-min-width, 90px); }
+.tab-strip:not([data-vertical]) .tab-slot[data-collapsed] { flex: 0 0 auto; width: auto; min-width: 0; }
+.tab-strip:not([data-vertical]) .tab-slot[data-grouped]:not([data-collapsed]) { position: relative; }
 .tab-strip:not([data-vertical]) .tab-slot .tab { flex: 1 1 auto; width: 100%; min-width: var(--tab-min-width, 90px); }
 .tab-strip[data-vertical] { flex-direction: column; align-items: stretch; }
 .tab-strip .tab-bar { flex: 0 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; }
@@ -2455,9 +2457,26 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   transition: width var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
 }
 
-:root[data-motion="on"] .tab {
+:root[data-motion="on"] .tab,
+:root[data-motion="on"] .pane-tab {
   animation: fe-tab-in var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
-  transition: transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+  transition: transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .tab-drop-shadow {
+  transform-origin: center;
+  animation: fe-band-in var(--anim-fast, 85ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .tab-group-chip {
+  animation: fe-pill-in var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .tab-group-popover,
+:root[data-motion="on"] .popout-panel,
+:root[data-motion="on"] .filter-panel {
+  transform-origin: top left;
+  animation: fe-menu-in var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .layout-banner {
+  animation: fe-from-bottom var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
 }
 :root[data-motion="on"] .tab-close,
 :root[data-motion="on"] .search-history-x {
@@ -2617,4 +2636,23 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Smooth fade+slide transitions for dynamic list rows, cards, badges, and swatches so nothing pops abruptly */
+:root[data-motion="on"] .details-row,
+:root[data-motion="on"] .type-row,
+:root[data-motion="on"] .live-file-row,
+:root[data-motion="on"] .storage-profile-card,
+:root[data-motion="on"] .drive-card,
+:root[data-motion="on"] .pin-card,
+:root[data-motion="on"] .status-bar > *,
+:root[data-motion="on"] .tab-group-swatch {
+  transition: transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+:root[data-motion="on"] .type-row,
+:root[data-motion="on"] .live-file-row,
+:root[data-motion="on"] .drive-card,
+:root[data-motion="on"] .pin-card,
+:root[data-motion="on"] .inspector-folder-row {
+  animation: fe-from-bottom var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
 }
