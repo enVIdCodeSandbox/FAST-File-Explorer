@@ -8,7 +8,8 @@ export interface RenameRules {
   matchCase: boolean;
   /**
    * What the name becomes. `{name}` is the name after find and replace,
-   * `{n}` a counter, `{date}` the modified date (YYYY-MM-DD).
+   * `{n}` a counter, `{id}` / `{uuid}` unique IDs, `{date}` / `{time}` / `{datetime}` / `{year}` / `{month}` / `{day}` file dates,
+   * `{parent}` the folder name.
    */
   template: string;
   start: number;
@@ -16,6 +17,10 @@ export interface RenameRules {
   digits: number;
   /** "keep", "lower", "upper" or "title". */
   letters: "keep" | "lower" | "upper" | "title";
+  /** Seed for deterministic session `{id}` / `{uuid}` generation. */
+  idSeed?: string;
+  /** Optional parent folder name for `{parent}`. */
+  parentName?: string;
 }
 
 export const DEFAULT_RULES: RenameRules = { find: "", replace: "", matchCase: false, template: "{name}", start: 1, digits: 1, letters: "keep" };
@@ -63,10 +68,43 @@ function titleCase(s: string): string {
   return s.toLowerCase().replace(/(^|[\s_\-.([])(\p{L})/gu, (_, sep: string, ch: string) => sep + ch.toUpperCase());
 }
 
-function isoDate(seconds: number): string {
+function dateParts(seconds: number) {
   const d = new Date(seconds * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const year = String(d.getFullYear());
+  const month = pad(d.getMonth() + 1);
+  const day = pad(d.getDate());
+  const date = `${year}-${month}-${day}`;
+  const time = `${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+  return { year, month, day, date, time, datetime: `${date}_${time}` };
+}
+
+function mix32(seed: string, salt: number): number {
+  let h = (2166136261 ^ salt) >>> 0;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  return h >>> 0;
+}
+
+function stableShortId(seed: string, index: number, name: string): string {
+  const a = mix32(`${seed}:${index}:${name}`, 1);
+  const b = mix32(`${name}:${index}:${seed}`, 2);
+  return `${a.toString(36).padStart(4, "0")}${b.toString(36).padStart(4, "0")}`.slice(0, 8);
+}
+
+function stableUuid(seed: string, index: number, name: string): string {
+  const w0 = mix32(seed, index * 4 + 1).toString(16).padStart(8, "0");
+  const w1 = (mix32(`${seed}:${name}`, index * 4 + 2) & 0xffff).toString(16).padStart(4, "0");
+  const w2 = ((mix32(name, index * 4 + 3) & 0x0fff) | 0x4000).toString(16).padStart(4, "0");
+  const w3 = ((mix32(`${index}:${seed}`, index * 4 + 4) & 0x3fff) | 0x8000).toString(16).padStart(4, "0");
+  const tail1 = mix32(`${seed}:${index}:t1`, 99).toString(16).padStart(8, "0");
+  const tail2 = (mix32(`${name}:${index}:t2`, 77) & 0xffff).toString(16).padStart(4, "0");
+  return `${w0}-${w1}-${w2}-${w3}-${tail1}${tail2}`;
 }
 
 /** The new names for `items`, in the order given, and what is wrong with any of them. */
@@ -76,13 +114,43 @@ export function planRenames(items: RenameInput[], rules: RenameRules, siblings: 
   for (const s of siblings) if (!own.has(s)) others.add(s);
   const fold = (s: string) => s.toLowerCase();
   const othersFolded = new Set([...others].map(fold));
+  const seed = rules.idSeed ?? "fast";
 
   const plans: RenamePlan[] = items.map((item, index) => {
     const [stem, ext] = splitName(item.name, item.isDir);
     let base = stem;
     if (rules.find) base = base.replace(new RegExp(escapeRegExp(rules.find), rules.matchCase ? "g" : "gi"), () => rules.replace);
     const counter = String(Math.max(0, Math.trunc(rules.start)) + index).padStart(Math.max(1, Math.min(12, Math.trunc(rules.digits))), "0");
-    let made = (rules.template || "{name}").replace(/\{(name|n|date)\}/g, (_, token: string) => (token === "name" ? base : token === "n" ? counter : isoDate(item.modified)));
+    const dp = dateParts(item.modified);
+    let made = (rules.template || "{name}").replace(
+      /\{(name|n|date|time|datetime|year|month|day|id|uuid|parent)\}/g,
+      (_, token: string) => {
+        switch (token) {
+          case "name":
+            return base;
+          case "n":
+            return counter;
+          case "id":
+            return stableShortId(seed, index, item.name);
+          case "uuid":
+            return stableUuid(seed, index, item.name);
+          case "parent":
+            return rules.parentName ?? "";
+          case "time":
+            return dp.time;
+          case "datetime":
+            return dp.datetime;
+          case "year":
+            return dp.year;
+          case "month":
+            return dp.month;
+          case "day":
+            return dp.day;
+          default:
+            return dp.date;
+        }
+      },
+    );
     if (rules.letters === "lower") made = made.toLowerCase();
     else if (rules.letters === "upper") made = made.toUpperCase();
     else if (rules.letters === "title") made = titleCase(made);

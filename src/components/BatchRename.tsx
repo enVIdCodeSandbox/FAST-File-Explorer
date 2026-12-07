@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyRenames, useStore } from "../store";
 import { DEFAULT_RULES, PROBLEM_TEXT, planRenames, type RenameRules } from "../util/batchRename";
+import { baseName } from "../util/path";
 import { Select } from "./CustomSelect";
+
+const QUICK_TOKENS: [string, string][] = [
+  ["{name}", "Name"],
+  ["{n}", "Counter"],
+  ["{id}", "Unique ID"],
+  ["{uuid}", "UUID"],
+  ["{date}", "Date"],
+  ["{time}", "Time"],
+  ["{parent}", "Folder"],
+];
 
 /** The Rename dialog for several items at once, with a live preview. */
 export function BatchRename() {
@@ -12,13 +23,29 @@ export function BatchRename() {
 
   useEffect(() => {
     if (!request) return;
-    setRules(DEFAULT_RULES);
+    setRules({ ...DEFAULT_RULES, idSeed: String(Date.now()), parentName: baseName(request.dir) });
     setBusy(false);
     setTimeout(() => first.current?.select(), 0);
   }, [request]);
 
   const plans = useMemo(() => (request ? planRenames(request.items, rules, request.siblings) : []), [request, rules]);
   if (!request) return null;
+
+  const insertToken = (tok: string) => {
+    const el = first.current;
+    if (!el) {
+      set("template", `${rules.template}${tok}`);
+      return;
+    }
+    const start = el.selectionStart ?? rules.template.length;
+    const end = el.selectionEnd ?? start;
+    const next = rules.template.slice(0, start) + tok + rules.template.slice(end);
+    set("template", next);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + tok.length, start + tok.length);
+    });
+  };
 
   const changed = plans.filter((p) => p.changed);
   const problems = plans.filter((p) => p.problem).length;
@@ -51,8 +78,25 @@ export function BatchRename() {
           <span>New name</span>
           <input ref={first} className="text-input" value={rules.template} spellCheck={false} onChange={(e) => set("template", e.target.value)} />
         </label>
+        <div className="batch-tokens" role="group" aria-label="Insert pattern">
+          {QUICK_TOKENS.map(([tok, desc]) => (
+            <button key={tok} type="button" className="batch-token" title={`Insert ${desc} (${tok})`} onClick={() => insertToken(tok)}>
+              +{tok}
+            </button>
+          ))}
+          {(rules.template.includes("{id}") || rules.template.includes("{uuid}")) && (
+            <button
+              type="button"
+              className="link-button"
+              title="Generate fresh unique IDs"
+              onClick={() => set("idSeed", `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`)}
+            >
+              New IDs
+            </button>
+          )}
+        </div>
         <p className="batch-hint muted">
-          <code>{"{name}"}</code> the current name, <code>{"{n}"}</code> a number, <code>{"{date}"}</code> the date changed. Extensions stay as they are.
+          Click a token above or type <code>{"{date}"}</code> / <code>{"{time}"}</code> / <code>{"{id}"}</code> / <code>{"{uuid}"}</code> / <code>{"{n}"}</code>. Extensions stay as they are.
         </p>
 
         <div className="batch-row">
@@ -96,6 +140,11 @@ export function BatchRename() {
         </div>
 
         <div className="batch-preview" role="list" aria-label="Preview">
+          <div className="batch-preview-head" aria-hidden="true">
+            <span>Original</span>
+            <span />
+            <span>New name</span>
+          </div>
           {plans.map((p) => (
             <div key={p.from} className="batch-line" role="listitem" data-changed={p.changed || undefined} data-problem={p.problem || undefined}>
               <span className="batch-from" title={p.from}>{p.from}</span>
