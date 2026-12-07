@@ -117,7 +117,7 @@ export const ADVANCED: AdvDef[] = [
   ], "How the same parts are arranged. The interface style sets this for you. The three phone arrangements are used by the phone layout."),
   sel("auto", "ui.phoneLayout", "Interface", "Phone layout", [["auto", "Automatic (on phones and tablets)"], ["on", "Always"], ["off", "Never"]], "The touch layout: one column, a bar along the bottom, press and hold to select. \"Always\" shows it on a computer too, which is a quick way to see it; make the window narrow."),
   sel("slider", "ui.perfPresetView", "Interface", "Performance presets are shown as", [["slider", "A slider"], ["cards", "Cards"]], "Settings > Presets and profiles has a button for this too."),
-  yn(true, "ui.animations", "Interface", "UI animations", "Enable lightweight, GPU-composited animations for tabs, menus, dialogs, sidebar, navigation and rows. Windows presets start with this off; macOS and Linux presets start with it on."),
+  yn(true, "ui.animations", "Interface", "UI animations", "Enable lightweight, GPU-composited animations for tabs, menus, dialogs, sidebar, selection, and layout shifts. On by default while scaling automatically to stay featherweight."),
   sel("auto", "ui.animationLevel", "Interface", "Animation style and smoothness", [
     ["auto", "Follow performance tier (Recommended)"],
     ["rough", "Rough (minimal frames, lightest)"],

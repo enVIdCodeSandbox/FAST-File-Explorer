@@ -469,7 +469,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("modern"),
       "advanced.ui.chrome": "windows",
-      "advanced.ui.animations": false,
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "comfortable",
@@ -497,7 +497,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("classic"),
       "advanced.ui.chrome": "windows10",
-      "advanced.ui.animations": false,
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 20,
       "appearance.density": "compact",
@@ -525,7 +525,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("classic"),
       "advanced.ui.chrome": "winxp",
-      "advanced.ui.animations": false,
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 18,
       "appearance.density": "compact",
@@ -553,7 +553,7 @@ export const UI_PRESETS: UiPreset[] = [
     patch: {
       "appearance.layout": layoutOf("classic"),
       "advanced.ui.chrome": "win95",
-      "advanced.ui.animations": false,
+      "advanced.ui.animations": true,
       "advanced.ui.statusBar": true,
       "advanced.ui.iconSize": 16,
       "appearance.density": "compact",

@@ -128,7 +128,7 @@ export function useSelectionBand(o: Options) {
         closeTimer.current = setTimeout(() => {
           setBand(null);
           setBandClosing(false);
-        }, 105);
+        }, 52);
       } else {
         setBandClosing(false);
         setBand(null);
