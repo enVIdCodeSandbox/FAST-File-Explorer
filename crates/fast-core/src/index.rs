@@ -27,9 +27,9 @@ pub(crate) const SEP: u8 = 0;
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub struct Node {
     pub parent: u32,
-    name_off: u32,
+    pub(crate) name_off: u32,
     lower_off: u32,
-    name_len: u16,
+    pub(crate) name_len: u16,
     lower_len: u16,
     flags: u8,
     pub size: u64,
@@ -893,6 +893,73 @@ impl DiskIndexReader {
         use std::io::{Read, Seek, SeekFrom};
         self.file.seek(SeekFrom::Start(self.hdr.lower_offset() + rel_off))?;
         self.file.read(dst)
+    }
+
+    pub fn read_names_range(&mut self, min_off: u64, len: usize) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        if len == 0 {
+            return Some(Vec::new());
+        }
+        self.file.seek(SeekFrom::Start(self.hdr.names_offset() + min_off)).ok()?;
+        let mut buf = vec![0u8; len];
+        self.file.read_exact(&mut buf).ok()?;
+        Some(buf)
+    }
+
+    pub fn find_path(&mut self, path: &Path) -> Option<u32> {
+        let eq_comp = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        let mut best: Option<(u32, PathBuf)> = None;
+        let path_str = path.to_string_lossy();
+        for &r in &self.roots.clone() {
+            let rn = self.read_node(r)?;
+            let rname = self.read_name(&rn)?;
+            let matched = if let Ok(rest) = path.strip_prefix(&rname) {
+                Some(rest.to_path_buf())
+            } else if cfg!(windows) && path_str.len() >= rname.len() && path_str[..rname.len()].eq_ignore_ascii_case(&rname) {
+                let tail = path_str[rname.len()..].trim_start_matches(['\\', '/']);
+                Some(PathBuf::from(tail))
+            } else {
+                None
+            };
+            if let Some(rest) = matched {
+                if best.as_ref().is_none_or(|(_, b)| rest.as_os_str().len() < b.as_os_str().len()) {
+                    best = Some((r, rest));
+                }
+            }
+        }
+        let (mut cur, rest) = best?;
+        let total = self.hdr.nodes_len as u32;
+        for comp in rest.components() {
+            let want = comp.as_os_str().to_string_lossy();
+            if want.is_empty() {
+                continue;
+            }
+            let mut next = cur + 1;
+            let mut found = None;
+            while next < total {
+                let n = self.read_node(next)?;
+                if n.parent == NO_PARENT || n.parent < cur {
+                    break;
+                }
+                if n.parent == cur {
+                    if let Some(cname) = self.read_name(&n) {
+                        if eq_comp(&cname, &want) {
+                            found = Some(next);
+                            break;
+                        }
+                    }
+                }
+                next += 1;
+            }
+            cur = found?;
+        }
+        Some(cur)
     }
 }
 
