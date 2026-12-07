@@ -441,6 +441,8 @@ pub fn run() {
             commands::get_drives,
             commands::get_devices,
             commands::network_link,
+            commands::network_status,
+            commands::network_hint_set,
             commands::access_status,
             commands::access_open_pane,
             commands::access_reveal_app,

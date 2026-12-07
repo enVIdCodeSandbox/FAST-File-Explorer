@@ -1896,6 +1896,19 @@ pub async fn network_link() -> CmdResult<fast_core::network::Link> {
     blocking(|| Ok(fast_core::network::link())).await
 }
 
+/// Detailed connection transport state (wired, Wi-Fi, or cellular mobile data).
+#[tauri::command]
+pub async fn network_status() -> CmdResult<fast_core::network::ConnectionState> {
+    blocking(|| Ok(fast_core::network::connection_state())).await
+}
+
+/// Synchronize a WebView-detected network transport hint (such as cellular vs Wi-Fi on Android).
+#[tauri::command]
+pub async fn network_hint_set(kind: Option<fast_core::network::ConnectionKind>) -> CmdResult<()> {
+    fast_core::network::set_client_hint(kind);
+    Ok(())
+}
+
 /// What the app may see on this system, for the permission screens. Only macOS has anything to ask for.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
