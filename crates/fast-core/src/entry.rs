@@ -89,9 +89,7 @@ pub(crate) fn scan_dir_stats(
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Storage::FileSystem::{
-            FindNextFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        };
+        use windows_sys::Win32::Storage::FileSystem::{FindNextFileW, FILE_ATTRIBUTE_DIRECTORY};
         let Some((handle, mut data)) = open_find_ex(path)? else {
             return Ok(false);
         };
@@ -111,7 +109,7 @@ pub(crate) fn scan_dir_stats(
                 let end = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
                 let slice = &data.cFileName[..end];
                 if is_dir {
-                    let is_symlink = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                    let is_symlink = is_symlink_reparse(attrs, data.dwReserved0);
                     on_dir(String::from_utf16_lossy(slice), is_symlink);
                 } else {
                     let size = ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64);
@@ -220,9 +218,22 @@ fn utf16_name_is_dot_or_dotdot(buf: &[u16]) -> bool {
 }
 
 #[cfg(windows)]
+/// Microsoft "Name Surrogate" reparse bit (`IO_REPARSE_TAG_SYMLINK`, `IO_REPARSE_TAG_MOUNT_POINT`).
+/// Cloud/OneDrive (`0x9000_xxxx`, `0x8000_0021`), WOF, and dedup reparse points do NOT have this bit
+/// and must be traversed like ordinary directories rather than skipped as symlinks.
+fn is_symlink_reparse(attrs: u32, reparse_tag: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT_BIT: u32 = 0x0400;
+    const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT_BIT == 0 {
+        return false;
+    }
+    reparse_tag == 0 || (reparse_tag & REPARSE_TAG_NAME_SURROGATE) != 0
+}
+
+#[cfg(windows)]
 fn entry_from_find_data(data: &windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW, show_hidden: bool) -> Option<FileEntry> {
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     };
     if utf16_name_is_dot_or_dotdot(&data.cFileName) {
         return None;
@@ -233,7 +244,7 @@ fn entry_from_find_data(data: &windows_sys::Win32::Storage::FileSystem::WIN32_FI
         return None;
     }
     let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
-    let is_symlink = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let is_symlink = is_symlink_reparse(attrs, data.dwReserved0);
     let end = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
     let name = String::from_utf16_lossy(&data.cFileName[..end]);
     let size = if is_dir {
@@ -715,6 +726,21 @@ mod tests {
         });
         assert!(res.is_err());
         assert_eq!(seen_batches, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reparse_classification_skips_only_name_surrogate_links() {
+        const REPARSE: u32 = 0x0400;
+        const SYMLINK_TAG: u32 = 0xA000_000C;
+        const MOUNT_TAG: u32 = 0xA000_0003;
+        const CLOUD_TAG: u32 = 0x9000_001A;
+        const ONEDRIVE_TAG: u32 = 0x8000_0021;
+        assert!(!is_symlink_reparse(0x10, 0));
+        assert!(is_symlink_reparse(REPARSE, SYMLINK_TAG));
+        assert!(is_symlink_reparse(REPARSE, MOUNT_TAG));
+        assert!(!is_symlink_reparse(REPARSE, CLOUD_TAG));
+        assert!(!is_symlink_reparse(REPARSE, ONEDRIVE_TAG));
     }
 
     #[cfg(unix)]
