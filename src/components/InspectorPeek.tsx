@@ -53,7 +53,7 @@ export async function loadBoundedPeek(
     return { kind: "image", url, mime };
   }
 
-  if (vk === "video" || vk === "audio" || vk === "pdf") {
+  if (vk === "video" || vk === "audio" || vk === "pdf" || (vk === "image" && size > IMAGE_PEEK_LIMIT)) {
     return { kind: "binary", note: `Press F3 or Space to inspect this ${vk.toUpperCase()} file.` };
   }
 

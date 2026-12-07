@@ -88,6 +88,7 @@ function ViewerBody() {
     setPos(0);
     setMatch(null);
     setPicked(null);
+    setMedia({ url: null, text: null, progress: 0 });
     setStatus("");
     (async () => {
       try {
@@ -415,13 +416,13 @@ function ViewerBody() {
             ) : kind === "image" && media.url ? (
               <div className="viewer-image" data-fit={fit || undefined} onClick={() => setFit(!fit)} title="Click to switch between fitting the window and full size"><img src={media.url} alt={name} /></div>
             ) : kind === "video" && media.url ? (
-              <video className="viewer-player" src={media.url} controls />
+              <video key={media.url} className="viewer-player" src={media.url} controls />
             ) : kind === "audio" && media.url ? (
-              <div className="viewer-audio"><Icon name="file" size={48} /><audio src={media.url} controls /></div>
+              <div className="viewer-audio"><Icon name="file" size={48} /><audio key={media.url} src={media.url} controls /></div>
             ) : kind === "pdf" && media.url ? (
-              <iframe className="viewer-frame" title={name} src={media.url} />
+              <iframe key={media.url} className="viewer-frame" title={name} src={media.url} />
             ) : kind === "html" && media.text !== null ? (
-              <iframe className="viewer-frame" title={name} sandbox="" srcDoc={media.text} />
+              <iframe key={real} className="viewer-frame" title={name} sandbox="" srcDoc={media.text} />
             ) : null
           ) : mode === "text" ? (
             textView()
