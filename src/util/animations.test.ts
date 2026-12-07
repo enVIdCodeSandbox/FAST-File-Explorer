@@ -7,6 +7,7 @@ import { resolveAnimationConfig, resolveAnimationTier } from "./animations";
 import detailsPaneSrc from "../components/DetailsPane.tsx?raw";
 import contextMenuSrc from "../components/ContextMenu.tsx?raw";
 import chromeSrc from "../components/Chrome.tsx?raw";
+import appSrc from "../App.tsx?raw";
 import paneTabsSrc from "../components/PaneTabs.tsx?raw";
 import fileViewSrc from "../components/FileView.tsx?raw";
 import { useLayoutFlip } from "./useReflowFlip";
@@ -175,5 +176,16 @@ describe("ease-in-out appear, selection, menu switch, resize & live measuring co
     ]) {
       expect(shellCss).toContain(token);
     }
+  });
+
+  it("never freezes entrance animations at opacity 0 in background, keeps chrome mounted, and preserves hook order in DetailsPane", () => {
+    expect(shellCss).not.toContain(":root[data-background] *, :root[data-background] *::before, :root[data-background] *::after { animation-play-state: paused !important;");
+    expect(shellCss).toContain("animation-duration: 0.001ms !important;");
+    expect(appSrc).toContain('removeAttribute("data-background")');
+    expect(appSrc).toContain('id === "tabs" || id === "address" || id === "commands" || id === "sidebar"');
+    const hookPos = detailsPaneSrc.indexOf("const seededPartial = useMemo");
+    const earlyRetPos = detailsPaneSrc.indexOf("if (selection.length > 1)");
+    expect(hookPos).toBeGreaterThan(0);
+    expect(hookPos).toBeLessThan(earlyRetPos);
   });
 });

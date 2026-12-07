@@ -123,6 +123,43 @@ describe("the unloader", () => {
     stop2();
   });
 
+  it("wakes from suspended on window focus even before a visibilitychange event arrives", () => {
+    const calls: string[] = [];
+    let focusHandler: (() => void) | undefined;
+    const win = {
+      addEventListener: (_: string, fn: () => void) => void (focusHandler = fn),
+      removeEventListener: () => void (focusHandler = undefined),
+    };
+    const docWithWin = {
+      defaultView: win,
+      get visibilityState() {
+        return state;
+      },
+      addEventListener: (_: string, f: () => void) => void (handler = f),
+      removeEventListener: () => void (handler = undefined),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    } as unknown as Document;
+
+    const stop = startUnloader(
+      {
+        settings: () => settings(16),
+        mobile: () => false,
+        before: () => calls.push("before"),
+        after: () => calls.push("after"),
+        onRestore: () => calls.push("restore"),
+      },
+      docWithWin,
+    );
+    go("hidden");
+    vi.advanceTimersByTime(6_000);
+    expect(isSuspended()).toBe(true);
+    focusHandler?.();
+    expect(isSuspended()).toBe(false);
+    expect(calls).toEqual(["before", "after", "restore"]);
+    stop();
+  });
+
   it("scroll helpers do nothing without areas to keep", () => {
     expect(() => {
       rememberScrolls(doc);
