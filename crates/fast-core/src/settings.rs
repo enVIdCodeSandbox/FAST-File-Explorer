@@ -446,6 +446,9 @@ pub struct Updates {
     /// A GitHub access token that may read Actions, needed to download a build straight from GitHub.
     /// Without one, downloads go through nightly.link where the repository allows it.
     pub token: String,
+    /// Allow automatic and manual update checks and downloads while on cellular/mobile data.
+    /// Default `false` so updates do not consume mobile data unexpectedly.
+    pub allow_mobile_data: bool,
 }
 
 impl Default for Updates {
@@ -461,6 +464,7 @@ impl Default for Updates {
             repo: crate::update::DEFAULT_REPO.into(),
             branch: crate::update::DEFAULT_BRANCH.into(),
             token: String::new(),
+            allow_mobile_data: false,
         }
     }
 }

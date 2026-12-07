@@ -113,7 +113,6 @@ fn info(st: &Shared, status: &'static str, latest: Option<Latest>, message: Stri
 // Talking to GitHub
 // ---------------------------------------------------------------------------
 
-#[cfg(desktop)]
 mod http {
     use super::*;
 
@@ -375,7 +374,6 @@ mod http {
 /// Everything found at the places builds are published: the repository's releases (public) and the
 /// artifacts of its workflow runs. One place failing does not hide what the other has; the reasons
 /// are returned too.
-#[cfg(desktop)]
 fn find_all(st: &Shared) -> (Vec<Latest>, Vec<String>) {
     let (repo, branch, token, unreleased) = {
         let u = &st.settings.read().updates;
@@ -417,33 +415,45 @@ fn fresh_find() -> Option<Latest> {
     LAST_CHECK.lock().as_ref().filter(|(at, i)| at.elapsed() < CHECK_FRESH && i.status == "available").and_then(|(_, i)| i.latest.clone())
 }
 
-/// Look for a newer build. Quiet: it tells nobody; `run_auto` and the commands decide what to say.
-#[cfg(desktop)]
+/// Whether update network requests are blocked because the device is on mobile data
+/// while "Allow update checks and downloads on mobile data" is off (default).
+pub fn check_blocked_by_mobile_data(allow_mobile_data: bool, on_mobile_data: bool) -> bool {
+    !allow_mobile_data && on_mobile_data
+}
+
+pub fn mobile_data_blocked(st: &Shared) -> bool {
+    let allow = st.settings.read().updates.allow_mobile_data;
+    check_blocked_by_mobile_data(allow, fast_core::network::connection_state().on_mobile_data)
+}
+
+/// Look for a newer build now (the "Check now" button). Never downloads by itself.
 fn check_now(st: &Shared) -> Info {
     let result = check_uncached(st);
     *LAST_CHECK.lock() = Some((Instant::now(), result.clone()));
     result
 }
 
-#[cfg(desktop)]
 fn check_uncached(st: &Shared) -> Info {
     if !st.settings.read().updates.enabled {
         return info(st, "off", None, "Updates are turned off.".into());
+    }
+    if mobile_data_blocked(st) {
+        return info(
+            st,
+            "off",
+            None,
+            "Update checks are paused while using mobile data. Connect to Wi-Fi or enable mobile-data updates below.".into(),
+        );
     }
     let (found, problems) = find_all(st);
     remember(st, |m| m.last_check = chrono::Local::now().timestamp());
     match core::best_of(found, current_sha(), env!("CARGO_PKG_VERSION"), built_at()) {
         None if !problems.is_empty() => info(st, "error", None, problems.join(" ")),
-        None => info(st, "current", None, "No build is published for this kind of computer yet.".into()),
+        None => info(st, "current", None, "No build is published for this system yet.".into()),
         Some((latest, Newer::No)) => info(st, "current", Some(latest), "You have the newest build.".into()),
         Some((latest, Newer::Yes)) => info(st, "available", Some(latest), "A newer build is available.".into()),
         Some((latest, Newer::Unknown)) => info(st, "unknown", Some(latest), "This copy does not know which build it is, so it cannot tell whether the newest one is newer.".into()),
     }
-}
-
-#[cfg(not(desktop))]
-fn check_now(st: &Shared) -> Info {
-    info(st, "unsupported", None, "Phones and tablets are updated through the file you install them from.".into())
 }
 
 // ---------------------------------------------------------------------------
@@ -691,8 +701,11 @@ fn apply(_: &AppHandle, _: &Shared, _: &Ready) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 /// A check made by the app itself: tells the person once for each new build, and downloads it if the
-/// settings say so.
+/// settings say so (never on mobile data unless explicitly enabled).
 fn run_auto(app: &AppHandle, st: &Shared) {
+    if mobile_data_blocked(st) {
+        return;
+    }
     let result = check_now(st);
     if result.status != "available" {
         return;
@@ -710,7 +723,7 @@ fn run_auto(app: &AppHandle, st: &Shared) {
         remember(st, |m| m.notified_sha = latest.key());
         let _ = app.emit("update-available", result);
     }
-    if auto && memory(st).ready.as_ref().is_none_or(|r| r.sha != latest.key()) {
+    if auto && !mobile_data_blocked(st) && memory(st).ready.as_ref().is_none_or(|r| r.sha != latest.key()) {
         let _ = start_download(app, st, latest);
     }
 }
@@ -808,6 +821,9 @@ pub fn update_status(state: State<'_, Shared>) -> Info {
 pub async fn update_download(app: AppHandle, state: State<'_, Shared>) -> CmdResult<u64> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if mobile_data_blocked(&st) {
+            return Err("Update downloads are disabled on mobile data. Connect to Wi-Fi or enable mobile-data updates in Settings > Updates.".into());
+        }
         // The check that offered the update just told what to fetch: start with that, and only ask again when it is old.
         let latest = match fresh_find() {
             Some(l) => l,
@@ -1025,5 +1041,14 @@ mod blocked_tests {
     fn other_errors_pass_through() {
         assert_eq!(explain_blocked("the download stopped".into()), "the download stopped");
         assert_eq!(explain_blocked("Access denied (os error 5)".into()), "Access denied (os error 5)");
+    }
+
+    #[test]
+    fn mobile_data_blocks_checks_and_downloads_by_default() {
+        use super::check_blocked_by_mobile_data;
+        assert!(!fast_core::settings::Updates::default().allow_mobile_data);
+        assert!(check_blocked_by_mobile_data(false, true));
+        assert!(!check_blocked_by_mobile_data(true, true));
+        assert!(!check_blocked_by_mobile_data(false, false));
     }
 }

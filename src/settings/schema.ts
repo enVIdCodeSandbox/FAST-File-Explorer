@@ -226,6 +226,7 @@ export const SETTINGS: SettingDef[] = [
   // ---- Updates ----
   { key: "updates.panel", section: "Updates", label: "Version and updates", description: "Which build this is, whether a newer one is out, and a button to install it.", control: { type: "updates" }, keywords: "update upgrade version latest download install restart check" },
   { key: "updates.enabled", section: "Updates", label: "Check for updates", description: "Looks at the builds published on GitHub. Nothing else is sent anywhere, and nothing is installed without the steps below.", control: toggle, keywords: "auto update automatic" },
+  { key: "updates.allowMobileData", section: "Updates", label: "Allow update checks and downloads on mobile data", description: "Off (default): update checks and downloads do not run over cellular or metered mobile connections unless you turn this on.", control: toggle, keywords: "mobile data cellular metered wifi hotspot roaming" },
   { key: "updates.checkOnOpen", section: "Updates", label: "Check when the app opens", control: toggle, keywords: "startup launch" },
   { key: "updates.background", section: "Updates", label: "Keep checking while the app is open", description: "Looks again every few hours. Paused while the window is minimized and the background saver is on.", control: toggle, keywords: "background periodic" },
   { key: "updates.checkHours", section: "Updates", label: "Hours between checks", control: { type: "number", min: 1, max: 168, unit: "h" }, keywords: "interval frequency" },
@@ -287,7 +288,7 @@ export const SETTINGS: SettingDef[] = [
 ];
 
 /** Advanced options appear in Settings like any other entry (and in search). */
-const SHOWN_IN_GENERAL = ["files.singleClickFolders", "files.checkboxes", "files.rememberOpenWith"];
+const SHOWN_IN_GENERAL = ["files.singleClickFolders", "files.checkboxes", "files.rememberOpenWith", "search.centeredModal"];
 const SHOWN_IN_FOLDER_VIEWS = ["files.scope.sort", "files.scope.filter", "files.scope.columns", "files.scope.view", "files.sortKey", "files.sortAsc", "files.rememberSort", "files.keepFilter"];
 const SHOWN_IN_PERFORMANCE = ["perf.uiUnload", "perf.shellMenuCache", "perf.shellMenuPrefetch", "perf.loadRefresh", "perf.compactWhenIdle", "perf.thumbDelayMs", "perf.overscanRows"];
 const sectionOf = (d: (typeof ADVANCED)[number]) =>
@@ -299,6 +300,7 @@ const alsoInOf = (key: string): string[] | undefined => {
   if (key.startsWith("cache.")) return ["Performance"];
   if (["thumbs.parallel", "thumbs.priority", "thumbs.quality", "thumbs.memoryDepth", "thumbs.bgCacheEnabled", "thumbs.bgCacheScope", "thumbs.bgCacheSubdirs"].includes(key)) return ["Performance"];
   if (["perf.thumbDelayMs", "perf.overscanRows"].includes(key)) return ["Thumbnails", "Folder views"];
+  if (key === "search.centeredModal") return ["Search"];
   return undefined;
 };
 

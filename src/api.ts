@@ -484,6 +484,15 @@ export interface Prediction {
 /** What kind of connection carries the computer's traffic. */
 export type NetworkLink = "wired" | "wireless" | "unknown";
 
+export type ConnectionKind = "wired" | "wifi" | "cellular" | "unknown";
+
+export interface ConnectionState {
+  link: NetworkLink;
+  kind: ConnectionKind;
+  onWifi: boolean;
+  onMobileData: boolean;
+}
+
 export interface DeleteProgress {
   id: number;
   phase: "scanning" | "running" | "done" | "cancelled" | "failed";
@@ -714,6 +723,7 @@ export interface Settings {
     repo: string;
     branch: string;
     token: string;
+    allowMobileData: boolean;
   };
   transfer: {
     conflict: "ask" | Conflict;
@@ -1109,6 +1119,8 @@ export const api = {
   getDrives: () => invoke<Drive[]>("get_drives"),
   getDevices: () => invoke<Device[]>("get_devices"),
   networkLink: () => invoke<NetworkLink>("network_link"),
+  networkStatus: () => invoke<ConnectionState>("network_status"),
+  networkHintSet: (kind: ConnectionKind | null) => invoke<void>("network_hint_set", { kind }),
   accessStatus: (recheck = false) => invoke<AccessStatus>("access_status", { recheck }),
   accessOpenPane: (pane: "fullDisk" | "files" | "photos" | "media") => invoke<void>("access_open_pane", { pane }),
   accessRevealApp: () => invoke<void>("access_reveal_app"),

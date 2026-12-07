@@ -1,10 +1,16 @@
 // Settings > Updates: which build this is, whether a newer one is out, and the buttons to get it.
 
 import { useEffect, useState } from "react";
-import { api, on, type UpdateInfo, type UpdateLatest } from "../api";
+import { api, on, type ConnectionState, type UpdateInfo, type UpdateLatest } from "../api";
 import { useStore } from "../store";
 import { formatDate, formatSize, shortVersion } from "../util/format";
 import { isMobileOs, openExternalUrl } from "../util/native";
+import {
+  isUpdateBlockedOnNetwork,
+  mergeConnectionState,
+  navigatorConnectionKind,
+  shouldWarnAboutMobileData,
+} from "../util/network";
 import { usePulse } from "../util/pulse";
 import { Icon } from "./Icons";
 
@@ -102,64 +108,57 @@ export function UpdatesPanel() {
   const [checkAt, setCheckAt] = useState(0);
   const checkSpin = usePulse(checkAt, 850);
   const [error, setError] = useState("");
+  const [conn, setConn] = useState<ConnectionState | null>(null);
   const enabled = useStore((s) => s.settings?.updates.enabled);
+  const allowMobileData = useStore((s) => s.settings?.updates.allowMobileData === true);
   const os = useStore((s) => s.info?.os);
   const repo = useStore((s) => s.settings?.updates.repo) || DEFAULT_UPDATE_REPO;
-  const token = useStore((s) => s.settings?.updates.token) || "";
   const mobileOs = isMobileOs(os);
 
-  const checkMobileReleases = async (base?: UpdateInfo): Promise<UpdateInfo> => {
-    const cur = base ?? info ?? (await api.updateStatus());
-    const cleanRepo = repo.trim() || DEFAULT_UPDATE_REPO;
-    const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
-    if (token.trim()) headers.Authorization = `Bearer ${token.trim()}`;
-    const resp = await fetch(`https://api.github.com/repos/${cleanRepo}/releases?per_page=8`, { headers });
-    if (!resp.ok) {
-      throw new Error(resp.status === 403 ? "GitHub rate limit reached; try again later or add an access token." : `GitHub answered with status ${resp.status}`);
-    }
-    const releases = (await resp.json()) as GithubReleaseLike[];
-    const picked = pickMobileReleaseUpdate(releases, os);
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!picked) {
-      return {
-        ...cur,
-        status: "current",
-        latest: null,
-        lastCheck: nowSec,
-        message: "No mobile release package is published yet.",
-      };
-    }
-    const isNewer = picked.version ? isVersionNewer(picked.version, cur.version) : cur.sha ? cur.sha !== picked.sha : false;
-    return {
-      ...cur,
-      status: isNewer ? "available" : "current",
-      latest: picked,
-      lastCheck: nowSec,
-      message: isNewer
-        ? `Version ${picked.version ?? ""} is available. Tap Download to open the ${os === "ios" ? "iOS release" : "Android APK"} in your browser.`
-        : "You are running the latest release.",
-    };
-  };
-
   useEffect(() => {
-    void api
-      .updateStatus()
-      .then((s) => {
-        setInfo(s);
-        if (mobileOs && enabled !== false) {
-          void checkMobileReleases(s).then(setInfo).catch(() => {});
-        }
-      })
-      .catch(() => {});
+    let alive = true;
+    const syncNetwork = async (): Promise<ConnectionState | null> => {
+      const hint = navigatorConnectionKind();
+      await api.networkHintSet(hint).catch(() => {});
+      const native = await api.networkStatus().catch(() => null);
+      if (!native) return null;
+      const merged = mergeConnectionState(native, hint);
+      if (alive) setConn(merged);
+      return merged;
+    };
+
+    void (async () => {
+      const curConn = await syncNetwork();
+      const s = await api.updateStatus().catch(() => null);
+      if (!alive || !s) return;
+      setInfo(s);
+      if (enabled !== false && !isUpdateBlockedOnNetwork(curConn, allowMobileData)) {
+        void api.updateCheck().then((checked) => alive && setInfo(checked)).catch(() => {});
+      }
+    })();
+
+    const onChange = () => void syncNetwork();
+    window.addEventListener("online", onChange);
+    window.addEventListener("offline", onChange);
+    const navConn = (navigator as unknown as { connection?: { addEventListener?: (t: string, cb: () => void) => void; removeEventListener?: (t: string, cb: () => void) => void } }).connection;
+    navConn?.addEventListener?.("change", onChange);
     const offs = [on("update-ready", setInfo), on("update-available", setInfo), on("update-failed", setInfo)];
-    return () => offs.forEach((o) => void Promise.resolve(o).then((f) => f?.()));
-  }, [mobileOs, enabled, repo]);
+    return () => {
+      alive = false;
+      window.removeEventListener("online", onChange);
+      window.removeEventListener("offline", onChange);
+      navConn?.removeEventListener?.("change", onChange);
+      offs.forEach((o) => void Promise.resolve(o).then((f) => f?.()));
+    };
+  }, [enabled, allowMobileData, repo]);
 
   const run = async (kind: "check" | "download" | "install", job: () => Promise<unknown>) => {
     setBusy(kind);
     if (kind === "check") setCheckAt(Date.now());
     setError("");
     try {
+      const hint = navigatorConnectionKind();
+      await api.networkHintSet(hint).catch(() => {});
       const r = await job();
       if (kind === "check") setInfo(r as UpdateInfo);
       else setInfo(await api.updateStatus());
@@ -170,8 +169,11 @@ export function UpdatesPanel() {
     }
   };
 
+  const blockedByMobileData = isUpdateBlockedOnNetwork(conn, allowMobileData);
+  const warnMobileData = shouldWarnAboutMobileData(conn);
+
   const openMobileDownload = () => {
-    if (!info) return;
+    if (!info || blockedByMobileData) return;
     const url = mobileUpdateDownloadUrl(info, repo);
     setError("");
     if (!openExternalUrl(url)) {
@@ -185,7 +187,9 @@ export function UpdatesPanel() {
   const newer = info.status === "available" || info.status === "unknown";
   const badge = statusSummary(info, enabled);
   const statusNote =
-    info.status === "available"
+    blockedByMobileData
+      ? "Update checks and downloads are paused on mobile data. Connect to Wi-Fi or enable mobile-data updates below."
+      : info.status === "available"
       ? mobileOs
         ? "A newer mobile build is ready. Tap Download update to grab the installer in your browser."
         : "A newer build is ready to download."
@@ -208,20 +212,28 @@ export function UpdatesPanel() {
           <button
             className="secondary reload-btn"
             data-spinning={busy === "check" ? "loop" : checkSpin}
-            disabled={busy != null || enabled === false}
-            onClick={() => void run("check", () => (mobileOs ? checkMobileReleases() : api.updateCheck()))}
+            disabled={busy != null || enabled === false || blockedByMobileData}
+            onClick={() => void run("check", api.updateCheck)}
           >
             <Icon name="refresh" size={13} /> {busy === "check" ? "Checking…" : "Check now"}
           </button>
           {mobileOs ? (
-            <button className={newer ? "primary" : "secondary"} disabled={busy != null} onClick={openMobileDownload}>
+            <button
+              className={newer ? "primary" : "secondary"}
+              disabled={busy != null || blockedByMobileData}
+              onClick={openMobileDownload}
+            >
               <Icon name="download" size={13} /> {newer ? "Download update" : "Open releases page"}
             </button>
           ) : (
             newer &&
             !info.ready &&
             !info.failed && (
-              <button className="primary" disabled={busy != null} onClick={() => void run("download", api.updateDownload)}>
+              <button
+                className="primary"
+                disabled={busy != null || blockedByMobileData}
+                onClick={() => void run("download", api.updateDownload)}
+              >
                 <Icon name="download" size={13} /> {busy === "download" ? "Starting…" : info.status === "unknown" ? "Install newest build" : "Update now"}
               </button>
             )
@@ -238,6 +250,19 @@ export function UpdatesPanel() {
           )}
         </div>
       </div>
+
+      {warnMobileData && (
+        <div className="updates-mobile-warning" role="alert">
+          <strong>{conn?.onMobileData ? "Mobile data active" : "Not connected to Wi-Fi"}</strong>
+          <span>
+            {conn?.onMobileData
+              ? blockedByMobileData
+                ? "Checking and downloading updates is disabled while on mobile data to prevent cellular data charges. Connect to Wi-Fi or turn on \"Allow update checks and downloads on mobile data\" below."
+                : "Downloading updates over cellular/mobile data may use significant mobile data."
+              : "You are not currently connected to a Wi-Fi network. Downloading updates may consume mobile data if this connection is cellular or metered."}
+          </span>
+        </div>
+      )}
 
       <div className="updates-meta-grid">
         <div className="updates-stat">
