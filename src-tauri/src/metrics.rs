@@ -864,9 +864,11 @@ pub async fn metrics_reset() -> CmdResult<()> {
 #[tauri::command]
 pub async fn metrics_snapshot(state: State<'_, Shared>) -> CmdResult<MetricsSnapshot> {
     let st = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || collect_snapshot(&st))
-        .await
-        .map_err(|e| e.to_string())?
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    st.pools.metrics().spawn(move || {
+        let _ = tx.send(collect_snapshot(&st));
+    });
+    rx.await.map_err(|_| "Metrics sampler channel closed.".to_string())?
 }
 
 struct HardwareSample {

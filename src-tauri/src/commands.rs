@@ -46,6 +46,36 @@ async fn blocking<T: Send + 'static, F: FnOnce() -> CmdResult<T> + Send + 'stati
     ran.map_err(|e| e.to_string())?
 }
 
+/// Runs work on a dedicated `WorkerPools` pool (e.g. `stats` or `metrics`) without tying up Tokio blocking threads,
+/// while reporting progress/hung heartbeats via `Span`.
+async fn blocking_on_pool<T: Send + 'static, F: FnOnce(&fast_core::activity::Span) -> CmdResult<T> + Send + 'static>(
+    pool: std::sync::Arc<rayon::ThreadPool>,
+    name: &'static str,
+    f: F,
+) -> CmdResult<T> {
+    let span = fast_core::activity::begin("command", name, "", fast_core::activity::is_action(name));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    pool.spawn(move || {
+        span.enter();
+        let r = f(&span);
+        match &r {
+            Ok(_) => span.ok(),
+            Err(e) => span.fail(e),
+        }
+        let _ = tx.send(r);
+    });
+    rx.await.map_err(|_| format!("Worker task for {name} dropped before completing"))?
+}
+
+/// Runs lightweight telemetry/resource diagnostics on `pool` (`st.pools.metrics()`) so they never stall behind disk walks.
+async fn run_metrics<T: Send + 'static, F: FnOnce() -> CmdResult<T> + Send + 'static>(
+    pool: std::sync::Arc<rayon::ThreadPool>,
+    name: &'static str,
+    f: F,
+) -> CmdResult<T> {
+    blocking_on_pool(pool, name, move |_| f()).await
+}
+
 /// Follows one transfer for the activity log: progress restarts the hung clock, waiting on purpose does not count.
 struct TransferWatch {
     span: Option<fast_core::activity::Span>,
@@ -1089,9 +1119,7 @@ pub async fn get_permissions(state: State<'_, Shared>, path: String) -> CmdResul
 #[serde(rename_all = "camelCase")]
 struct FolderStatsProgressEvent {
     path: String,
-    files: u64,
-    folders: u64,
-    total_bytes: u64,
+    stats: FolderStats,
 }
 
 fn disk_index_stats_for(st: &Shared, target: &Path) -> Option<FolderStats> {
@@ -1121,7 +1149,15 @@ fn disk_index_stats_for(st: &Shared, target: &Path) -> Option<FolderStats> {
 #[tauri::command]
 pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String, auto: Option<bool>, force_live: Option<bool>) -> CmdResult<FolderStats> {
     let st = state.inner().clone();
-    blocking(move || {
+    // Cancel any previous live folder walk *before* entering the stats pool so superseded walks stop immediately.
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = st.stats_cancel.lock();
+        slot.store(true, Ordering::Relaxed);
+        *slot = cancel.clone();
+    }
+    let pool = st.pools.stats();
+    blocking_on_pool(pool.clone(), "folder_stats", move |span| {
         let target = Path::new(&path);
         // Never auto-walk recursive subtrees over network shares (can freeze multi-TB shares & saturate I/O)
         // or protected macOS locations unless the user explicitly clicked Calculate/Refresh.
@@ -1141,16 +1177,25 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                 return Ok(indexed);
             }
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        {
-            let mut slot = st.stats_cancel.lock();
-            slot.store(true, Ordering::Relaxed);
-            *slot = cancel.clone();
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(FolderStats {
+                files: 0,
+                folders: 0,
+                total_bytes: 0,
+                max_depth: 0,
+                largest: Vec::new(),
+                by_type: Vec::new(),
+                newest: None,
+                oldest: None,
+                empty_folders: 0,
+                complete: false,
+            });
         }
         let budget = st.budget.read().clone();
-        let threads = if budget.background { 1 } else { budget.io_threads.max(4) };
+        let threads = if budget.background { 1 } else { budget.io_threads.clamp(2, 6) };
         let counters = Arc::new(details::FolderStatsCounters::default());
         let progress_done = Arc::new(AtomicBool::new(false));
+        let beat = span.beat_handle();
         let stats = {
             let app_prog = app.clone();
             let path_prog = path.clone();
@@ -1158,9 +1203,9 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             let counters_prog = counters.clone();
             let done_prog = progress_done.clone();
             let _ticker = std::thread::Builder::new().name("folder-stats-progress".into()).spawn(move || {
-                let mut last = (0u64, 0u64, 0u64);
+                let mut last = (u64::MAX, u64::MAX, u64::MAX, u32::MAX, u64::MAX);
                 while !done_prog.load(Ordering::Relaxed) && !cancel_prog.load(Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    std::thread::sleep(std::time::Duration::from_millis(140));
                     if done_prog.load(Ordering::Relaxed) || cancel_prog.load(Ordering::Relaxed) {
                         break;
                     }
@@ -1168,14 +1213,16 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                         counters_prog.files.load(Ordering::Relaxed),
                         counters_prog.folders.load(Ordering::Relaxed),
                         counters_prog.total_bytes.load(Ordering::Relaxed),
+                        counters_prog.max_depth.load(Ordering::Relaxed),
+                        counters_prog.empty_folders.load(Ordering::Relaxed),
                     );
                     if cur != last {
                         last = cur;
+                        beat.beat();
+                        let partial = counters_prog.snapshot_partial();
                         let _ = app_prog.emit("folder-stats-progress", FolderStatsProgressEvent {
                             path: path_prog.clone(),
-                            files: cur.0,
-                            folders: cur.1,
-                            total_bytes: cur.2,
+                            stats: partial,
                         });
                     }
                 }
@@ -1198,6 +1245,7 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                 None
             };
             let on_child_done = |sub: &Path, child_stats: &FolderStats| {
+                beat.beat();
                 if !child_stats.complete {
                     return;
                 }
@@ -1216,17 +1264,15 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                     });
                 }
             };
-            // Run active folder measurement on active_io so it never stalls behind background sweeps.
-            let res = st.pools.active_io().install(|| {
-                details::folder_stats_live(
-                    target,
-                    threads,
-                    Some(&cancel),
-                    Some(&counters),
-                    (!force).then_some(&cached_child as &(dyn Fn(&Path) -> Option<FolderStats> + Sync)),
-                    Some(&on_child_done),
-                )
-            });
+            // Run on dedicated stats pool so heavy folder measurements never block navigation or metrics.
+            let res = details::folder_stats_live(
+                target,
+                threads,
+                Some(&cancel),
+                Some(&counters),
+                (!force).then_some(&cached_child as &(dyn Fn(&Path) -> Option<FolderStats> + Sync)),
+                Some(&on_child_done),
+            );
             progress_done.store(true, Ordering::Relaxed);
             res
         };
@@ -1247,7 +1293,16 @@ pub async fn multi_selection_stats(
     force_live: Option<bool>,
 ) -> CmdResult<details::MultiStats> {
     let st = state.inner().clone();
-    blocking(move || {
+    // Cancel any previous selection stats burst immediately so rapid marquee/arrow selection stays lag-free.
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = st.multi_stats_cancel.lock();
+        slot.store(true, Ordering::Relaxed);
+        *slot = cancel.clone();
+    }
+    let pool = st.pools.stats();
+    blocking_on_pool(pool.clone(), "multi_selection_stats", move |span| {
+        span.beat();
         let pbufs: Vec<PathBuf> = paths.into_iter().take(2000).map(PathBuf::from).collect();
         let hints = {
             let cache = st.folder_sizes.lock();
@@ -1256,15 +1311,26 @@ pub async fn multi_selection_stats(
                 .filter_map(|p| cache.get(p).map(|e| (p.clone(), e)))
                 .collect::<std::collections::HashMap<_, _>>()
         };
+        let now_u64 = now_secs().max(0) as u64;
+        let cached_stats = if !force_live.unwrap_or(false) {
+            let cache = st.folder_stats_cache.lock();
+            pbufs
+                .iter()
+                .filter_map(|p| cache.get(p, now_u64, 1800).map(|s| (p.clone(), s)))
+                .collect::<std::collections::HashMap<_, _>>()
+        } else {
+            std::collections::HashMap::new()
+        };
         let index = st.index.read().clone();
-        let pool = st.pools.active_io();
         Ok(details::multi_selection_stats(
             &pbufs,
             &index,
             &hints,
+            &cached_stats,
             measure_folders,
             force_live.unwrap_or(false),
             &pool,
+            Some(&cancel),
         ))
     })
     .await
@@ -2369,7 +2435,8 @@ fn summarize_index_disk(st: &crate::state::AppState) -> (u64, usize, u64) {
 #[tauri::command]
 pub async fn index_memory_estimate(state: State<'_, Shared>) -> CmdResult<IndexMemoryEstimate> {
     let st = state.inner().clone();
-    blocking(move || {
+    let pool = st.pools.metrics();
+    run_metrics(pool, "index_memory_estimate", move || {
         let (disk_bytes, total_entries, estimated_full_ram_bytes) = summarize_index_disk(&st);
         let (in_memory_bytes, in_memory_entries) = {
             let idx = st.index.read();
@@ -5256,8 +5323,10 @@ fn classify_webview_role(name: &str, cmd: &[String]) -> String {
 pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
     let st = state.inner().clone();
-    blocking(move || {
+    let pool = st.pools.metrics();
+    run_metrics(pool, "resource_usage", move || {
         static DISK_CACHE: std::sync::LazyLock<parking_lot::Mutex<Option<(Instant, u64)>>> = std::sync::LazyLock::new(Default::default);
+        static DISK_REFRESHING: AtomicBool = AtomicBool::new(false);
         let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).max(1);
         let intensity = st.budget.read().intensity;
@@ -5332,30 +5401,37 @@ pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage
         let webview_cpu: f32 = webview_procs.iter().map(|p| p.cpu_percent).sum();
 
         let disk_ttl = std::time::Duration::from_secs(if intensity <= 15 { 20 } else { 10 });
-        let disk_bytes = {
-            let cached = DISK_CACHE.lock().filter(|(at, _)| at.elapsed() < disk_ttl).map(|(_, b)| b);
-            match cached {
-                Some(b) => b,
-                None => {
-                    let b: u64 = [
-                        &st.paths.thumbs,
-                        &st.paths.index,
-                        &st.paths.folder_cache,
-                        &st.paths.usage,
-                        &st.paths.sizes,
-                        &st.paths.hardware,
-                        &st.paths.scratch,
-                        &st.paths.history,
-                        &st.paths.predictor,
-                    ]
-                    .iter()
-                    .map(|p| disk_footprint(p).0)
-                    .sum();
-                    *DISK_CACHE.lock() = Some((Instant::now(), b));
-                    b
-                }
+        let (disk_bytes, needs_refresh) = {
+            let g = DISK_CACHE.lock();
+            match *g {
+                Some((at, b)) => (b, at.elapsed() >= disk_ttl),
+                None => (0, true),
             }
         };
+        // Never walk thumbnail/index/listing cache directories synchronously on the metrics thread.
+        // Return the last cached footprint immediately and refresh on background_io.
+        if needs_refresh && !DISK_REFRESHING.swap(true, Ordering::AcqRel) {
+            let st_bg = st.clone();
+            st.pools.background_io().spawn(move || {
+                let paths = &st_bg.paths;
+                let b: u64 = [
+                    &paths.thumbs,
+                    &paths.index,
+                    &paths.folder_cache,
+                    &paths.usage,
+                    &paths.sizes,
+                    &paths.hardware,
+                    &paths.scratch,
+                    &paths.history,
+                    &paths.predictor,
+                ]
+                .iter()
+                .map(|p| disk_footprint(p).0)
+                .sum();
+                *DISK_CACHE.lock() = Some((Instant::now(), b));
+                DISK_REFRESHING.store(false, Ordering::Release);
+            });
+        }
         let cached_mem = st.index.read().memory_bytes() as u64 + st.listings.lock().memory_bytes() as u64 + st.folder_sizes.lock().memory_bytes() as u64;
         let threads = if self_threads > 0 { self_threads } else { thread_count() };
         Ok(ResourceUsage {
@@ -6144,9 +6220,17 @@ mod directory_profile_tests {
 #[tauri::command]
 pub async fn cache_usage(state: State<'_, Shared>) -> CmdResult<Vec<CacheEntry>> {
     let st = state.inner().clone();
-    blocking(move || {
+    let pool = st.pools.metrics();
+    blocking_on_pool(pool, "cache_usage", move |span| {
         let now_ms = st.started.elapsed().as_millis() as u64 + 1;
-        Ok(CACHE_IDS.iter().filter_map(|id| measure_cache_entry(&st, id, now_ms)).collect())
+        let mut out = Vec::with_capacity(CACHE_IDS.len());
+        for id in CACHE_IDS {
+            span.beat();
+            if let Some(entry) = measure_cache_entry(&st, id, now_ms) {
+                out.push(entry);
+            }
+        }
+        Ok(out)
     })
     .await
 }
@@ -6168,7 +6252,11 @@ pub async fn cache_usage_active(state: State<'_, Shared>, watch_ids: Option<Vec<
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    blocking(move || Ok(ids.iter().filter_map(|id| measure_cache_entry(&st, id, now_ms)).collect())).await
+    let pool = st.pools.metrics();
+    run_metrics(pool, "cache_usage_active", move || {
+        Ok(ids.iter().filter_map(|id| measure_cache_entry(&st, id, now_ms)).collect())
+    })
+    .await
 }
 
 /// Clear one kind of cache (ids from `cache_usage`), or "all".
