@@ -187,5 +187,6 @@ describe("ease-in-out appear, selection, menu switch, resize & live measuring co
     const earlyRetPos = detailsPaneSrc.indexOf("if (selection.length > 1)");
     expect(hookPos).toBeGreaterThan(0);
     expect(hookPos).toBeLessThan(earlyRetPos);
+    expect(detailsPaneSrc).toContain("statsInFlightFor.current === targetKey");
   });
 });

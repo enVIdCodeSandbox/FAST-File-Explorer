@@ -1191,16 +1191,53 @@ fn disk_index_stats_for(
     None
 }
 
+fn disk_index_child_sizes_for(
+    st: &Shared,
+    dir: &Path,
+    cancel: Option<&AtomicBool>,
+) -> std::collections::HashMap<String, (u64, u64)> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) || cache_off(st, dir) {
+        return std::collections::HashMap::new();
+    }
+    let stale_hit = {
+        let stale_dirs = st.stale_index_dirs.lock();
+        if stale_dirs.is_empty() {
+            false
+        } else {
+            let key = dir.to_string_lossy().to_string();
+            stale_dirs.iter().any(|d| key.starts_with(d) || d.starts_with(&key))
+        }
+    };
+    if stale_hit {
+        return std::collections::HashMap::new();
+    }
+    for root in index_roots(st) {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            break;
+        }
+        if dir.starts_with(&root) || (cfg!(windows) && dir.to_string_lossy().to_ascii_lowercase().starts_with(&root.to_string_lossy().to_ascii_lowercase())) {
+            let pf = part_file(st, &root);
+            let map = details::child_sizes_from_disk_index(&pf, dir, cancel, None);
+            if !map.is_empty() {
+                return map;
+            }
+        }
+    }
+    std::collections::HashMap::new()
+}
+
 #[tauri::command]
 pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String, auto: Option<bool>, force_live: Option<bool>) -> CmdResult<FolderStats> {
     let st = state.inner().clone();
-    // Cancel any previous live folder walk *before* entering the stats pool so superseded walks stop immediately.
+    // Cancel any previous live folder walk AND stale background multi-selection walks before entering
+    // the stats pool so interactive folder measurements start immediately without pool starvation.
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = st.stats_cancel.lock();
         slot.store(true, Ordering::Relaxed);
         *slot = cancel.clone();
     }
+    st.multi_stats_cancel.lock().store(true, Ordering::Relaxed);
     let pool = st.pools.stats();
     blocking_on_pool(pool.clone(), "folder_stats", move |span| {
         let target = Path::new(&path);
@@ -1556,7 +1593,7 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
         *slot = cancel.clone();
     }
     st.cache_activity.sizes_busy.fetch_add(1, Ordering::Relaxed);
-    let pool = st.pools.background_io();
+    let pool = st.pools.stats();
     pool.spawn(move || {
         struct SizesBusyGuard(Shared);
         impl Drop for SizesBusyGuard {
@@ -1566,6 +1603,7 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
         }
         let _busy_guard = SizesBusyGuard(st.clone());
         // Remembered sizes are shown at once, with no waiting.
+        let mut need_disk_lookup: Vec<String> = Vec::new();
         let mut todo: Vec<String> = Vec::new();
         for name in names {
             if cancel.load(Ordering::Relaxed) {
@@ -1594,10 +1632,7 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
                 if !refresh && cached_stats.complete {
                     continue;
                 }
-            } else if let Some(indexed) = {
-                let ram_hit = st.index.read().folder_stats(&path);
-                ram_hit.or_else(|| disk_index_stats_for(&st, &path, Some(&cancel), None))
-            } {
+            } else if let Some(indexed) = st.index.read().folder_stats(&path) {
                 let now_u64 = now_secs().max(0) as u64;
                 if remember {
                     st.folder_sizes.lock().put(&path, indexed.total_bytes, indexed.files, now_u64);
@@ -1609,20 +1644,40 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
                 if !refresh && indexed.complete {
                     continue;
                 }
+            } else {
+                need_disk_lookup.push(name);
+                continue;
             }
             todo.push(name);
         }
-        // Brief yield so initial listing renders smoothly before measuring uncached subfolders.
-        for _ in 0..3 {
-            if cancel.load(Ordering::Relaxed) {
-                return;
+        if !need_disk_lookup.is_empty() && !cancel.load(Ordering::Relaxed) {
+            let disk_map = disk_index_child_sizes_for(&st, Path::new(&dir), Some(&cancel));
+            let now_u64 = now_secs().max(0) as u64;
+            for name in need_disk_lookup {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let lookup_key = if cfg!(windows) { name.to_ascii_lowercase() } else { name.clone() };
+                if let Some(&(bytes, files)) = disk_map.get(&lookup_key) {
+                    let path = Path::new(&dir).join(&name);
+                    let remember = policy.remember && !cache_off(&st, &path);
+                    if remember {
+                        st.folder_sizes.lock().put(&path, bytes, files, now_u64);
+                    }
+                    let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name: name.clone(), bytes, files, complete: true, cached: true });
+                    if refresh {
+                        todo.push(name);
+                    }
+                } else {
+                    todo.push(name);
+                }
             }
-            std::thread::sleep(std::time::Duration::from_millis(30));
         }
         if on_network(&st, Path::new(&dir)) {
             return;
         }
-        let threads = st.budget.read().index_threads.clamp(1, 2);
+        let budget = st.budget.read().clone();
+        let threads = if budget.background { 1 } else { budget.io_threads.clamp(2, 6) };
         let save = |st: &crate::state::AppState| {
             let bytes = {
                 let mut c = st.folder_sizes.lock();
@@ -1646,9 +1701,13 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
                 save(&st);
                 return;
             }
-            if stats.complete && remember {
-                st.folder_sizes.lock().put(&path, stats.total_bytes, stats.files, now_secs().max(0) as u64);
-                st.mark_cache_write("sizes");
+            if stats.complete && !cache_off(&st, &path) {
+                let now_u64 = now_secs().max(0) as u64;
+                st.folder_stats_cache.lock().put(&path, stats.clone(), now_u64);
+                if remember {
+                    st.folder_sizes.lock().put(&path, stats.total_bytes, stats.files, now_u64);
+                    st.mark_cache_write("sizes");
+                }
             }
             let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name, bytes: stats.total_bytes, files: stats.files, complete: stats.complete, cached: false });
         }

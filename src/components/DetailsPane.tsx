@@ -1081,7 +1081,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     const delay = isBurst ? 20 : 0;
 
     const launchStats = (folderPath: string) => {
-      if (statsFreshEnough && !isManual) return;
+      if (!isManual && ((statsFreshEnough) || statsInFlightFor.current === targetKey)) return;
       statsInFlightFor.current = targetKey;
       if (!memoS) setStatsState({ key: targetKey, data: "loading" });
       void api
