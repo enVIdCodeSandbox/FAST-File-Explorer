@@ -334,11 +334,12 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
     }
     let span = fast_core::activity::begin("command", "list_dir", &path, false);
     let beat = span.beat_handle();
-    let (tx, rx) = tokio::sync::oneshot::channel();
     let cancel_work = cancel.clone();
     let path_work = path.clone();
     let app_work = app.clone();
-    st.pools.active_io().spawn(move || {
+    // Run on blocking runtime threads (not bounded `active_io` shared with search/folder_fill/column_values)
+    // so opening any folder is immediate and never queues behind secondary probes or slow cancelled handles.
+    let worker = tauri::async_runtime::spawn_blocking(move || {
         span.enter();
         let run = || -> CmdResult<Listing> {
             let emit_chunk = |at: &str, entries: Vec<FileEntry>, p: entry::ListProgress| {
@@ -366,10 +367,15 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                     crate::remote::clear_idle_remote(&st, &path_work);
                 }
             }
-            let show_hidden = st.settings.read().general.show_hidden;
-            let meta_caching = st.settings.read().performance.metadata_caching;
-            let ttl_secs = advanced_u64(&st, "cache.tempTtlSecs", 600);
-            let disk_enabled = advanced_bool(&st, "cache.persistentListings", true);
+            let (show_hidden, meta_caching, ttl_secs, disk_enabled) = {
+                let s = st.settings.read();
+                (
+                    s.general.show_hidden,
+                    s.performance.metadata_caching,
+                    s.advanced.get("cache.tempTtlSecs").and_then(|v| v.as_u64()).unwrap_or(600),
+                    s.advanced.get("cache.persistentListings").and_then(|v| v.as_bool()).unwrap_or(true),
+                )
+            };
             let drives = st.drives.read().clone();
             let (source_kind, source_allowed) = cache_source_allowed(&st, &path_work, &drives);
             let remember = meta_caching && source_allowed;
@@ -394,7 +400,8 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                     && source_kind == fast_core::foldercache::SourceKind::Local
                     && !st.stale_index_dirs.lock().contains(&fast_core::foldercache::norm_key(&path_work))
                 {
-                    if let Some(idx_entries) = st.index.read().direct_children(Path::new(&path_work), show_hidden) {
+                    let idx_entries = st.index.read().direct_children(Path::new(&path_work), show_hidden);
+                    if let Some(idx_entries) = idx_entries {
                         let entries = Arc::new(idx_entries);
                         let prio = listing_priority(&st, &path_work, intensity, now_u64 as i64);
                         st.listings.lock().put_with_policy(&path_work, entries.clone(), show_hidden, source_kind, now_u64, false, prio, ram_ok);
@@ -490,11 +497,11 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
             Ok(_) => span.ok(),
             Err(e) => span.fail(e),
         }
-        let _ = tx.send(r);
+        r
     });
     let result = tokio::select! {
         _ = cancel_notify.notified() => Err("Cancelled.".to_string()),
-        res = rx => res.map_err(|_| "Folder listing worker dropped before completing".to_string())?,
+        res = worker => res.map_err(|e| e.to_string())?,
     };
     if let Some(t) = ticket {
         LISTINGS.lock().remove(&t);
@@ -635,10 +642,8 @@ fn gather_frontier_targets(
                 continue;
             }
             let dir_p = Path::new(&dir_str);
-            let known_entries = st
-                .listings
-                .lock()
-                .peek_ram(dir_p)
+            let ram_entries = st.listings.lock().peek_ram(dir_p);
+            let known_entries = ram_entries
                 .or_else(|| {
                     if disk_on {
                         fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &dir_str, show_hidden, ttl_secs, now_u64)
@@ -1150,23 +1155,35 @@ struct FolderStatsProgressEvent {
     stats: FolderStats,
 }
 
-fn disk_index_stats_for(st: &Shared, target: &Path) -> Option<FolderStats> {
-    if cache_off(st, target) {
+fn disk_index_stats_for(
+    st: &Shared,
+    target: &Path,
+    cancel: Option<&AtomicBool>,
+    on_progress: Option<&(dyn Fn() + Sync)>,
+) -> Option<FolderStats> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) || cache_off(st, target) {
         return None;
     }
-    let stale_dirs = st.stale_index_dirs.lock();
-    if !stale_dirs.is_empty() {
-        let key = target.to_string_lossy().to_string();
-        if stale_dirs.iter().any(|d| key.starts_with(d) || d.starts_with(&key)) {
-            return None;
+    let stale_hit = {
+        let stale_dirs = st.stale_index_dirs.lock();
+        if stale_dirs.is_empty() {
+            false
+        } else {
+            let key = target.to_string_lossy().to_string();
+            stale_dirs.iter().any(|d| key.starts_with(d) || d.starts_with(&key))
         }
+    };
+    if stale_hit {
+        return None;
     }
-    drop(stale_dirs);
     let roots = index_roots(st);
     for root in roots {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
         if target.starts_with(&root) || (cfg!(windows) && target.to_string_lossy().to_ascii_lowercase().starts_with(&root.to_string_lossy().to_ascii_lowercase())) {
             let pf = part_file(st, &root);
-            if let Some(stats) = details::stats_from_disk_index(&pf, target) {
+            if let Some(stats) = details::stats_from_disk_index_with(&pf, target, cancel, on_progress) {
                 return Some(stats);
             }
         }
@@ -1197,7 +1214,11 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             if let Some(cached) = st.folder_stats_cache.lock().get(target, now_u64, 1800) {
                 return Ok(cached);
             }
-            if let Some(indexed) = st.index.read().folder_stats(target).or_else(|| disk_index_stats_for(&st, target)) {
+            let beat_top = span.beat_handle();
+            let beat_fn = || beat_top.beat();
+            // Never hold `st.index.read()` across disk index I/O, or writers block every folder list & metric!
+            let ram_indexed = st.index.read().folder_stats(target);
+            if let Some(indexed) = ram_indexed.or_else(|| disk_index_stats_for(&st, target, Some(&cancel), Some(&beat_fn))) {
                 if !cache_off(&st, target) {
                     st.folder_stats_cache.lock().put(target, indexed.clone(), now_u64);
                     st.folder_sizes.lock().put(target, indexed.total_bytes, indexed.files, now_u64);
@@ -1257,13 +1278,16 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             });
             let force = force_live.unwrap_or(false);
             let cached_child = |sub: &Path| -> Option<FolderStats> {
-                if force {
+                if force || cancel.load(Ordering::Relaxed) {
                     return None;
                 }
                 if let Some(hit) = st.folder_stats_cache.lock().get(sub, now_u64, 1800) {
                     return Some(hit);
                 }
-                if let Some(idx_hit) = st.index.read().folder_stats(sub).or_else(|| disk_index_stats_for(&st, sub)) {
+                let beat_fn = || beat.beat();
+                // Drop `st.index.read()` before falling back to FASTIDX2 disk lookup.
+                let ram_hit = st.index.read().folder_stats(sub);
+                if let Some(idx_hit) = ram_hit.or_else(|| disk_index_stats_for(&st, sub, Some(&cancel), Some(&beat_fn))) {
                     if !cache_off(&st, sub) {
                         st.folder_stats_cache.lock().put(sub, idx_hit.clone(), now_u64);
                         st.folder_sizes.lock().put(sub, idx_hit.total_bytes, idx_hit.files, now_u64);
@@ -1370,7 +1394,8 @@ pub async fn multi_selection_stats(
                     continue;
                 }
                 if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
-                    if let Some(disk_hit) = disk_index_stats_for(&st, p) {
+                    let beat_fn = || span.beat();
+                    if let Some(disk_hit) = disk_index_stats_for(&st, p, Some(&cancel), Some(&beat_fn)) {
                         if !cache_off(&st, p) {
                             st.folder_stats_cache.lock().put(p, disk_hit.clone(), now_u64);
                             st.folder_sizes.lock().put(p, disk_hit.total_bytes, disk_hit.files, now_u64);
@@ -1506,6 +1531,9 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
         // Remembered sizes are shown at once, with no waiting.
         let mut todo: Vec<String> = Vec::new();
         for name in names {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let path = Path::new(&dir).join(&name);
             if is_locked(&st, &path.to_string_lossy()) || !bg_ok(&st, &path) {
                 continue;
@@ -1529,7 +1557,10 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
                 if !refresh && cached_stats.complete {
                     continue;
                 }
-            } else if let Some(indexed) = st.index.read().folder_stats(&path).or_else(|| disk_index_stats_for(&st, &path)) {
+            } else if let Some(indexed) = {
+                let ram_hit = st.index.read().folder_stats(&path);
+                ram_hit.or_else(|| disk_index_stats_for(&st, &path, Some(&cancel), None))
+            } {
                 let now_u64 = now_secs().max(0) as u64;
                 if remember {
                     st.folder_sizes.lock().put(&path, indexed.total_bytes, indexed.files, now_u64);
@@ -4828,12 +4859,16 @@ pub async fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Se
         }
         apply_budget(&app, &st);
         apply_transfer_limits(&st);
+        let (perf_snap, settings_snap, keep_bg) = {
+            let s = st.settings.read();
+            (s.performance.clone(), s.clone(), s.performance.keep_running_in_background)
+        };
         #[cfg(desktop)]
-        crate::tray::sync_tray(&app, st.settings.read().performance.keep_running_in_background);
-        let rendering = fast_core::rendering::status(&st.settings.read().performance, &st.budget.read());
+        crate::tray::sync_tray(&app, keep_bg);
+        let rendering = fast_core::rendering::status(&perf_snap, &st.budget.read());
         let _ = app.emit("rendering-changed", rendering);
         // Other windows (a detached Settings window, tabs in their own windows) follow.
-        let _ = app.emit("settings-changed", st.settings.read().clone());
+        let _ = app.emit("settings-changed", settings_snap);
         if old_thumb_bg != new_thumb_bg {
             st.thumb_bg_gen.fetch_add(1, Ordering::Relaxed);
             st.thumb_bg_wake.notify_one();
