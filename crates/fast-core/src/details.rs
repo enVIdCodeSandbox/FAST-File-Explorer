@@ -314,7 +314,7 @@ pub fn multi_selection_stats(
                         } else if let Some(cached) = cached_stats.get(p) {
                             (Some(cached.clone()), true)
                         } else if measure_uncached {
-                            (Some(folder_stats(p, 2, cancel)), false)
+                            (Some(folder_stats(p, 1, cancel)), false)
                         } else if let Some(hint) = size_hints.get(p) {
                             (
                                 Some(FolderStats {
@@ -335,7 +335,7 @@ pub fn multi_selection_stats(
                             (None, false)
                         }
                     } else {
-                        (Some(folder_stats(p, 2, cancel)), false)
+                        (Some(folder_stats(p, 1, cancel)), false)
                     };
                     Some(Item::Dir {
                         path: p_str,
@@ -761,8 +761,9 @@ fn walk_folder_stats(
     let mut files_here = 0u64;
     let mut bytes_here = 0u64;
     let child_depth = depth + 1;
-    let Ok(any) = crate::entry::scan_dir_stats(
+    let any = match crate::entry::scan_dir_stats(
         dir,
+        cancel,
         &mut |name, is_symlink| {
             folders_here += 1;
             if !is_symlink {
@@ -803,8 +804,14 @@ fn walk_folder_stats(
             }
             acc.push_largest(size, &mut full_path);
         },
-    ) else {
-        return (acc, false);
+    ) {
+        Ok(any) => any,
+        Err(_) => {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                acc.cancelled = true;
+            }
+            return (acc, false);
+        }
     };
     if let Some(p) = progress {
         let live_depth = if files_here > 0 || folders_here > 0 { child_depth } else { 0 };
@@ -945,8 +952,9 @@ pub fn folder_stats_live(
     let mut folders_here = 0u64;
     let mut files_here = 0u64;
     let mut bytes_here = 0u64;
-    let Ok(_) = crate::entry::scan_dir_stats(
+    match crate::entry::scan_dir_stats(
         path,
+        cancel,
         &mut |name, is_symlink| {
             folders_here += 1;
             if !is_symlink {
@@ -987,8 +995,14 @@ pub fn folder_stats_live(
             }
             acc.push_largest(size, &mut full_path);
         },
-    ) else {
-        return finalize_stats_accum(acc);
+    ) {
+        Ok(_) => {}
+        Err(_) => {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                acc.cancelled = true;
+            }
+            return finalize_stats_accum(acc);
+        }
     };
 
     if let Some(p) = progress {

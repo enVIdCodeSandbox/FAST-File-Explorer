@@ -1086,20 +1086,24 @@ fn sample_hardware(g: &mut SamplerState, now: Instant, dt: f64) -> CmdResult<Har
     if do_slow {
         hw.cached_threads = process_threads();
         hw.cached_handles = process_handles();
-        let disks = hw.disks.get_or_insert_with(Disks::new_with_refreshed_list);
-        disks.refresh(true);
-        hw.cached_disks = disks
-            .iter()
-            .map(|d| DiskVolumeMetric {
-                name: d.name().to_string_lossy().into_owned(),
-                mount: d.mount_point().to_string_lossy().into_owned(),
-                fs: d.file_system().to_string_lossy().into_owned(),
-                kind: format!("{:?}", d.kind()),
-                total_bytes: d.total_space(),
-                available_bytes: d.available_space(),
-                read_only: d.is_read_only(),
-            })
-            .collect();
+        // Keep slow hardware/disk probes off the critical sampler lock when previously sampled within 6s.
+        let disk_due = hw.disks.is_none() || hw.last_slow_refresh.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(6));
+        if disk_due {
+            let disks = hw.disks.get_or_insert_with(Disks::new_with_refreshed_list);
+            disks.refresh(false);
+            hw.cached_disks = disks
+                .iter()
+                .map(|d| DiskVolumeMetric {
+                    name: d.name().to_string_lossy().into_owned(),
+                    mount: d.mount_point().to_string_lossy().into_owned(),
+                    fs: d.file_system().to_string_lossy().into_owned(),
+                    kind: format!("{:?}", d.kind()),
+                    total_bytes: d.total_space(),
+                    available_bytes: d.available_space(),
+                    read_only: d.is_read_only(),
+                })
+                .collect();
+        }
 
         #[cfg(unix)]
         {

@@ -223,14 +223,20 @@ pub struct DirChunk {
     pub restart: bool,
 }
 
-static LISTINGS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>> =
+struct ListingHandle {
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+static LISTINGS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<u64, ListingHandle>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// Stop a folder listing that is no longer wanted (the person went elsewhere).
 #[tauri::command]
 pub fn list_dir_cancel(ticket: u64) {
-    if let Some(flag) = LISTINGS.lock().get(&ticket) {
-        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(handle) = LISTINGS.lock().get(&ticket) {
+        handle.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        handle.notify.notify_waiters();
     }
 }
 
@@ -322,152 +328,174 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
     let op = fast_core::telemetry::begin("list_dir", || path.clone());
     let st = state.inner().clone();
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_notify = Arc::new(tokio::sync::Notify::new());
     if let Some(t) = ticket {
-        LISTINGS.lock().insert(t, cancel.clone());
+        LISTINGS.lock().insert(t, ListingHandle { cancel: cancel.clone(), notify: cancel_notify.clone() });
     }
-    let result = blocking(move || {
-        let emit_chunk = |at: &str, entries: Vec<FileEntry>, p: entry::ListProgress| {
-            if let Some(t) = ticket {
-                if !entries.is_empty() || p.restart || p.total > 0 {
-                    let _ = app.emit("dir-chunk", DirChunk { ticket: t, path: at.to_string(), entries, done: p.done, total: p.total, restart: p.restart });
+    let span = fast_core::activity::begin("command", "list_dir", &path, false);
+    let beat = span.beat_handle();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let cancel_work = cancel.clone();
+    let path_work = path.clone();
+    let app_work = app.clone();
+    st.pools.active_io().spawn(move || {
+        span.enter();
+        let run = || -> CmdResult<Listing> {
+            let emit_chunk = |at: &str, entries: Vec<FileEntry>, p: entry::ListProgress| {
+                beat.beat();
+                if let Some(t) = ticket {
+                    if !entries.is_empty() || p.restart || p.total > 0 {
+                        let _ = app_work.emit("dir-chunk", DirChunk { ticket: t, path: at.to_string(), entries, done: p.done, total: p.total, restart: p.restart });
+                    }
                 }
-            }
-        };
-        if fast_core::browse::is_loc(&path) {
-            return crate::remote::archive_list(&st, &path);
-        }
-        guard(&st, &path)?;
-        if force_refresh {
-            let k = fast_core::foldercache::norm_key(&path);
-            st.stale_index_dirs.lock().insert(k);
-            st.listings.lock().invalidate(Path::new(&path));
-            st.folder_sizes.lock().invalidate(Path::new(&path));
-            st.folder_stats_cache.lock().invalidate_affecting(Path::new(&path));
-            if fast_core::remote::is_remote(&path) {
-                crate::remote::clear_idle_remote(&st, &path);
-            }
-        }
-        let show_hidden = st.settings.read().general.show_hidden;
-        let meta_caching = st.settings.read().performance.metadata_caching;
-        let ttl_secs = advanced_u64(&st, "cache.tempTtlSecs", 600);
-        let disk_enabled = advanced_bool(&st, "cache.persistentListings", true);
-        let drives = st.drives.read().clone();
-        let (source_kind, source_allowed) = cache_source_allowed(&st, &path, &drives);
-        let remember = meta_caching && source_allowed;
-        let now_u64 = now_secs().max(0) as u64;
-        *ACTIVE_DIR.lock() = Some(path.clone());
-        let ram_ok = allow_listing_ram(&st, &path);
-
-        if remember && !force_refresh {
-            let intensity = st.budget.read().intensity;
-            let mut hit = st.listings.lock().get_ram(Path::new(&path), show_hidden, now_u64);
-            if hit.is_none() && disk_enabled {
-                if let Some((disk_entries, src, saved_at, fresh)) =
-                    fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &path, show_hidden, ttl_secs, now_u64)
-                {
-                    let prio = listing_priority(&st, &path, intensity, now_u64 as i64);
-                    st.listings.lock().put_with_policy(&path, disk_entries.clone(), show_hidden, src, saved_at, false, prio, ram_ok);
-                    st.mark_cache_write("listings");
-                    hit = Some((disk_entries, fresh));
-                }
-            }
-            if hit.is_none()
-                && source_kind == fast_core::foldercache::SourceKind::Local
-                && !st.stale_index_dirs.lock().contains(&fast_core::foldercache::norm_key(&path))
-            {
-                if let Some(idx_entries) = st.index.read().direct_children(Path::new(&path), show_hidden) {
-                    let entries = Arc::new(idx_entries);
-                    let prio = listing_priority(&st, &path, intensity, now_u64 as i64);
-                    st.listings.lock().put_with_policy(&path, entries.clone(), show_hidden, source_kind, now_u64, false, prio, ram_ok);
-                    st.mark_cache_write("listings");
-                    hit = Some((entries, false));
-                }
-            }
-            if let Some((entries, fresh)) = hit {
-                let is_remote_src = fast_core::remote::is_remote(&path);
-                let skip_reval = source_kind != fast_core::foldercache::SourceKind::Local && fresh;
-                // Revalidate in background unless it's a fresh network/remote/mobile cache hit within TTL.
-                if !skip_reval {
-                    let (st2, path2, shown) = (st.clone(), path.clone(), entries.clone());
-                    st.pools.background_io().spawn(move || {
-                        let fresh_res: Option<Vec<FileEntry>> = if is_remote_src {
-                            crate::remote::list(&st2, &path2).ok().map(|l| (*l.entries).clone())
-                        } else {
-                            let p2 = PathBuf::from(&path2);
-                            entry::list_dir(&p2, show_hidden).ok()
-                        };
-                        let Some(fresh_vec) = fresh_res else {
-                            if !is_remote_src {
-                                st2.listings.lock().invalidate(Path::new(&path2));
-                            }
-                            return;
-                        };
-                        let fresh_arc = Arc::new(fresh_vec);
-                        if !is_remote_src {
-                            st2.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&path2));
-                        }
-                        if entry::fingerprint(&fresh_arc) != entry::fingerprint(&shown) {
-                            let now2 = now_secs().max(0) as u64;
-                            let prio = listing_priority(&st2, &path2, st2.budget.read().intensity, now2 as i64);
-                            let ram_ok2 = allow_listing_ram(&st2, &path2);
-                            st2.listings.lock().put_with_policy(&path2, fresh_arc.clone(), show_hidden, source_kind, now2, true, prio, ram_ok2);
-                            schedule_folder_cache_flush(&st2);
-                            if !is_remote_src {
-                                note_index_change(&st2, &[PathBuf::from(&path2)]);
-                            }
-                            let _ = app.emit("dir-updated", listing_str(&path2, fresh_arc, false));
-                        }
-                    });
-                }
-                return Ok(listing_str(&path, entries, true));
-            }
-        }
-
-        if fast_core::remote::is_remote(&path) {
-            let res = if ticket.is_some() {
-                crate::remote::list_streaming(&st, &path, &cancel, &mut |e, p| emit_chunk(&path, e, p))?
-            } else {
-                crate::remote::list(&st, &path)?
             };
+            if cancel_work.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Cancelled.".to_string());
+            }
+            if fast_core::browse::is_loc(&path_work) {
+                return crate::remote::archive_list(&st, &path_work);
+            }
+            guard(&st, &path_work)?;
+            if force_refresh {
+                let k = fast_core::foldercache::norm_key(&path_work);
+                st.stale_index_dirs.lock().insert(k);
+                st.listings.lock().invalidate(Path::new(&path_work));
+                st.folder_sizes.lock().invalidate(Path::new(&path_work));
+                st.folder_stats_cache.lock().invalidate_affecting(Path::new(&path_work));
+                if fast_core::remote::is_remote(&path_work) {
+                    crate::remote::clear_idle_remote(&st, &path_work);
+                }
+            }
+            let show_hidden = st.settings.read().general.show_hidden;
+            let meta_caching = st.settings.read().performance.metadata_caching;
+            let ttl_secs = advanced_u64(&st, "cache.tempTtlSecs", 600);
+            let disk_enabled = advanced_bool(&st, "cache.persistentListings", true);
+            let drives = st.drives.read().clone();
+            let (source_kind, source_allowed) = cache_source_allowed(&st, &path_work, &drives);
+            let remember = meta_caching && source_allowed;
+            let now_u64 = now_secs().max(0) as u64;
+            *ACTIVE_DIR.lock() = Some(path_work.clone());
+            let ram_ok = allow_listing_ram(&st, &path_work);
+
+            if remember && !force_refresh {
+                let intensity = st.budget.read().intensity;
+                let mut hit = st.listings.lock().get_ram(Path::new(&path_work), show_hidden, now_u64);
+                if hit.is_none() && disk_enabled {
+                    if let Some((disk_entries, src, saved_at, fresh)) =
+                        fast_core::foldercache::read_disk_entry(&st.paths.folder_cache, &path_work, show_hidden, ttl_secs, now_u64)
+                    {
+                        let prio = listing_priority(&st, &path_work, intensity, now_u64 as i64);
+                        st.listings.lock().put_with_policy(&path_work, disk_entries.clone(), show_hidden, src, saved_at, false, prio, ram_ok);
+                        st.mark_cache_write("listings");
+                        hit = Some((disk_entries, fresh));
+                    }
+                }
+                if hit.is_none()
+                    && source_kind == fast_core::foldercache::SourceKind::Local
+                    && !st.stale_index_dirs.lock().contains(&fast_core::foldercache::norm_key(&path_work))
+                {
+                    if let Some(idx_entries) = st.index.read().direct_children(Path::new(&path_work), show_hidden) {
+                        let entries = Arc::new(idx_entries);
+                        let prio = listing_priority(&st, &path_work, intensity, now_u64 as i64);
+                        st.listings.lock().put_with_policy(&path_work, entries.clone(), show_hidden, source_kind, now_u64, false, prio, ram_ok);
+                        st.mark_cache_write("listings");
+                        hit = Some((entries, false));
+                    }
+                }
+                if let Some((entries, fresh)) = hit {
+                    let is_remote_src = fast_core::remote::is_remote(&path_work);
+                    let skip_reval = source_kind != fast_core::foldercache::SourceKind::Local && fresh;
+                    if !skip_reval {
+                        let (st2, path2, shown, app2) = (st.clone(), path_work.clone(), entries.clone(), app_work.clone());
+                        st.pools.background_io().spawn(move || {
+                            let fresh_res: Option<Vec<FileEntry>> = if is_remote_src {
+                                crate::remote::list(&st2, &path2).ok().map(|l| (*l.entries).clone())
+                            } else {
+                                let p2 = PathBuf::from(&path2);
+                                entry::list_dir(&p2, show_hidden).ok()
+                            };
+                            let Some(fresh_vec) = fresh_res else {
+                                if !is_remote_src {
+                                    st2.listings.lock().invalidate(Path::new(&path2));
+                                }
+                                return;
+                            };
+                            let fresh_arc = Arc::new(fresh_vec);
+                            if !is_remote_src {
+                                st2.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&path2));
+                            }
+                            if entry::fingerprint(&fresh_arc) != entry::fingerprint(&shown) {
+                                let now2 = now_secs().max(0) as u64;
+                                let prio = listing_priority(&st2, &path2, st2.budget.read().intensity, now2 as i64);
+                                let ram_ok2 = allow_listing_ram(&st2, &path2);
+                                st2.listings.lock().put_with_policy(&path2, fresh_arc.clone(), show_hidden, source_kind, now2, true, prio, ram_ok2);
+                                schedule_folder_cache_flush(&st2);
+                                if !is_remote_src {
+                                    note_index_change(&st2, &[PathBuf::from(&path2)]);
+                                }
+                                let _ = app2.emit("dir-updated", listing_str(&path2, fresh_arc, false));
+                            }
+                        });
+                    }
+                    return Ok(listing_str(&path_work, entries, true));
+                }
+            }
+
+            if fast_core::remote::is_remote(&path_work) {
+                let res = if ticket.is_some() {
+                    crate::remote::list_streaming(&st, &path_work, &cancel_work, &mut |e, p| emit_chunk(&path_work, e, p))?
+                } else {
+                    crate::remote::list(&st, &path_work)?
+                };
+                if remember {
+                    let prio = listing_priority(&st, &path_work, st.budget.read().intensity, now_u64 as i64);
+                    st.listings.lock().put_with_policy(&path_work, res.entries.clone(), show_hidden, source_kind, now_u64, true, prio, ram_ok);
+                    schedule_folder_cache_flush(&st);
+                }
+                return Ok(res);
+            }
+
+            let p = PathBuf::from(&path_work);
+            let streamed = ticket.is_some();
+            let entries = if streamed {
+                let at = p.to_string_lossy().into_owned();
+                let (batch_max, io_threads) = {
+                    let b = st.budget.read();
+                    (b.dir_batch_max, b.io_threads)
+                };
+                let par_threshold = if io_threads >= 8 { 128 } else { 512 };
+                entry::list_dir_streaming_with(&p, show_hidden, &cancel_work, batch_max, par_threshold, &mut |e, pr| {
+                    emit_chunk(&at, e.to_vec(), pr)
+                })
+                .map_err(err)?
+            } else {
+                entry::list_dir(&p, show_hidden).map_err(err)?
+            };
+            let entries = Arc::new(entries);
+            st.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&path_work));
             if remember {
-                let prio = listing_priority(&st, &path, st.budget.read().intensity, now_u64 as i64);
-                st.listings.lock().put_with_policy(&path, res.entries.clone(), show_hidden, source_kind, now_u64, true, prio, ram_ok);
+                let prio = listing_priority(&st, &path_work, st.budget.read().intensity, now_u64 as i64);
+                st.listings.lock().put_with_policy(&path_work, entries.clone(), show_hidden, source_kind, now_u64, true, prio, ram_ok);
                 schedule_folder_cache_flush(&st);
             }
-            return Ok(res);
-        }
-
-        let p = PathBuf::from(&path);
-        let streamed = ticket.is_some();
-        let entries = if streamed {
-            let at = p.to_string_lossy().into_owned();
-            let (batch_max, io_threads) = {
-                let b = st.budget.read();
-                (b.dir_batch_max, b.io_threads)
-            };
-            let par_threshold = if io_threads >= 8 { 128 } else { 512 };
-            entry::list_dir_streaming_with(&p, show_hidden, &cancel, batch_max, par_threshold, &mut |e, pr| {
-                emit_chunk(&at, e.to_vec(), pr)
-            })
-            .map_err(err)?
-        } else {
-            entry::list_dir(&p, show_hidden).map_err(err)?
+            if streamed && entries.len() > 25_000 {
+                let mut l = listing(&p, Arc::new(Vec::new()), false);
+                l.streamed = true;
+                return Ok(l);
+            }
+            Ok(listing(&p, entries, false))
         };
-        let entries = Arc::new(entries);
-        st.stale_index_dirs.lock().remove(&fast_core::foldercache::norm_key(&path));
-        if remember {
-            let prio = listing_priority(&st, &path, st.budget.read().intensity, now_u64 as i64);
-            st.listings.lock().put_with_policy(&path, entries.clone(), show_hidden, source_kind, now_u64, true, prio, ram_ok);
-            schedule_folder_cache_flush(&st);
+        let r = run();
+        match &r {
+            Ok(_) => span.ok(),
+            Err(e) => span.fail(e),
         }
-        if streamed && entries.len() > 25_000 {
-            let mut l = listing(&p, Arc::new(Vec::new()), false);
-            l.streamed = true;
-            return Ok(l);
-        }
-        Ok(listing(&p, entries, false))
-    })
-    .await;
+        let _ = tx.send(r);
+    });
+    let result = tokio::select! {
+        _ = cancel_notify.notified() => Err("Cancelled.".to_string()),
+        res = rx => res.map_err(|_| "Folder listing worker dropped before completing".to_string())?,
+    };
     if let Some(t) = ticket {
         LISTINGS.lock().remove(&t);
     }
@@ -1285,21 +1313,31 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
     .await
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct MultiStatsUpdatedEvent {
+    key: String,
+    stats: details::MultiStats,
+}
+
 #[tauri::command]
 pub async fn multi_selection_stats(
+    app: AppHandle,
     state: State<'_, Shared>,
     paths: Vec<String>,
     measure_folders: bool,
     force_live: Option<bool>,
 ) -> CmdResult<details::MultiStats> {
     let st = state.inner().clone();
-    // Cancel any previous selection stats burst immediately so rapid marquee/arrow selection stays lag-free.
+    // Cancel any previous background multi-selection walk immediately so rapid selection changes stay instant.
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = st.multi_stats_cancel.lock();
         slot.store(true, Ordering::Relaxed);
         *slot = cancel.clone();
     }
+    let force = force_live.unwrap_or(false);
+    let raw_key = paths.join("\n");
     let pool = st.pools.stats();
     blocking_on_pool(pool.clone(), "multi_selection_stats", move |span| {
         span.beat();
@@ -1312,7 +1350,8 @@ pub async fn multi_selection_stats(
                 .collect::<std::collections::HashMap<_, _>>()
         };
         let now_u64 = now_secs().max(0) as u64;
-        let cached_stats = if !force_live.unwrap_or(false) {
+        let index = st.index.read().clone();
+        let mut cached_stats = if !force {
             let cache = st.folder_stats_cache.lock();
             pbufs
                 .iter()
@@ -1321,17 +1360,96 @@ pub async fn multi_selection_stats(
         } else {
             std::collections::HashMap::new()
         };
-        let index = st.index.read().clone();
-        Ok(details::multi_selection_stats(
+        if !force {
+            // Also consult persisted FASTIDX2 drive indexes so uncached folders in RAM return instantaneously.
+            for p in &pbufs {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if cached_stats.contains_key(p) || index.folder_stats(p).is_some() {
+                    continue;
+                }
+                if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+                    if let Some(disk_hit) = disk_index_stats_for(&st, p) {
+                        if !cache_off(&st, p) {
+                            st.folder_stats_cache.lock().put(p, disk_hit.clone(), now_u64);
+                            st.folder_sizes.lock().put(p, disk_hit.total_bytes, disk_hit.files, now_u64);
+                        }
+                        cached_stats.insert(p.clone(), disk_hit);
+                    }
+                }
+            }
+        }
+        // Fast phase: never block on recursive folder walks during interactive selection!
+        // Return direct file stats + indexed/disk-indexed/cached folders within milliseconds,
+        // and measure any remaining uncached folders asynchronously in the background if requested.
+        let quick = details::multi_selection_stats(
             &pbufs,
             &index,
             &hints,
             &cached_stats,
-            measure_folders,
-            force_live.unwrap_or(false),
+            force,
+            force,
             &pool,
             Some(&cancel),
-        ))
+        );
+        if measure_folders && !force && !quick.complete && !cancel.load(Ordering::Relaxed) {
+            let st_bg = st.clone();
+            let app_bg = app.clone();
+            let cancel_bg = cancel.clone();
+            let pbufs_bg = pbufs;
+            let index_bg = index;
+            let hints_bg = hints;
+            let mut cached_bg = cached_stats;
+            let pool_bg = pool.clone();
+            pool.spawn(move || {
+                let bg_span = fast_core::activity::begin("command", "multi_selection_stats_bg", "", false);
+                bg_span.enter();
+                let beat_bg = bg_span.beat_handle();
+                if cancel_bg.load(Ordering::Relaxed) {
+                    bg_span.ok();
+                    return;
+                }
+                let budget = st_bg.budget.read().clone();
+                let threads = if budget.background { 1 } else { budget.io_threads.clamp(2, 4) };
+                for p in &pbufs_bg {
+                    if cancel_bg.load(Ordering::Relaxed) {
+                        bg_span.ok();
+                        return;
+                    }
+                    if index_bg.folder_stats(p).is_some() || cached_bg.contains_key(p) {
+                        continue;
+                    }
+                    if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+                        beat_bg.beat();
+                        let s = details::folder_stats(p, threads, Some(&cancel_bg));
+                        if s.complete && !cache_off(&st_bg, p) {
+                            let now2 = now_secs().max(0) as u64;
+                            st_bg.folder_stats_cache.lock().put(p, s.clone(), now2);
+                            st_bg.folder_sizes.lock().put(p, s.total_bytes, s.files, now2);
+                        }
+                        cached_bg.insert(p.clone(), s);
+                    }
+                }
+                if !cancel_bg.load(Ordering::Relaxed) {
+                    let final_stats = details::multi_selection_stats(
+                        &pbufs_bg,
+                        &index_bg,
+                        &hints_bg,
+                        &cached_bg,
+                        false,
+                        false,
+                        &pool_bg,
+                        Some(&cancel_bg),
+                    );
+                    if !cancel_bg.load(Ordering::Relaxed) {
+                        let _ = app_bg.emit("multi-stats-updated", MultiStatsUpdatedEvent { key: raw_key, stats: final_stats });
+                    }
+                }
+                bg_span.ok();
+            });
+        }
+        Ok(quick)
     })
     .await
 }
@@ -2480,7 +2598,8 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
         return;
     }
     fast_core::proc::lower_thread_priority();
-    *st.drives.write() = drives::list_drives();
+    let refreshed_drives = drives::list_drives();
+    *st.drives.write() = refreshed_drives;
     let roots = index_roots(st);
     // A drive that went away takes its index with it.
     {
@@ -2719,7 +2838,8 @@ fn load_saved_index(app: &AppHandle, st: &Shared) {
     if let Some(dir) = st.paths.index.parent() {
         let _ = std::fs::remove_file(dir.join("index.bin"));
     }
-    *st.drives.write() = drives::list_drives();
+    let refreshed_drives = drives::list_drives();
+    *st.drives.write() = refreshed_drives;
     let roots = index_roots(st);
     let existing_meta = read_index_meta(st);
     for root in &roots {
@@ -6475,7 +6595,8 @@ pub async fn network_map(app: AppHandle, state: State<'_, Shared>, remote: Strin
             let password = password.unwrap_or_default();
             let args = fast_core::drives::net_use_connect(Some(&target), &remote, user.as_deref().map(|u| (u, password.as_str())));
             run_net(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
-            *st.drives.write() = fast_core::drives::list_drives();
+            let refreshed_drives = fast_core::drives::list_drives();
+            *st.drives.write() = refreshed_drives;
             Ok(())
         })
         .await?;
@@ -6512,7 +6633,8 @@ pub async fn network_map(app: AppHandle, state: State<'_, Shared>, remote: Strin
                     .and_then(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.to_string_lossy().contains(&format!("server={host}"))))
                     .map(|p| p.to_string_lossy().into_owned())
             };
-            *st.drives.write() = fast_core::drives::list_drives();
+            let refreshed_drives = fast_core::drives::list_drives();
+            *st.drives.write() = refreshed_drives;
             Ok(open)
         })
         .await?;
@@ -6539,7 +6661,8 @@ pub async fn network_disconnect(app: AppHandle, state: State<'_, Shared>, mount:
                 run_tool("umount", &[&mount])?;
             }
         }
-        *st.drives.write() = fast_core::drives::list_drives();
+        let refreshed_drives = fast_core::drives::list_drives();
+        *st.drives.write() = refreshed_drives;
         Ok(())
     })
     .await?;
@@ -6568,7 +6691,8 @@ pub async fn network_relogin(app: AppHandle, state: State<'_, Shared>, mounts: V
         let results = blocking(move || {
             let known = st.drives.read().clone();
             let results = fast_core::drives::relogin(&known, &mounts, &user, &password, &|m| fast_core::busy::is_busy(Path::new(m)), &mut |args| run_net(&args.iter().map(String::as_str).collect::<Vec<_>>()));
-            *st.drives.write() = fast_core::drives::list_drives();
+            let refreshed_drives = fast_core::drives::list_drives();
+            *st.drives.write() = refreshed_drives;
             Ok(results)
         })
         .await?;
@@ -6625,7 +6749,8 @@ pub async fn drive_eject(app: AppHandle, state: State<'_, Shared>, mount: String
                 run_tool("umount", &[&mount]).map_err(|e| format!("Could not remove the drive: {e}"))?;
             }
         }
-        *st.drives.write() = fast_core::drives::list_drives();
+        let refreshed_drives = fast_core::drives::list_drives();
+        *st.drives.write() = refreshed_drives;
         Ok(())
     })
     .await?;

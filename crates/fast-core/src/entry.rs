@@ -79,9 +79,14 @@ pub fn count_dir(path: &Path) -> Result<u64> {
 /// Returns `Ok(any_child_seen)` so callers know whether `path` is empty without another syscall.
 pub(crate) fn scan_dir_stats(
     path: &Path,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
     on_dir: &mut dyn FnMut(String, bool),
     on_file: &mut dyn FnMut(&str, u64, Option<i64>, &mut dyn FnMut() -> String),
 ) -> Result<bool> {
+    use std::sync::atomic::Ordering;
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(CoreError::Invalid("Cancelled.".into()));
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Storage::FileSystem::{
@@ -93,7 +98,12 @@ pub(crate) fn scan_dir_stats(
         let _guard = FindCloseGuard(handle);
         let mut any = false;
         let mut ext_stack = [0u8; 32];
+        let mut ticks = 0u32;
         loop {
+            ticks = ticks.wrapping_add(1);
+            if ticks & 31 == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(CoreError::Invalid("Cancelled.".into()));
+            }
             if !utf16_name_is_dot_or_dotdot(&data.cFileName) {
                 any = true;
                 let attrs = data.dwFileAttributes;
@@ -138,7 +148,12 @@ pub(crate) fn scan_dir_stats(
         let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
         let mut any = false;
         let mut ext_stack = [0u8; 32];
+        let mut ticks = 0u32;
         for e in rd.filter_map(|e| e.ok()) {
+            ticks = ticks.wrapping_add(1);
+            if ticks & 31 == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(CoreError::Invalid("Cancelled.".into()));
+            }
             let Ok(ft) = e.file_type() else { continue };
             any = true;
             if ft.is_dir() {
