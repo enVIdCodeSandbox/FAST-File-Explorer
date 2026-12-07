@@ -95,7 +95,7 @@ function saveColumnSet(set: ColumnSet) {
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 
-export const GROUP_COLORS = ["#4cc2ff", "#6ccb5f", "#ffb347", "#ff7b72", "#c38fff", "#f778ba", "#9aa0a6"];
+export const GROUP_COLORS = ["#4cc2ff", "#6ccb5f", "#ffb347", "#ff7b72", "#c38fff", "#f778ba", "#3ec7b0", "#9aa0a6"];
 
 /** A column's id (see util/columns.ts): the folder can be ordered by any column it shows. */
 export type SortKey = string;
@@ -368,7 +368,7 @@ interface State {
   closedTabs: { tab: Tab; index: number }[];
   /** Bring back the tab closed last (Ctrl+Shift+T), with its history. */
   reopenTab: () => void;
-  moveTab: (id: string, index: number) => void;
+  moveTab: (id: string, index: number, groupId?: string | null) => void;
   moveGroup: (groupId: string, index: number) => void;
   /** Move a tab into its own new window (at a screen position). */
   detachTab: (id: string, x?: number, y?: number) => Promise<void>;
@@ -378,8 +378,12 @@ interface State {
   duplicateTab: (id: string) => void;
   activate: (id: string) => void;
   groupTab: (tabId: string, groupId: string | null) => void;
-  newGroupFromTab: (tabId: string) => void;
+  newGroupFromTab: (tabId: string) => string | null;
   updateGroup: (id: string, patch: Partial<TabGroup>) => void;
+  toggleGroupCollapsed: (id: string) => void;
+  newTabInGroup: (groupId: string) => void;
+  ungroupAll: (id: string) => void;
+  closeGroup: (id: string) => void;
   updateSettings: (mutate: (s: Settings) => void) => void;
   /** With "Save changes automatically" off: changes are applied here but not yet saved. */
   /** How far the next search reaches, once the person chose (shortcut or the search box); null = the setting decides. */
@@ -939,10 +943,20 @@ export const useStore = create<State>((set, get) => ({
     const start = s.settings?.general.startPage === "thisPc" ? THIS_PC : HOME;
     const max = adv<number>(s.settings, "tabs.max");
     if (max > 0 && s.tabs.length >= max) return s.showToast(`The tab limit is ${max}. Change it in Settings > Advanced.`);
-    const tab = makeTab(location ?? start, opts?.groupId ?? null);
-    const after = adv<string>(s.settings, "tabs.newPosition") === "afterCurrent" ? s.tabs.findIndex((t) => t.id === s.activeTab) : -1;
-    const tabs = after >= 0 ? [...s.tabs.slice(0, after + 1), tab, ...s.tabs.slice(after + 1)] : [...s.tabs, tab];
-    set({ tabs, ...(opts?.background ? {} : { activeTab: tab.id, selection: [] }) });
+    const gid = opts?.groupId ?? null;
+    const tab = makeTab(location ?? start, gid);
+    let tabs: Tab[];
+    if (gid) {
+      let lastInGroup = -1;
+      for (let i = 0; i < s.tabs.length; i++) if (s.tabs[i].groupId === gid) lastInGroup = i;
+      const at = lastInGroup >= 0 ? lastInGroup + 1 : s.tabs.length;
+      tabs = [...s.tabs.slice(0, at), tab, ...s.tabs.slice(at)];
+    } else {
+      const after = adv<string>(s.settings, "tabs.newPosition") === "afterCurrent" ? s.tabs.findIndex((t) => t.id === s.activeTab) : -1;
+      tabs = after >= 0 ? [...s.tabs.slice(0, after + 1), tab, ...s.tabs.slice(after + 1)] : [...s.tabs, tab];
+    }
+    const groups = gid ? s.groups.map((g) => (g.id === gid ? { ...g, collapsed: false } : g)) : s.groups;
+    set({ tabs, groups, ...(opts?.background ? {} : { activeTab: tab.id, selection: [] }) });
     if (location && !isAppLocation(location)) get().addRecent(location, true);
     persist();
   },
@@ -994,14 +1008,32 @@ export const useStore = create<State>((set, get) => ({
     persist();
   },
 
-  /** Put a tab at `index` (counted among the tabs without it). */
-  moveTab: (id, index) => {
+  /** Put a tab at `index` (counted among the tabs without it), optionally changing its group. */
+  moveTab: (id, index, groupId) => {
     const { tabs } = get();
-    const tab = tabs.find((t) => t.id === id);
-    if (!tab) return;
+    const found = tabs.find((t) => t.id === id);
+    if (!found) return;
+    const tab = groupId === undefined ? found : { ...found, groupId };
     const rest = tabs.filter((t) => t.id !== id);
     rest.splice(Math.max(0, Math.min(rest.length, index)), 0, tab);
-    set({ tabs: rest });
+    if (groupId !== undefined && groupId !== null) {
+      // Keep members of the target group contiguous like Chrome tab groups.
+      const ordered: Tab[] = [];
+      const placed = new Set<string>();
+      for (const t of rest) {
+        if (placed.has(t.id)) continue;
+        if (t.groupId) {
+          for (const m of rest) if (m.groupId === t.groupId) (ordered.push(m), placed.add(m.id));
+        } else {
+          ordered.push(t);
+          placed.add(t.id);
+        }
+      }
+      set({ tabs: ordered });
+    } else {
+      set({ tabs: rest });
+    }
+    pruneGroups();
     persist();
   },
 
@@ -1054,7 +1086,15 @@ export const useStore = create<State>((set, get) => ({
   },
 
   activate: (id) => {
-    if (get().activeTab !== id) set({ activeTab: id, selection: [] });
+    const { tabs, groups, activeTab } = get();
+    const target = tabs.find((t) => t.id === id);
+    const expandGroup = target?.groupId && groups.some((g) => g.id === target.groupId && g.collapsed);
+    if (activeTab !== id || expandGroup) {
+      set({
+        ...(activeTab !== id ? { activeTab: id, selection: [] } : {}),
+        ...(expandGroup ? { groups: groups.map((g) => (g.id === target!.groupId ? { ...g, collapsed: false } : g)) } : {}),
+      });
+    }
     persist();
   },
 
@@ -1080,7 +1120,7 @@ export const useStore = create<State>((set, get) => ({
   newGroupFromTab: (tabId) => {
     const { groups, tabs } = get();
     const tab = tabs.find((t) => t.id === tabId);
-    if (!tab) return;
+    if (!tab) return null;
     const group: TabGroup = {
       id: uid(),
       name: tabTitle(tab.location),
@@ -1089,10 +1129,75 @@ export const useStore = create<State>((set, get) => ({
     };
     set({ groups: [...groups, group] });
     get().groupTab(tabId, group.id);
+    return group.id;
   },
 
   updateGroup: (id, patch) => {
     set({ groups: get().groups.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
+    persist();
+  },
+
+  toggleGroupCollapsed: (id) => {
+    const { tabs, groups, activeTab } = get();
+    const grp = groups.find((g) => g.id === id);
+    if (!grp) return;
+    const collapsing = !grp.collapsed;
+    let nextActive = activeTab;
+    if (collapsing) {
+      const activeIdx = tabs.findIndex((t) => t.id === activeTab);
+      if (activeIdx >= 0 && tabs[activeIdx].groupId === id) {
+        const isVisible = (t: Tab) => {
+          if (t.groupId === id) return false;
+          if (!t.groupId) return true;
+          return !groups.find((g) => g.id === t.groupId)?.collapsed;
+        };
+        let best: Tab | undefined;
+        for (let offset = 1; offset < tabs.length; offset++) {
+          const right = tabs[activeIdx + offset];
+          if (right && isVisible(right)) {
+            best = right;
+            break;
+          }
+          const left = tabs[activeIdx - offset];
+          if (left && isVisible(left)) {
+            best = left;
+            break;
+          }
+        }
+        if (best) nextActive = best.id;
+      }
+    }
+    set({
+      groups: groups.map((g) => (g.id === id ? { ...g, collapsed: collapsing } : g)),
+      ...(nextActive !== activeTab ? { activeTab: nextActive, selection: [] } : {}),
+    });
+    persist();
+  },
+
+  newTabInGroup: (groupId) => {
+    get().newTab(undefined, { groupId });
+  },
+
+  ungroupAll: (id) => {
+    set({ tabs: get().tabs.map((t) => (t.groupId === id ? { ...t, groupId: null } : t)) });
+    pruneGroups();
+    persist();
+  },
+
+  closeGroup: (id) => {
+    const { tabs, activeTab, settings } = get();
+    tabs.forEach((t, i) => {
+      if (t.groupId === id) rememberClosed(t, i);
+    });
+    let next = tabs.filter((t) => t.groupId !== id);
+    const activeGone = !next.some((t) => t.id === activeTab);
+    if (!next.length) next = [makeTab(settings?.general.startPage === "thisPc" ? THIS_PC : HOME)];
+    set({
+      tabs: next,
+      activeTab: activeGone ? next[0].id : activeTab,
+      selection: activeGone ? [] : get().selection,
+    });
+    pruneGroups();
     persist();
   },
 

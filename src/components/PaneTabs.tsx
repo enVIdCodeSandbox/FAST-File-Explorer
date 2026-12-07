@@ -8,6 +8,7 @@ import { useSplit, activatePaneTab, closeOtherPaneTabs, closePane, closePaneTab,
 import { baseName } from "../util/path";
 import { ContextMenu, type MenuState } from "./ContextMenu";
 import { FileIcon, Icon } from "./Icons";
+import { useLayoutFlip } from "../util/useReflowFlip";
 
 const titleOf = (path: string) => baseName(path) || path;
 
@@ -16,6 +17,7 @@ export function PaneTabs({ slot }: { slot: number }) {
   const strip = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [drag, setDrag] = useState<{ id: string; x: number; y: number; w: number; index: number; where: "strip" | "main" | "panes" | "none"; over: boolean } | null>(null);
+  useLayoutFlip(strip, `${pane?.tabs.map((t) => t.id).join(",") ?? ""}|${drag?.where === "strip" ? `${drag.id}:${drag.index}` : ""}`, 105);
   if (!pane) return null;
 
   const start = (e: React.PointerEvent, id: string) => {
@@ -104,6 +106,7 @@ export function PaneTabs({ slot }: { slot: number }) {
           <div
             key={t.id}
             className="pane-tab"
+            data-reflow-key={t.id}
             role="tab"
             aria-selected={t.id === pane.active}
             data-tab-id={t.id}

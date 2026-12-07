@@ -85,6 +85,7 @@ import { openCount } from "./todoNotes";
 import { isMobileOs } from "../util/native";
 import { FileIcon, Icon } from "./Icons";
 import { taskFromSelection, useTasksRunning } from "./tasksUtil";
+import { useLayoutFlip } from "../util/useReflowFlip";
 
 // ---------------------------------------------------------------------------
 // Tabs
@@ -274,42 +275,57 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
   const tabs = useStore((s) => s.tabs);
   const groups = useStore((s) => s.groups);
   const activeTab = useStore((s) => s.activeTab);
-  const { activate, closeTab, closeOthers, duplicateTab, newTab, groupTab, newGroupFromTab, updateGroup } =
+  const { activate, closeTab, closeOthers, duplicateTab, newTab, groupTab, newGroupFromTab, updateGroup, toggleGroupCollapsed, newTabInGroup, ungroupAll, closeGroup } =
     useStore.getState();
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [groupEditor, setGroupEditor] = useState<{ id: string; x: number; y: number } | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!groupEditor) return;
+    const onDown = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) setGroupEditor(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setGroupEditor(null);
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [groupEditor]);
 
   const tabMenu = (id: string, groupId: string | null): MenuItem[] => [
     { id: "duplicate", label: "Duplicate tab", run: () => duplicateTab(id) },
-    { id: "newGroup", label: "Add to new group", separatorBefore: true, run: () => newGroupFromTab(id) },
+    {
+      id: "newGroup",
+      label: "Add to new group",
+      separatorBefore: true,
+      run: () => {
+        const gid = newGroupFromTab(id);
+        if (!gid) return;
+        const el = barRef.current?.querySelector<HTMLElement>(`.tab-group-chip[data-group-id="${gid}"]`) ?? barRef.current?.querySelector<HTMLElement>(`.tab[data-tab-id="${id}"]`);
+        const r = el?.getBoundingClientRect();
+        if (r) setGroupEditor({ id: gid, x: r.left, y: r.bottom + 6 });
+      },
+    },
     ...groups
       .filter((g) => g.id !== groupId)
-      .map((g) => ({ id: `group-${g.id}`, label: `Add to "${g.name}"`, run: () => groupTab(id, g.id) })),
+      .map((g) => ({ id: `group-${g.id}`, label: `Add to "${g.name || "Untitled"}"`, run: () => groupTab(id, g.id) })),
     ...(groupId ? [{ id: "ungroup", label: "Remove from group", run: () => groupTab(id, null) }] : []),
     { id: "close", label: "Close tab", shortcut: sk("closeTab"), separatorBefore: true, run: () => closeTab(id) },
     { id: "closeOthers", label: "Close other tabs", disabled: tabs.length < 2, run: () => closeOthers(id) },
     { id: "reopen", label: "Bring back closed tab", shortcut: sk("reopenTab"), disabled: closedCount === 0, run: () => useStore.getState().reopenTab() },
   ];
 
-  const groupMenu = (id: string): MenuItem[] => {
-    const g = groups.find((x) => x.id === id)!;
-    return [
-      {
-        id: "rename",
-        label: "Rename group",
-        run: () => void promptText("Group name", g.name).then((name) => name && updateGroup(id, { name })),
-      },
-      {
-        id: "color",
-        label: "Next color",
-        run: () => updateGroup(id, { color: GROUP_COLORS[(GROUP_COLORS.indexOf(g.color) + 1) % GROUP_COLORS.length] }),
-      },
-      {
-        id: "ungroupAll",
-        label: "Ungroup",
-        separatorBefore: true,
-        run: () => tabs.filter((t) => t.groupId === id).forEach((t) => groupTab(t.id, null)),
-      },
-    ];
+  const openGroupEditor = (e: React.MouseEvent, id: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu(null);
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setGroupEditor({ id, x: r.left, y: r.bottom + 6 });
   };
 
   const open = (e: React.MouseEvent, items: MenuItem[]) => {
@@ -340,29 +356,50 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
   }, [activeTab, tabs.length]);
   const scrollBy = (dir: -1 | 1) => barRef.current?.scrollBy(vertical ? { top: dir * 160, behavior: "smooth" } : { left: dir * 240, behavior: "smooth" });
 
-  // ---- Dragging a tab: reorder inside the bar, or drop outside for a new window
+  // ---- Dragging a tab: reorder inside the bar, into/out of groups, or drop outside for a new window
   const { moveTab, moveGroup, detachTab } = useStore.getState();
-  const [drag, setDrag] = useState<{ id: string; group?: string; x: number; y: number; w: number; index: number; inside: boolean; split?: boolean } | null>(null);
+  const [drag, setDrag] = useState<{ id: string; group?: string; targetGroup?: string | null; x: number; y: number; w: number; index: number; inside: boolean; split?: boolean } | null>(null);
   const suppressChipClick = useRef(false);
   const startDrag = (e: React.PointerEvent, id: string) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
     const [sx, sy] = [e.clientX, e.clientY];
     const w = (e.currentTarget as HTMLElement).offsetWidth;
     let started = false;
-    let last = { index: 0, inside: true };
+    let last = { index: 0, inside: true, targetGroup: undefined as string | null | undefined };
+    const origGroup = useStore.getState().tabs.find((t) => t.id === id)?.groupId ?? null;
     const where = (ev: PointerEvent) => {
       const bar = barRef.current;
       if (!bar) return last;
       const r = bar.getBoundingClientRect();
       const slack = 34;
       const inside = ev.clientX >= r.left - slack && ev.clientX <= r.right + slack && ev.clientY >= r.top - slack && ev.clientY <= r.bottom + slack;
+      const state = useStore.getState();
+      const rest = state.tabs.filter((t) => t.id !== id);
+      const collapsedSet = new Set(state.groups.filter((g) => g.collapsed).map((g) => g.id));
       let index = 0;
-      bar.querySelectorAll<HTMLElement>(".tab[data-tab-id]").forEach((el) => {
-        if (el.dataset.tabId === id) return;
+      for (let i = 0; i < rest.length; i++) {
+        const t = rest[i];
+        const el = t.groupId && collapsedSet.has(t.groupId)
+          ? bar.querySelector<HTMLElement>(`.tab-group-chip[data-group-id="${t.groupId}"]`)
+          : bar.querySelector<HTMLElement>(`.tab[data-tab-id="${t.id}"]`);
+        if (!el) continue;
         const b = el.getBoundingClientRect();
-        if (vertical ? ev.clientY > b.top + b.height / 2 : ev.clientX > b.left + b.width / 2) index++;
-      });
-      return (last = { index, inside });
+        if (vertical ? ev.clientY > b.top + b.height / 2 : ev.clientX > b.left + b.width / 2) {
+          index = i + 1;
+        }
+      }
+      const prevTab = index > 0 ? rest[index - 1] : undefined;
+      const nextTab = index < rest.length ? rest[index] : undefined;
+      let targetGroup: string | null | undefined = undefined;
+      if (prevTab?.groupId && prevTab.groupId === nextTab?.groupId && !collapsedSet.has(prevTab.groupId)) {
+        targetGroup = prevTab.groupId;
+      } else if (origGroup) {
+        const adjacentToOrig =
+          (prevTab?.groupId === origGroup && !collapsedSet.has(origGroup)) ||
+          (nextTab?.groupId === origGroup && !collapsedSet.has(origGroup));
+        if (!adjacentToOrig) targetGroup = null;
+      }
+      return (last = { index, inside, targetGroup });
     };
     let lastHover = 0;
     let hovering = false;
@@ -399,7 +436,7 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
       const at = where(ev);
       if (at.inside) {
         endHover();
-        moveTab(id, at.index);
+        moveTab(id, at.index, at.targetGroup);
       } else if (splitting) {
         dropOnPanes({ slot: 0, tabId: id });
       } else {
@@ -463,9 +500,15 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
     window.addEventListener("keydown", key, true);
   };
 
+  const tabFlipKey = `${tabs.map((t) => `${t.id}:${t.groupId ?? ""}`).join(",")}|${groups.map((g) => `${g.id}:${g.collapsed}:${g.name}`).join(",")}|${drag ? `${drag.id}:${drag.group ?? ""}:${drag.inside ? drag.index : "out"}` : ""}|${incoming?.index ?? ""}`;
+  useLayoutFlip(barRef, tabFlipKey, 110);
+
   const dragged = drag ? tabs.find((t) => t.id === drag.id) : undefined;
   const draggedGroup = drag?.group ? groups.find((g) => g.id === drag.group) : undefined;
-  const shadow = (key: string, width = drag?.w) => <div key={key} className="tab-drop-shadow" aria-hidden="true" style={vertical ? undefined : { width }} />;
+  const shadow = (key: string, width = drag?.w) => <div key={key} data-reflow-key="drop-shadow" className="tab-drop-shadow" aria-hidden="true" style={vertical ? undefined : { width }} />;
+  const editorGroup = groupEditor ? groups.find((g) => g.id === groupEditor.id) : undefined;
+  const groupCounts = new Map<string, number>();
+  for (const tab of tabs) if (tab.groupId) groupCounts.set(tab.groupId, (groupCounts.get(tab.groupId) ?? 0) + 1);
 
   let lastGroup: string | null = null;
   let slot = 0;
@@ -496,7 +539,7 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
         const group = t.groupId ? groups.find((g) => g.id === t.groupId) : undefined;
         const chip = group && group.id !== lastGroup;
         lastGroup = group?.id ?? null;
-        const hidden = group?.collapsed && t.id !== activeTab;
+        const hidden = !!group?.collapsed;
         const isDragged = drag?.group ? t.groupId === drag.group : drag?.id === t.id;
         const before =
           drag?.inside && !isDragged && slot === drag.index
@@ -505,49 +548,64 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
               ? shadow(`incoming-${t.id}`, incoming.w)
               : null;
         if (!isDragged) slot++;
+        if (hidden && !chip && !isDragged) {
+          return before;
+        }
         return (
-          <div key={t.id} className="tab-slot" data-dragging={isDragged || undefined} style={group ? { ["--group-color" as string]: group.color } : undefined}>
+          <Fragment key={t.id}>
             {before}
-            {chip && (
-              <button
-                className="tab-group-chip"
-                title={group.collapsed ? "Expand group" : "Collapse group"}
-                onPointerDown={(e) => startGroupDrag(e, group.id)}
-                onClick={() => !suppressChipClick.current && updateGroup(group.id, { collapsed: !group.collapsed })}
-                onContextMenu={(e) => open(e, groupMenu(group.id))}
-              >
-                {group.name}
-              </button>
-            )}
-            {!hidden && (
-              <div
-                className="tab"
-                role="tab"
-                data-tab-id={t.id}
-                data-drop="tab"
-                data-drop-path={isAppLocation(t.location) ? undefined : t.location}
-                aria-selected={t.id === activeTab}
-                data-active={t.id === activeTab || undefined}
-                data-grouped={group ? true : undefined}
-                onPointerDown={(e) => startDrag(e, t.id)}
-                onMouseDown={(e) => e.button === 0 && activate(t.id)}
-                onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
-                onContextMenu={(e) => open(e, tabMenu(t.id, t.groupId))}
-                title={isAppLocation(t.location) ? tabTitle(t.location) : maskAddresses(t.location)}
-              >
-                <FileIcon kind={isAppLocation(t.location) ? "file" : "folder"} size={14} />
-                <span className="tab-title">{tabTitle(t.location)}</span>
+            <div
+              className="tab-slot"
+              data-reflow-key={t.id}
+              data-dragging={isDragged || undefined}
+              data-grouped={group ? true : undefined}
+              data-collapsed={(group?.collapsed && chip) || undefined}
+              style={group ? { ["--group-color" as string]: group.color } : undefined}
+            >
+              {chip && (
                 <button
-                  className="tab-close"
-                  aria-label="Close tab"
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={() => closeTab(t.id)}
+                  className="tab-group-chip"
+                  data-group-id={group.id}
+                  data-collapsed={group.collapsed || undefined}
+                  title={`${group.collapsed ? "Expand" : "Minimize"} group (${groupCounts.get(group.id) ?? 1} ${(groupCounts.get(group.id) ?? 1) === 1 ? "tab" : "tabs"}) · Right-click to customize`}
+                  onPointerDown={(e) => startGroupDrag(e, group.id)}
+                  onClick={() => !suppressChipClick.current && toggleGroupCollapsed(group.id)}
+                  onContextMenu={(e) => openGroupEditor(e, group.id)}
                 >
-                  <Icon name="close" size={10} />
+                  <span className="tab-group-label">{group.name || "Group"}</span>
+                  {group.collapsed && <span className="tab-group-count">{groupCounts.get(group.id) ?? 1}</span>}
                 </button>
-              </div>
-            )}
-          </div>
+              )}
+              {!hidden && (
+                <div
+                  className="tab"
+                  role="tab"
+                  data-tab-id={t.id}
+                  data-drop="tab"
+                  data-drop-path={isAppLocation(t.location) ? undefined : t.location}
+                  aria-selected={t.id === activeTab}
+                  data-active={t.id === activeTab || undefined}
+                  data-grouped={group ? true : undefined}
+                  onPointerDown={(e) => startDrag(e, t.id)}
+                  onMouseDown={(e) => e.button === 0 && activate(t.id)}
+                  onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
+                  onContextMenu={(e) => open(e, tabMenu(t.id, t.groupId))}
+                  title={isAppLocation(t.location) ? tabTitle(t.location) : maskAddresses(t.location)}
+                >
+                  <FileIcon kind={isAppLocation(t.location) ? "file" : "folder"} size={14} />
+                  <span className="tab-title">{tabTitle(t.location)}</span>
+                  <button
+                    className="tab-close"
+                    aria-label="Close tab"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={() => closeTab(t.id)}
+                  >
+                    <Icon name="close" size={10} />
+                  </button>
+                </div>
+              )}
+            </div>
+          </Fragment>
         );
       })}
       {drag?.inside && slot <= drag.index && shadow("shadow-end")}
@@ -566,7 +624,7 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
      {controls && os !== "macos" && side === "right" && <WindowControls />}
      {drag && draggedGroup && (
        <div className="tab-group-chip tab-ghost-chip" style={{ left: toZoomCss(drag.x) - drag.w / 2, top: toZoomCss(drag.y) - 10, ["--group-color" as string]: draggedGroup.color }}>
-         {draggedGroup.name}
+         {draggedGroup.name || "Group"}
        </div>
      )}
      {drag && dragged && (
@@ -577,6 +635,57 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
        </div>
      )}
      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+     {groupEditor && editorGroup && createPortal(
+       <div
+         ref={editorRef}
+         className="tab-group-popover"
+         role="dialog"
+         aria-label="Edit tab group"
+         style={{
+           left: Math.min(Math.max(8, groupEditor.x), Math.max(8, window.innerWidth - 238)),
+           top: Math.min(Math.max(8, groupEditor.y), Math.max(8, window.innerHeight - 230)),
+           ["--group-color" as string]: editorGroup.color,
+         }}
+       >
+         <input
+           className="text-input tab-group-name-input"
+           placeholder="Name this group"
+           value={editorGroup.name}
+           autoFocus
+           onChange={(e) => updateGroup(editorGroup.id, { name: e.target.value })}
+           onKeyDown={(e) => e.key === "Enter" && setGroupEditor(null)}
+         />
+         <div className="tab-group-colors" role="radiogroup" aria-label="Group color">
+           {GROUP_COLORS.map((c) => (
+             <button
+               key={c}
+               type="button"
+               className="tab-group-swatch"
+               style={{ background: c }}
+               aria-label={`Color ${c}`}
+               aria-checked={editorGroup.color === c}
+               data-on={editorGroup.color === c || undefined}
+               onClick={() => updateGroup(editorGroup.id, { color: c })}
+             />
+           ))}
+         </div>
+         <div className="tab-group-actions">
+           <button type="button" className="menu-item" onClick={() => { toggleGroupCollapsed(editorGroup.id); setGroupEditor(null); }}>
+             {editorGroup.collapsed ? "Expand group" : "Minimize group"}
+           </button>
+           <button type="button" className="menu-item" onClick={() => { newTabInGroup(editorGroup.id); setGroupEditor(null); }}>
+             New tab in group
+           </button>
+           <button type="button" className="menu-item" onClick={() => { ungroupAll(editorGroup.id); setGroupEditor(null); }}>
+             Ungroup
+           </button>
+           <button type="button" className="menu-item danger" onClick={() => { closeGroup(editorGroup.id); setGroupEditor(null); }}>
+             Close group
+           </button>
+         </div>
+       </div>,
+       document.body,
+     )}
     </div>
   );
 }
