@@ -2,7 +2,17 @@
 // statistics and checksums computed on demand in the background.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, on, type Details, type Drive, type FolderStats, type MultiStats } from "../api";
+import {
+  api,
+  on,
+  type CategoryUsage,
+  type Details,
+  type Drive,
+  type FileEntry,
+  type FolderStats,
+  type MultiStats,
+  type PathStat,
+} from "../api";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
 import { peekInstantListing } from "../util/instantListingCache";
@@ -115,15 +125,180 @@ function LiveRows({ file, name }: { file: LiveFile; name?: string }) {
   );
 }
 
+export function seedMultiSummary(paths: string[], showHidden: boolean): MultiStats | null {
+  if (paths.length === 0) return null;
+  const dirCache = new Map<string, Map<string, FileEntry> | null>();
+  const lookupEntry = (p: string): FileEntry | null => {
+    const parent = parentPath(p);
+    if (!parent) return null;
+    const pk = dirKey(parent);
+    let map = dirCache.get(pk);
+    if (map === undefined) {
+      const hit = peekInstantListing(parent, showHidden);
+      if (hit) {
+        map = new Map();
+        for (const e of hit.entries) map.set(e.name, e);
+      } else {
+        map = null;
+      }
+      dirCache.set(pk, map);
+    }
+    return map?.get(baseName(p)) ?? null;
+  };
+
+  let matched = 0;
+  let fileCount = 0;
+  let folderCount = 0;
+  let symlinkCount = 0;
+  let zeroByteCount = 0;
+  let nestedFiles = 0;
+  let nestedFolders = 0;
+  let emptyFolders = 0;
+  let maxDepth = 0;
+  let foldersMeasured = 0;
+  let foldersFromCache = 0;
+  let directFileBytes = 0;
+  let folderBytes = 0;
+  let minSize: number | null = null;
+  let maxSize: number | null = null;
+  const sizes: number[] = [];
+  const extMap = new Map<string, { count: number; bytes: number }>();
+  const catMap = new Map<string, { count: number; bytes: number }>();
+  const largestPool: { path: string; value: number }[] = [];
+  let newestModified: PathStat | null = null;
+  let oldestModified: PathStat | null = null;
+  let newestCreated: PathStat | null = null;
+  let oldestCreated: PathStat | null = null;
+  let commonParent: string | null = null;
+  const parentSet = new Set<string>();
+
+  for (const p of paths.slice(0, 2000)) {
+    const e = lookupEntry(p);
+    if (!e) continue;
+    matched++;
+    const parent = parentPath(p);
+    if (parent) parentSet.add(dirKey(parent));
+    if (matched === 1) commonParent = parent ?? null;
+    else if (commonParent !== (parent ?? null)) commonParent = null;
+    if (e.isSymlink) symlinkCount++;
+
+    if (e.isDir) {
+      folderCount++;
+      const cached = statsMemo.get(dirKey(p))?.data;
+      if (cached) {
+        foldersMeasured++;
+        foldersFromCache++;
+        folderBytes += cached.totalBytes;
+        nestedFiles += cached.files;
+        nestedFolders += cached.folders;
+        emptyFolders += cached.emptyFolders;
+        maxDepth = Math.max(maxDepth, cached.maxDepth);
+        for (const t of cached.byType) {
+          const cur = extMap.get(t.extension) ?? { count: 0, bytes: 0 };
+          cur.count += t.count;
+          cur.bytes += t.bytes;
+          extMap.set(t.extension, cur);
+        }
+        for (const l of cached.largest) {
+          largestPool.push(l);
+        }
+      }
+    } else {
+      fileCount++;
+      const sz = Math.max(0, e.size);
+      directFileBytes += sz;
+      if (sz === 0) zeroByteCount++;
+      sizes.push(sz);
+      if (minSize === null || sz < minSize) minSize = sz;
+      if (maxSize === null || sz > maxSize) maxSize = sz;
+      const dot = e.name.lastIndexOf(".");
+      const ext = dot > 0 && dot + 1 < e.name.length ? e.name.slice(dot + 1).toLowerCase() : "(none)";
+      const curExt = extMap.get(ext) ?? { count: 0, bytes: 0 };
+      curExt.count++;
+      curExt.bytes += sz;
+      extMap.set(ext, curExt);
+      const cat = kindOf(e.name, false);
+      const curCat = catMap.get(cat) ?? { count: 0, bytes: 0 };
+      curCat.count++;
+      curCat.bytes += sz;
+      catMap.set(cat, curCat);
+      largestPool.push({ path: p, value: sz });
+      if (e.modified) {
+        if (!newestModified || e.modified > newestModified.value) newestModified = { path: p, value: e.modified };
+        if (!oldestModified || e.modified < oldestModified.value) oldestModified = { path: p, value: e.modified };
+      }
+      if (e.created) {
+        if (!newestCreated || e.created > newestCreated.value) newestCreated = { path: p, value: e.created };
+        if (!oldestCreated || e.created < oldestCreated.value) oldestCreated = { path: p, value: e.created };
+      }
+    }
+  }
+
+  if (matched === 0) return null;
+  sizes.sort((a, b) => a - b);
+  const medianSize: number | null = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : null;
+  const averageSize: number | null = sizes.length > 0 ? Math.round(directFileBytes / sizes.length) : null;
+  const totalBytes = directFileBytes + folderBytes;
+  const byType: { extension: string; count: number; bytes: number }[] = [...extMap.entries()]
+    .map(([extension, v]) => ({ extension, count: v.count, bytes: v.bytes }))
+    .sort((a, b) => b.bytes - a.bytes || b.count - a.count)
+    .slice(0, 12);
+  const categories: CategoryUsage[] = [...catMap.entries()]
+    .map(([category, v]) => ({ category, count: v.count, bytes: v.bytes }))
+    .sort((a, b) => b.bytes - a.bytes || b.count - a.count);
+  largestPool.sort((a, b) => b.value - a.value);
+
+  return {
+    totalItems: matched,
+    fileCount,
+    folderCount,
+    symlinkCount,
+    hiddenCount: 0,
+    readonlyCount: 0,
+    zeroByteCount,
+    nestedFiles,
+    nestedFolders,
+    emptyFolders,
+    maxDepth,
+    foldersMeasured,
+    foldersFromCache,
+    totalBytes,
+    directFileBytes,
+    folderBytes,
+    totalSizeOnDisk: totalBytes,
+    minSize,
+    maxSize,
+    averageSize,
+    medianSize,
+    newestModified,
+    oldestModified,
+    newestCreated,
+    oldestCreated,
+    commonParent,
+    uniqueParents: parentSet.size,
+    uniqueExtensions: extMap.size,
+    categories,
+    byType,
+    largest: largestPool.slice(0, 8),
+    attributes: [],
+    complete: folderCount === foldersMeasured,
+  };
+}
+
 /** What a group of selected items adds up to: rich collective stats powered by index/cache + parallel stat. */
 function MultiSummary({ paths }: { paths: string[] }) {
-  const [multi, setMulti] = useState<MultiStats | null>(null);
+  const settings = useStore((st) => st.settings);
+  const showHidden = settings?.general.showHidden ?? false;
+  const key = paths.join("\n");
+  const [multiState, setMultiState] = useState<{ key: string; data: MultiStats | null }>(() => ({
+    key,
+    data: seedMultiSummary(paths, showHidden),
+  }));
   const [remoteItems, setRemoteItems] = useState<Details[] | null>(null);
   const [remoteFolders, setRemoteFolders] = useState<FolderStats | "loading" | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [forceLive, setForceLive] = useState(false);
-  const key = paths.join("\n");
   const parentKeysKey = useMemo(
     () => [...new Set(paths.map((p) => dirKey(parentPath(p) ?? "")).filter(Boolean))].sort().join("\n"),
     [key],
@@ -135,11 +310,16 @@ function MultiSummary({ paths }: { paths: string[] }) {
     return sum;
   });
   const seenManualNonce = useRef(0);
-  const settings = useStore((st) => st.settings);
+  const inFlightRef = useRef(false);
+  const pendingRef = useRef<{ paths: string[]; key: string; autoMeasure: boolean; manualForce: boolean } | null>(null);
   const liveOn = !!settings && adv<boolean>(settings, "live.enabled") && adv<boolean>(settings, "live.details");
   const autoMeasure = !!settings && adv<boolean>(settings, "cache.autoMeasureSelection") && adv<boolean>(settings, "files.folderSizes");
   const growing = useGrowing(paths, liveOn);
   const hasRemote = paths.some((p) => isRemote(p) || isArchiveLoc(p));
+  const multi = useMemo(() => {
+    if (multiState.key === key && multiState.data) return multiState.data;
+    return seedMultiSummary(paths, showHidden);
+  }, [multiState, key, paths, showHidden]);
 
   useEffect(() => {
     setForceLive(false);
@@ -150,7 +330,7 @@ function MultiSummary({ paths }: { paths: string[] }) {
 
   useEffect(() => {
     if (hasRemote) {
-      setMulti(null);
+      setMultiState({ key, data: null });
       setRemoteItems(null);
       setRemoteFolders(null);
       let alive = true;
@@ -177,21 +357,54 @@ function MultiSummary({ paths }: { paths: string[] }) {
     const isManual = nonce > seenManualNonce.current;
     seenManualNonce.current = nonce;
     if (isManual) setRefreshing(true);
-    const delay = isManual || multi === null ? 0 : 85;
-    const t = setTimeout(() => {
+
+    const runFetch = (req: { paths: string[]; key: string; autoMeasure: boolean; manualForce: boolean }) => {
+      inFlightRef.current = true;
       void api
-        .multiSelectionStats(paths, autoMeasure || forceLive, isManual && forceLive)
+        .multiSelectionStats(req.paths, req.autoMeasure, req.manualForce)
         .then((res) => {
           if (alive) {
-            setMulti(res);
+            setMultiState({ key: req.key, data: res });
             setRefreshing(false);
           }
         })
-        .catch(() => alive && setRefreshing(false));
+        .catch(() => alive && setRefreshing(false))
+        .finally(() => {
+          inFlightRef.current = false;
+          const queued = pendingRef.current;
+          if (queued) {
+            pendingRef.current = null;
+            runFetch(queued);
+          }
+        });
+    };
+
+    const unlisten = on("multi-stats-updated", (ev) => {
+      if (alive && ev.key === key) {
+        setMultiState({ key: ev.key, data: ev.stats });
+        setRefreshing(false);
+      }
+    });
+
+    const req = {
+      paths,
+      key,
+      autoMeasure: autoMeasure || forceLive,
+      manualForce: isManual && forceLive,
+    };
+    const delay = isManual ? 0 : 28;
+    const t = setTimeout(() => {
+      if (inFlightRef.current) {
+        pendingRef.current = req;
+      } else {
+        pendingRef.current = null;
+        runFetch(req);
+      }
     }, delay);
     return () => {
       alive = false;
       clearTimeout(t);
+      void unlisten.then((off) => off());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, autoMeasure, hasRemote, nonce, forceLive, version]);
