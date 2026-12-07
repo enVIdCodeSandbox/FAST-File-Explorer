@@ -58,7 +58,7 @@ describe("resolveAnimationConfig", () => {
     expect(rough.motion).toBe("on");
     expect(rough.tier).toBe("rough");
     expect(rough.vars["--anim-ease"]).toBe("steps(2, end)");
-    expect(rough.vars["--anim-fast"]).toBe("70ms");
+    expect(rough.vars["--anim-fast"]).toBe("55ms");
 
     const god = resolveAnimationConfig(true, "auto", 100);
     expect(god.motion).toBe("on");
@@ -67,6 +67,7 @@ describe("resolveAnimationConfig", () => {
     expect(god.vars["--anim-spring"]).toContain("cubic-bezier");
     expect(parseInt(god.vars["--anim-fast"], 10)).toBeLessThanOrEqual(115);
     expect(parseInt(god.vars["--anim-mid"], 10)).toBeLessThanOrEqual(160);
+    expect(parseInt(god.vars["--anim-select"], 10)).toBeLessThanOrEqual(65);
 
     const balanced = resolveAnimationConfig(true, "balanced", 50);
     expect(balanced.vars["--anim-ease"]).toBe("cubic-bezier(0.4, 0, 0.2, 1)");
@@ -92,14 +93,8 @@ describe("animation settings & OS presets", () => {
     }
   });
 
-  it("disables UI animations on Windows presets and enables them on Mac/Linux presets", () => {
-    for (const id of ["windows", "windows10", "winxp", "win95"]) {
-      const s = emptySettings();
-      const preset = UI_PRESETS.find((p) => p.id === id)!;
-      applyUiPreset(s, preset, true);
-      expect(adv<boolean>(s, "ui.animations"), id).toBe(false);
-    }
-    for (const id of ["mac-glass", "macos", "mac-classic", "linux", "kde", "xfce"]) {
+  it("enables lightweight UI animations by default across desktop presets", () => {
+    for (const id of ["windows", "windows10", "winxp", "win95", "mac-glass", "macos", "mac-classic", "linux", "kde", "xfce"]) {
       const s = emptySettings();
       const preset = UI_PRESETS.find((p) => p.id === id)!;
       applyUiPreset(s, preset, true);
@@ -107,7 +102,7 @@ describe("animation settings & OS presets", () => {
     }
   });
 
-  it("keeps OS animation preference intact when switching performance tiers", () => {
+  it("keeps OS animation preference enabled across performance tiers", () => {
     const barebones = PERF_PRESETS.find((p) => p.id === "barebones")!;
     const godlike = PERF_PRESETS.find((p) => p.id === "godlike")!;
 
@@ -119,7 +114,7 @@ describe("animation settings & OS presets", () => {
     const win = emptySettings();
     applyUiPreset(win, UI_PRESETS.find((p) => p.id === "windows")!, true);
     applyPatch(win, godlike.patch);
-    expect(adv<boolean>(win, "ui.animations")).toBe(false);
+    expect(adv<boolean>(win, "ui.animations")).toBe(true);
   });
 });
 
@@ -139,14 +134,18 @@ describe("ease-in-out appear, selection, menu switch, resize & live measuring co
       ".context-menu[data-submenu=\"1\"][data-flip=\"left\"]",
       ":not([data-resizing]) .sidebar-wrap",
       ".measuring-live-pill",
+      ".tile-positioned",
+      "transition: translate",
     ]) {
       expect(shellCss).toContain(token);
     }
   });
 
-  it("keys submenus for transition replay and shows periodic partial stats while reading folders", () => {
+  it("keys submenus for transition replay, shows periodic partial stats, and seeds multi-selection synchronously", () => {
     expect(contextMenuSrc).toContain("<Panel key={open.id}");
     expect(detailsPaneSrc).toContain("Still reading folder");
     expect(detailsPaneSrc).toContain("displayStats");
+    expect(detailsPaneSrc).toContain("seedMultiSummary");
+    expect(detailsPaneSrc).toContain("multi-stats-updated");
   });
 });
