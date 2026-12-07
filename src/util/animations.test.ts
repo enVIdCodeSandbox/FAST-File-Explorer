@@ -56,7 +56,14 @@ describe("resolveAnimationConfig", () => {
     const god = resolveAnimationConfig(true, "auto", 100);
     expect(god.motion).toBe("on");
     expect(god.tier).toBe("expressive");
+    expect(god.vars["--anim-ease"]).toBe("cubic-bezier(0.4, 0, 0.18, 1)");
     expect(god.vars["--anim-spring"]).toContain("cubic-bezier");
+    expect(parseInt(god.vars["--anim-fast"], 10)).toBeLessThanOrEqual(115);
+    expect(parseInt(god.vars["--anim-mid"], 10)).toBeLessThanOrEqual(160);
+
+    const balanced = resolveAnimationConfig(true, "balanced", 50);
+    expect(balanced.vars["--anim-ease"]).toBe("cubic-bezier(0.4, 0, 0.2, 1)");
+    expect(parseInt(balanced.vars["--anim-fast"], 10)).toBeLessThanOrEqual(90);
   });
 
   it("zeroes durations when animations are turned off", () => {

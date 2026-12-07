@@ -219,5 +219,15 @@ describe("UI consistency & CSS layering guards", () => {
     const appCss = fs.readFileSync(new URL("../styles/app.css", import.meta.url), "utf8") as string;
     expect(appCss).toContain("--vw: calc(100vw / var(--app-zoom, 1))");
     expect(appCss).toContain("--dvh: calc(100dvh / var(--app-zoom, 1))");
+    expect(appCss).toContain(".dialog-buttons, .button-row, .row-buttons");
+
+    const settingsSrc = fs.readFileSync(new URL("./SettingsView.tsx", import.meta.url), "utf8") as string;
+    expect(settingsSrc).toContain("{!mobile && <SaveBar />}");
+
+    const updatesSrc = fs.readFileSync(new URL("./UpdatesPanel.tsx", import.meta.url), "utf8") as string;
+    expect(updatesSrc).toContain("api.updateCheck");
+    expect(updatesSrc).toContain("isUpdateBlockedOnNetwork");
+    expect(updatesSrc).toContain("shouldWarnAboutMobileData");
+    expect(updatesSrc).not.toContain("fetch(`https://api.github.com");
   });
 });
