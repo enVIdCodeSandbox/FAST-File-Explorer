@@ -38,11 +38,12 @@ describe("mobile data update guard and warnings", () => {
     expect(isUpdateBlockedOnNetwork(wired, false)).toBe(false);
   });
 
-  it("warns whenever the user is not connected to Wi-Fi", () => {
+  it("warns on cellular or unknown non-wired links but never on Wi-Fi or wired/tethered connections", () => {
     expect(shouldWarnAboutMobileData({ link: "wireless", kind: "wifi", onWifi: true, onMobileData: false })).toBe(false);
     expect(shouldWarnAboutMobileData({ link: "wireless", kind: "cellular", onWifi: false, onMobileData: true })).toBe(true);
     expect(shouldWarnAboutMobileData({ link: "unknown", kind: "unknown", onWifi: false, onMobileData: false })).toBe(true);
-    expect(shouldWarnAboutMobileData({ link: "wired", kind: "wired", onWifi: false, onMobileData: false })).toBe(true);
+    expect(shouldWarnAboutMobileData({ link: "wired", kind: "wired", onWifi: false, onMobileData: false })).toBe(false);
+    expect(isUpdateBlockedOnNetwork({ link: "wired", kind: "wired", onWifi: false, onMobileData: true }, false)).toBe(false);
   });
 
   it("extracts NetworkInformation transport hints and merges cellular precedence", () => {

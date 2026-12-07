@@ -47,13 +47,19 @@ export function mergeConnectionState(native: ConnectionState, hint: ConnectionKi
   return native;
 }
 
+/** True when connected via a wired Ethernet cable or tethered link (USB/cable). */
+export function isWiredOrTetheredConnection(conn: ConnectionState | null | undefined): boolean {
+  return !!conn && (conn.kind === "wired" || conn.link === "wired");
+}
+
 /** Block update checks and downloads on mobile data unless explicitly allowed (default false). */
 export function isUpdateBlockedOnNetwork(conn: ConnectionState | null | undefined, allowMobileData: boolean): boolean {
+  if (isWiredOrTetheredConnection(conn)) return false;
   return !!conn?.onMobileData && !allowMobileData;
 }
 
-/** Show mobile data warning on the Updates page whenever the user is not connected to a Wi-Fi network. */
+/** Show mobile data warning on the Updates page when on non-Wi-Fi wireless/cellular connections (never on wired/tethered links). */
 export function shouldWarnAboutMobileData(conn: ConnectionState | null | undefined): boolean {
-  if (!conn) return false;
-  return conn.onMobileData || !conn.onWifi;
+  if (!conn || conn.onWifi || isWiredOrTetheredConnection(conn)) return false;
+  return conn.onMobileData || conn.kind === "unknown";
 }

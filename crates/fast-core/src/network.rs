@@ -115,11 +115,11 @@ pub fn classify_unix_interface(name: &str) -> ConnectionKind {
 /// Classify a macOS hardware port description (`networksetup -listallhardwareports`).
 pub fn port_kind(port: &str) -> ConnectionKind {
     let p = port.to_lowercase();
-    if p.contains("iphone") || p.contains("ipad") || p.contains("android") || p.contains("cellular") || p.contains("wwan") || p.contains("bluetooth") {
+    if p.contains("cellular") || p.contains("wwan") || p.contains("bluetooth") {
         ConnectionKind::Cellular
     } else if p.contains("wi-fi") || p.contains("wifi") || p.contains("wlan") || p.contains("airport") {
         ConnectionKind::Wifi
-    } else if p.contains("ethernet") || p.contains("lan") || (p.contains("thunderbolt") && p.contains("eth")) {
+    } else if p.contains("ethernet") || p.contains("lan") || p.contains("iphone") || p.contains("ipad") || p.contains("android") || p.contains("usb") || (p.contains("thunderbolt") && p.contains("eth")) {
         ConnectionKind::Wired
     } else {
         ConnectionKind::Unknown
@@ -130,11 +130,13 @@ pub fn port_kind(port: &str) -> ConnectionKind {
 pub fn classify_windows_adapter(if_type: u32, desc: &str) -> ConnectionKind {
     let d = desc.to_ascii_lowercase();
     let has_word = |w: &str| d.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| tok == w);
+    if d.contains("rndis") || d.contains("apple mobile device ethernet") || (d.contains("usb") && d.contains("ethernet")) {
+        return ConnectionKind::Wired;
+    }
     if matches!(if_type, 243 | 244)
         || d.contains("wwan")
         || d.contains("mobile broadband")
         || d.contains("cellular")
-        || d.contains("rndis")
         || d.contains("iphone")
         || d.contains("android")
         || has_word("lte")
@@ -416,11 +418,12 @@ mod tests {
         assert_eq!(classify_unix_interface("eth0"), ConnectionKind::Wired);
 
         assert_eq!(classify_windows_adapter(243, "Cellular"), ConnectionKind::Cellular);
-        assert_eq!(classify_windows_adapter(6, "Apple Mobile Device Ethernet (iPhone)"), ConnectionKind::Cellular);
+        assert_eq!(classify_windows_adapter(6, "Apple Mobile Device Ethernet (iPhone)"), ConnectionKind::Wired);
+        assert_eq!(classify_windows_adapter(6, "Remote NDIS based Internet Sharing Device"), ConnectionKind::Wired);
         assert_eq!(classify_windows_adapter(71, "Intel Wi-Fi 6E AX210"), ConnectionKind::Wifi);
         assert_eq!(classify_windows_adapter(6, "Realtek PCIe 2.5GbE Family Controller"), ConnectionKind::Wired);
 
-        assert_eq!(port_kind("iPhone USB"), ConnectionKind::Cellular);
+        assert_eq!(port_kind("iPhone USB"), ConnectionKind::Wired);
         assert_eq!(port_kind("Wi-Fi"), ConnectionKind::Wifi);
         assert_eq!(port_kind("USB 10/100/1000 LAN"), ConnectionKind::Wired);
     }
