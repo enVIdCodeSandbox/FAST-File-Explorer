@@ -245,14 +245,17 @@ fn update_min(slot: &mut Option<PathStat>, path: &str, ts: i64) {
 }
 
 /// Compute collective multi-selection metrics using cached index/size data first and
-/// parallel filesystem stats on `pool`.
+/// parallel filesystem stats on `pool`, honoring cooperative cancellation `cancel`.
+#[allow(clippy::too_many_arguments)]
 pub fn multi_selection_stats(
     paths: &[std::path::PathBuf],
     index: &crate::indexset::IndexSet,
     size_hints: &HashMap<std::path::PathBuf, crate::sizecache::SizeEntry>,
+    cached_stats: &HashMap<std::path::PathBuf, FolderStats>,
     measure_uncached: bool,
     force_live: bool,
     pool: &rayon::ThreadPool,
+    cancel: Option<&AtomicBool>,
 ) -> MultiStats {
     use rayon::prelude::*;
 
@@ -288,6 +291,9 @@ pub fn multi_selection_stats(
         paths
             .par_iter()
             .filter_map(|p| {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return None;
+                }
                 let lmeta = fs::symlink_metadata(p).ok()?;
                 let symlink = lmeta.file_type().is_symlink();
                 // Do not chase remote symlink targets during collective stat bursts.
@@ -305,8 +311,10 @@ pub fn multi_selection_stats(
                     let (stats, from_cache) = if !force_live {
                         if let Some(indexed) = index.folder_stats(p) {
                             (Some(indexed), true)
+                        } else if let Some(cached) = cached_stats.get(p) {
+                            (Some(cached.clone()), true)
                         } else if measure_uncached {
-                            (Some(folder_stats(p, 2, None)), false)
+                            (Some(folder_stats(p, 2, cancel)), false)
                         } else if let Some(hint) = size_hints.get(p) {
                             (
                                 Some(FolderStats {
@@ -327,7 +335,7 @@ pub fn multi_selection_stats(
                             (None, false)
                         }
                     } else {
-                        (Some(folder_stats(p, 2, None)), false)
+                        (Some(folder_stats(p, 2, cancel)), false)
                     };
                     Some(Item::Dir {
                         path: p_str,
@@ -578,7 +586,7 @@ pub struct FolderStats {
 
 const MAX_LARGEST: usize = 10;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct StatsAccum {
     files: u64,
     folders: u64,
@@ -631,12 +639,105 @@ impl StatsAccum {
     }
 }
 
-/// Lock-free atomic progress counters updated during live folder measurements.
+/// Lock-free atomic progress counters plus an incrementally merged breakdown updated during live scans
+/// so the UI can render meaningful partial stats before a large folder finishes measuring.
 #[derive(Default)]
 pub struct FolderStatsCounters {
     pub files: AtomicU64,
     pub folders: AtomicU64,
     pub total_bytes: AtomicU64,
+    pub max_depth: std::sync::atomic::AtomicU32,
+    pub empty_folders: AtomicU64,
+    live: parking_lot::Mutex<StatsAccum>,
+}
+
+impl FolderStatsCounters {
+    fn record_dir(&self, files: u64, folders: u64, bytes: u64, depth: u32, dir_acc: &StatsAccum) {
+        if files > 0 {
+            self.files.fetch_add(files, Ordering::Relaxed);
+        }
+        if folders > 0 {
+            self.folders.fetch_add(folders, Ordering::Relaxed);
+        }
+        if bytes > 0 {
+            self.total_bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+        if depth > 0 {
+            self.max_depth.fetch_max(depth, Ordering::Relaxed);
+        }
+        if files > 0 || !dir_acc.largest.is_empty() || dir_acc.newest.is_some() || dir_acc.oldest.is_some() {
+            let mut g = self.live.lock();
+            for (ext, &(cnt, sz)) in &dir_acc.by_ext {
+                if let Some(slot) = g.by_ext.get_mut(ext) {
+                    slot.0 += cnt;
+                    slot.1 += sz;
+                } else {
+                    g.by_ext.insert(ext.clone(), (cnt, sz));
+                }
+            }
+            if let Some(n) = &dir_acc.newest {
+                update_max(&mut g.newest, &n.path, n.value);
+            }
+            if let Some(o) = &dir_acc.oldest {
+                update_min(&mut g.oldest, &o.path, o.value);
+            }
+            for (sz, p) in &dir_acc.largest {
+                g.push_largest(*sz, &mut || p.clone());
+            }
+        }
+    }
+
+    fn record_cached_child(&self, cached: &FolderStats) {
+        let is_empty = cached.files == 0 && cached.folders == 0;
+        self.files.fetch_add(cached.files, Ordering::Relaxed);
+        self.folders.fetch_add(cached.folders, Ordering::Relaxed);
+        self.total_bytes.fetch_add(cached.total_bytes, Ordering::Relaxed);
+        self.max_depth.fetch_max(if is_empty { 1 } else { cached.max_depth + 1 }, Ordering::Relaxed);
+        if is_empty {
+            self.empty_folders.fetch_add(1, Ordering::Relaxed);
+        } else if cached.empty_folders > 0 {
+            self.empty_folders.fetch_add(cached.empty_folders, Ordering::Relaxed);
+        }
+        if cached.files > 0 || !cached.by_type.is_empty() || !cached.largest.is_empty() {
+            let mut g = self.live.lock();
+            for t in &cached.by_type {
+                if let Some(slot) = g.by_ext.get_mut(&t.extension) {
+                    slot.0 += t.count;
+                    slot.1 += t.bytes;
+                } else {
+                    g.by_ext.insert(t.extension.clone(), (t.count, t.bytes));
+                }
+            }
+            if let Some(n) = &cached.newest {
+                update_max(&mut g.newest, &n.path, n.value);
+            }
+            if let Some(o) = &cached.oldest {
+                update_min(&mut g.oldest, &o.path, o.value);
+            }
+            for item in &cached.largest {
+                let sz = item.value.max(0) as u64;
+                g.push_largest(sz, &mut || item.path.clone());
+            }
+        }
+    }
+
+    /// Snapshot all metrics gathered so far while the live walk is still running (`complete == false`).
+    pub fn snapshot_partial(&self) -> FolderStats {
+        let files = self.files.load(Ordering::Relaxed);
+        let folders = self.folders.load(Ordering::Relaxed);
+        let total_bytes = self.total_bytes.load(Ordering::Relaxed);
+        let max_depth = self.max_depth.load(Ordering::Relaxed);
+        let empty_folders = self.empty_folders.load(Ordering::Relaxed);
+        let snap = self.live.lock().clone();
+        let mut out = finalize_stats_accum(snap);
+        out.files = files;
+        out.folders = folders;
+        out.total_bytes = total_bytes;
+        out.max_depth = max_depth;
+        out.empty_folders = empty_folders;
+        out.complete = false;
+        out
+    }
 }
 
 fn walk_folder_stats(
@@ -706,15 +807,8 @@ fn walk_folder_stats(
         return (acc, false);
     };
     if let Some(p) = progress {
-        if files_here > 0 {
-            p.files.fetch_add(files_here, Ordering::Relaxed);
-        }
-        if folders_here > 0 {
-            p.folders.fetch_add(folders_here, Ordering::Relaxed);
-        }
-        if bytes_here > 0 {
-            p.total_bytes.fetch_add(bytes_here, Ordering::Relaxed);
-        }
+        let live_depth = if files_here > 0 || folders_here > 0 { child_depth } else { 0 };
+        p.record_dir(files_here, folders_here, bytes_here, live_depth, &acc);
     }
     if folders_here > 0 {
         acc.folders += folders_here;
@@ -740,6 +834,9 @@ fn walk_folder_stats(
     for (child_acc, child_empty) in children {
         if child_empty {
             acc.empty_folders += 1;
+            if let Some(p) = progress {
+                p.empty_folders.fetch_add(1, Ordering::Relaxed);
+            }
         }
         acc.merge(child_acc);
     }
@@ -895,15 +992,8 @@ pub fn folder_stats_live(
     };
 
     if let Some(p) = progress {
-        if files_here > 0 {
-            p.files.fetch_add(files_here, Ordering::Relaxed);
-        }
-        if folders_here > 0 {
-            p.folders.fetch_add(folders_here, Ordering::Relaxed);
-        }
-        if bytes_here > 0 {
-            p.total_bytes.fetch_add(bytes_here, Ordering::Relaxed);
-        }
+        let live_depth = if files_here > 0 || folders_here > 0 { 1 } else { 0 };
+        p.record_dir(files_here, folders_here, bytes_here, live_depth, &acc);
     }
     if folders_here > 0 {
         acc.folders += folders_here;
@@ -920,9 +1010,7 @@ pub fn folder_stats_live(
         if let Some(cached) = cached_child.and_then(|f| f(sub)) {
             if cached.complete {
                 if let Some(p) = progress {
-                    p.files.fetch_add(cached.files, Ordering::Relaxed);
-                    p.folders.fetch_add(cached.folders, Ordering::Relaxed);
-                    p.total_bytes.fetch_add(cached.total_bytes, Ordering::Relaxed);
+                    p.record_cached_child(&cached);
                 }
                 return StatsAccum::from_cached_child(&cached);
             }
@@ -963,6 +1051,9 @@ pub fn folder_stats_live(
     for (child_acc, child_empty) in children {
         if child_empty {
             acc.empty_folders += 1;
+            if let Some(p) = progress {
+                p.empty_folders.fetch_add(1, Ordering::Relaxed);
+            }
         }
         acc.merge(child_acc);
     }
@@ -1388,7 +1479,7 @@ mod tests {
             d.path().join("docs"),
             d.path().join("photos"),
         ];
-        let stats = multi_selection_stats(&paths, &set, &HashMap::new(), false, false, &pool);
+        let stats = multi_selection_stats(&paths, &set, &HashMap::new(), &HashMap::new(), false, false, &pool, None);
         assert_eq!(stats.total_items, 4);
         assert_eq!(stats.file_count, 2);
         assert_eq!(stats.folder_count, 2);
@@ -1467,5 +1558,33 @@ mod tests {
         let walked = seen_children.lock();
         assert!(!walked.contains(&docs_path));
         assert!(walked.contains(&d.path().join("photos")));
+
+        // Partial snapshots produced from live counters contain accumulated file/folder/type/largest stats
+        // marked `complete == false` while a live folder measurement is still reading.
+        let partial = counters.snapshot_partial();
+        assert!(!partial.complete);
+        assert_eq!((partial.files, partial.folders, partial.total_bytes), (baseline.files, baseline.folders, baseline.total_bytes));
+        assert!(!partial.by_type.is_empty());
+        assert!(!partial.largest.is_empty());
+    }
+
+    #[test]
+    fn multi_selection_honors_cancellation_and_cached_folder_stats() {
+        let d = sample_tree();
+        let cached = folder_stats(&d.path().join("docs"), 1, None);
+        let mut cached_map = HashMap::new();
+        cached_map.insert(d.path().join("docs"), cached);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let set = crate::indexset::IndexSet::default();
+
+        let paths = vec![d.path().join("notes.txt"), d.path().join("docs")];
+        let stats = multi_selection_stats(&paths, &set, &HashMap::new(), &cached_map, false, false, &pool, None);
+        assert_eq!(stats.folders_from_cache, 1);
+        assert_eq!(stats.folders_measured, 1);
+        assert_eq!(stats.folder_bytes, 8100);
+
+        let cancel = AtomicBool::new(true);
+        let aborted = multi_selection_stats(&paths, &set, &HashMap::new(), &HashMap::new(), true, true, &pool, Some(&cancel));
+        assert_eq!(aborted.total_items, 0);
     }
 }
