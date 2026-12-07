@@ -1515,6 +1515,7 @@ export interface BackendEvents {
   "dir-updated": Listing;
   "dir-chunk": DirChunk;
   "folder-size": FolderSize;
+  "folder-stats-progress": { path: string; files: number; folders: number; totalBytes: number };
   "fs-changed": string[];
   "fs-activity": { dirs: string[]; files: string[] };
   "index-status": IndexStatus;

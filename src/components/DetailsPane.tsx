@@ -2,7 +2,7 @@
 // statistics and checksums computed on demand in the background.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Details, type Drive, type FolderStats, type MultiStats } from "../api";
+import { api, on, type Details, type Drive, type FolderStats, type MultiStats } from "../api";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
 import { peekInstantListing } from "../util/instantListingCache";
@@ -585,6 +585,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
         : null;
   const statsRef = useRef<FolderStats | "loading" | null>(stats);
   statsRef.current = stats;
+  const [liveProgress, setLiveProgress] = useState<{ path: string; files: number; folders: number; totalBytes: number } | null>(null);
   const details =
     detailsState.key === targetKey && detailsState.data
       ? detailsState.data
@@ -644,6 +645,21 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const autoSizes = !!settings && adv<boolean>(settings, "files.folderSizes");
   const autoKind = details?.kind;
   const autoPath = details?.path;
+  useEffect(() => {
+    if (stats !== "loading" || !target) {
+      setLiveProgress(null);
+      return;
+    }
+    let alive = true;
+    const unlisten = on("folder-stats-progress", (p) => {
+      if (alive && p.path === target) setLiveProgress(p);
+    });
+    return () => {
+      alive = false;
+      void unlisten.then((off) => off());
+    };
+  }, [stats, target]);
+
   // Handle enabling "Show folder sizes" while already viewing an unmeasured local folder.
   useEffect(() => {
     if (!autoSizes || !target || autoPath !== target || autoKind !== "folder" || isRemote(target) || isArchiveLoc(target) || isNetworkTarget(target, drives, details)) return;
@@ -1003,7 +1019,11 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
           ) : stats === "loading" ? (
             <>
               <div className="loading-bar" />
-              <span className="muted">Measuring folder…</span>
+              <span className="muted">
+                {liveProgress && (liveProgress.files > 0 || liveProgress.folders > 0)
+                  ? `Measuring folder… ${formatSize(liveProgress.totalBytes)} · ${formatCount(liveProgress.files)} files · ${formatCount(liveProgress.folders)} folders`
+                  : "Measuring folder…"}
+              </span>
             </>
           ) : (
             <>

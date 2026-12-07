@@ -1085,8 +1085,41 @@ pub async fn get_permissions(state: State<'_, Shared>, path: String) -> CmdResul
     .await
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct FolderStatsProgressEvent {
+    path: String,
+    files: u64,
+    folders: u64,
+    total_bytes: u64,
+}
+
+fn disk_index_stats_for(st: &Shared, target: &Path) -> Option<FolderStats> {
+    if cache_off(st, target) {
+        return None;
+    }
+    let stale_dirs = st.stale_index_dirs.lock();
+    if !stale_dirs.is_empty() {
+        let key = target.to_string_lossy().to_string();
+        if stale_dirs.iter().any(|d| key.starts_with(d) || d.starts_with(&key)) {
+            return None;
+        }
+    }
+    drop(stale_dirs);
+    let roots = index_roots(st);
+    for root in roots {
+        if target.starts_with(&root) || (cfg!(windows) && target.to_string_lossy().to_ascii_lowercase().starts_with(&root.to_string_lossy().to_ascii_lowercase())) {
+            let pf = part_file(st, &root);
+            if let Some(stats) = details::stats_from_disk_index(&pf, target) {
+                return Some(stats);
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
-pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<bool>, force_live: Option<bool>) -> CmdResult<FolderStats> {
+pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String, auto: Option<bool>, force_live: Option<bool>) -> CmdResult<FolderStats> {
     let st = state.inner().clone();
     blocking(move || {
         let target = Path::new(&path);
@@ -1097,10 +1130,10 @@ pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<b
         }
         let now_u64 = now_secs().max(0) as u64;
         if !force_live.unwrap_or(false) {
-            if let Some(cached) = st.folder_stats_cache.lock().get(target, now_u64, 180) {
+            if let Some(cached) = st.folder_stats_cache.lock().get(target, now_u64, 1800) {
                 return Ok(cached);
             }
-            if let Some(indexed) = st.index.read().folder_stats(target) {
+            if let Some(indexed) = st.index.read().folder_stats(target).or_else(|| disk_index_stats_for(&st, target)) {
                 if !cache_off(&st, target) {
                     st.folder_stats_cache.lock().put(target, indexed.clone(), now_u64);
                     st.folder_sizes.lock().put(target, indexed.total_bytes, indexed.files, now_u64);
@@ -1114,9 +1147,89 @@ pub async fn folder_stats(state: State<'_, Shared>, path: String, auto: Option<b
             slot.store(true, Ordering::Relaxed);
             *slot = cancel.clone();
         }
-        let threads = st.budget.read().index_threads;
-        // Run recursive folder stats on background_io so multi-folder scans never starve interactive `list_dir`.
-        let stats = st.pools.background_io().install(|| details::folder_stats(target, threads, Some(&cancel)));
+        let budget = st.budget.read().clone();
+        let threads = if budget.background { 1 } else { budget.io_threads.max(4) };
+        let counters = Arc::new(details::FolderStatsCounters::default());
+        let progress_done = Arc::new(AtomicBool::new(false));
+        let stats = {
+            let app_prog = app.clone();
+            let path_prog = path.clone();
+            let cancel_prog = cancel.clone();
+            let counters_prog = counters.clone();
+            let done_prog = progress_done.clone();
+            let _ticker = std::thread::Builder::new().name("folder-stats-progress".into()).spawn(move || {
+                let mut last = (0u64, 0u64, 0u64);
+                while !done_prog.load(Ordering::Relaxed) && !cancel_prog.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    if done_prog.load(Ordering::Relaxed) || cancel_prog.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let cur = (
+                        counters_prog.files.load(Ordering::Relaxed),
+                        counters_prog.folders.load(Ordering::Relaxed),
+                        counters_prog.total_bytes.load(Ordering::Relaxed),
+                    );
+                    if cur != last {
+                        last = cur;
+                        let _ = app_prog.emit("folder-stats-progress", FolderStatsProgressEvent {
+                            path: path_prog.clone(),
+                            files: cur.0,
+                            folders: cur.1,
+                            total_bytes: cur.2,
+                        });
+                    }
+                }
+            });
+            let force = force_live.unwrap_or(false);
+            let cached_child = |sub: &Path| -> Option<FolderStats> {
+                if force {
+                    return None;
+                }
+                if let Some(hit) = st.folder_stats_cache.lock().get(sub, now_u64, 1800) {
+                    return Some(hit);
+                }
+                if let Some(idx_hit) = st.index.read().folder_stats(sub).or_else(|| disk_index_stats_for(&st, sub)) {
+                    if !cache_off(&st, sub) {
+                        st.folder_stats_cache.lock().put(sub, idx_hit.clone(), now_u64);
+                        st.folder_sizes.lock().put(sub, idx_hit.total_bytes, idx_hit.files, now_u64);
+                    }
+                    return Some(idx_hit);
+                }
+                None
+            };
+            let on_child_done = |sub: &Path, child_stats: &FolderStats| {
+                if !child_stats.complete {
+                    return;
+                }
+                if !cache_off(&st, sub) {
+                    st.folder_stats_cache.lock().put(sub, child_stats.clone(), now_u64);
+                    st.folder_sizes.lock().put(sub, child_stats.total_bytes, child_stats.files, now_u64);
+                }
+                if let Some(name) = sub.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                    let _ = app.emit("folder-size", FolderSizeEvent {
+                        dir: path.clone(),
+                        name,
+                        bytes: child_stats.total_bytes,
+                        files: child_stats.files,
+                        complete: true,
+                        cached: false,
+                    });
+                }
+            };
+            // Run active folder measurement on active_io so it never stalls behind background sweeps.
+            let res = st.pools.active_io().install(|| {
+                details::folder_stats_live(
+                    target,
+                    threads,
+                    Some(&cancel),
+                    Some(&counters),
+                    (!force).then_some(&cached_child as &(dyn Fn(&Path) -> Option<FolderStats> + Sync)),
+                    Some(&on_child_done),
+                )
+            });
+            progress_done.store(true, Ordering::Relaxed);
+            res
+        };
         if stats.complete && !cache_off(&st, target) {
             st.folder_stats_cache.lock().put(target, stats.clone(), now_u64);
             st.folder_sizes.lock().put(target, stats.total_bytes, stats.files, now_u64);
@@ -1232,9 +1345,13 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
                 if !refresh && cached_stats.complete {
                     continue;
                 }
-            } else if let Some(indexed) = st.index.read().folder_stats(&path) {
+            } else if let Some(indexed) = st.index.read().folder_stats(&path).or_else(|| disk_index_stats_for(&st, &path)) {
+                let now_u64 = now_secs().max(0) as u64;
                 if remember {
-                    st.folder_sizes.lock().put(&path, indexed.total_bytes, indexed.files, now_secs().max(0) as u64);
+                    st.folder_sizes.lock().put(&path, indexed.total_bytes, indexed.files, now_u64);
+                }
+                if !cache_off(&st, &path) {
+                    st.folder_stats_cache.lock().put(&path, indexed.clone(), now_u64);
                 }
                 let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name: name.clone(), bytes: indexed.total_bytes, files: indexed.files, complete: indexed.complete, cached: true });
                 if !refresh && indexed.complete {
@@ -1243,13 +1360,12 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
             }
             todo.push(name);
         }
-        // Measuring comes second: the listing and the first thumbnails get a head start, and
-        // shares are not walked at all.
-        for _ in 0..12 {
+        // Brief yield so initial listing renders smoothly before measuring uncached subfolders.
+        for _ in 0..3 {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(30));
         }
         if on_network(&st, Path::new(&dir)) {
             return;
