@@ -38,8 +38,8 @@
   position: relative;
 }
 .m-top-root { background: var(--bg); border-bottom-color: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
-.m-bar { display: flex; align-items: center; gap: 6px; min-height: var(--m-bar); padding: 4px 10px; }
-.m-bar-actions { flex: none; display: flex; align-items: center; gap: 2px; }
+.m-bar { display: flex; align-items: center; gap: 8px; min-height: var(--m-bar); padding: 4px 10px; }
+.m-bar-actions { flex: none; display: flex; align-items: center; gap: 6px; }
 .m-title { flex: 1; min-width: 0; margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-large-title { margin: 0; padding: 4px var(--m-pad) 10px; font-size: 32px; font-weight: 700; letter-spacing: -0.02em; }
 .m-icon-button, .m-back { flex: none; min-width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; border-radius: 50%; color: var(--text); }
@@ -138,15 +138,15 @@
 .m-app[data-selecting] .m-nav { display: none; }
 
 /* ---- Menus become sheets that rise from the bottom ------------------------ */
-.menu-backdrop[data-mobile] { background: rgba(0, 0, 0, 0.44); animation: cs-fade 0.14s ease-out; }
-.menu-backdrop[data-mobile] .context-menu { left: 0 !important; right: 0; top: auto !important; bottom: 0; width: 100%; min-width: 0; max-height: calc(0.78 * var(--dvh, var(--vh, 100vh))); padding: 10px 8px calc(10px + env(safe-area-inset-bottom, 0px)); border: 1px solid var(--border-strong); border-bottom: 0; border-radius: 24px 24px 0 0; background: var(--surface-raised); backdrop-filter: none; box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.42); animation: m-rise 0.18s ease-out; }
+.menu-backdrop[data-mobile] { background: rgba(0, 0, 0, 0.44); animation: cs-fade var(--anim-fast, 95ms) var(--anim-ease, ease-in-out); }
+.menu-backdrop[data-mobile] .context-menu { left: 0 !important; right: 0; top: auto !important; bottom: 0; width: 100%; min-width: 0; max-height: calc(0.78 * var(--dvh, var(--vh, 100vh))); padding: 10px 8px calc(10px + env(safe-area-inset-bottom, 0px)); border: 1px solid var(--border-strong); border-bottom: 0; border-radius: 24px 24px 0 0; background: var(--surface-raised); backdrop-filter: none; box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.42); animation: m-rise var(--anim-mid, 140ms) var(--anim-ease, ease-in-out); }
 .menu-backdrop[data-mobile] .context-menu::before { content: ""; display: block; width: 38px; height: 4px; margin: 0 auto 8px; border-radius: 2px; background: var(--border-strong); }
 .menu-backdrop[data-mobile] .menu-item { height: 50px; padding: 0 16px; gap: 14px; border-radius: 14px; font-size: 16px; }
 .menu-backdrop[data-mobile] .menu-item kbd { display: none; }
 .menu-backdrop[data-mobile] .menu-icon { width: 24px; display: inline-flex; align-items: center; justify-content: center; }
 .menu-backdrop[data-mobile] .menu-icon svg { width: 20px; height: 20px; }
 .menu-backdrop[data-mobile] .menu-separator { margin: 6px 14px; }
-@keyframes m-rise { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes m-rise { from { transform: translateY(18px); opacity: 0; } to { transform: none; opacity: 1; } }
 :root[data-animations="off"] .menu-backdrop[data-mobile] .context-menu { animation: none; }
 
 /* ---- Dialogs, settings, transfers, notices, toasts ------------------------ */
@@ -441,8 +441,19 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .m-app .setting { flex-wrap: wrap; }
 .m-app .setting > *:last-child { max-width: 100%; }
 .m-app .setting select, .m-app .setting input[type="text"], .m-app .setting .number-field { max-width: 100%; }
-.m-app .dialog-buttons { flex-wrap: wrap; }
+.m-app .dialog-buttons { flex-wrap: wrap; gap: 10px; }
 .m-app .dialog-buttons button { flex: 1 1 auto; min-width: 0; }
+.m-app .button-row,
+.m-app .row-buttons,
+.m-app .setting-buttons,
+.m-app .action-buttons,
+.m-app .perf-actions,
+.m-app .storage-confirm-actions,
+.m-app .storage-profile-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.m-app .updates-actions { width: 100%; justify-content: flex-start; margin-top: 4px; }
+.m-app .segmented { gap: 6px; flex-wrap: wrap; }
+.m-app .segmented button { height: 36px; padding: 0 12px; }
+.m-app .key-controls { flex-wrap: wrap; gap: 10px; }
 .m-app .preset-panel .preset-card { max-width: none; flex-basis: 100%; }
 
 /* Setup on a narrow screen: a "1fr" column grows to its widest content (a long line, a switch), pushing the cards past the edge. Let the columns shrink and wrap their text. */
