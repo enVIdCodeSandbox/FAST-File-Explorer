@@ -19,4 +19,11 @@ describe("the content security policy", () => {
   it("still lets Tauri guard the scripts", () => {
     expect(security.dangerousDisableAssetCspModification).not.toBe(true);
   });
+
+  it("allows blob previews for PDFs, audio, and video in the inspector", () => {
+    expect(security.csp).toMatch(/frame-src[^;]*blob:/);
+    expect(security.csp).toMatch(/child-src[^;]*blob:/);
+    expect(security.csp).toMatch(/object-src[^;]*blob:/);
+    expect(security.csp).toMatch(/media-src[^;]*blob:/);
+  });
 });
