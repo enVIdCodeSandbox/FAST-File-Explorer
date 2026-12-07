@@ -4,6 +4,13 @@ import { adv } from "../settings/advanced";
 import { applyPatch, applyUiPreset, PERF_PRESETS, UI_PRESETS } from "../settings/presets";
 import { SETTINGS } from "../settings/schema";
 import { resolveAnimationConfig, resolveAnimationTier } from "./animations";
+import detailsPaneSrc from "../components/DetailsPane.tsx?raw";
+import contextMenuSrc from "../components/ContextMenu.tsx?raw";
+
+const { readFileSync } = (await import(/* @vite-ignore */ "node:" + "fs")) as {
+  readFileSync: (p: URL, enc: string) => string;
+};
+const shellCss = readFileSync(new URL("../styles/shell.css", import.meta.url), "utf8");
 
 const emptySettings = () => ({
   general: {},
@@ -113,5 +120,33 @@ describe("animation settings & OS presets", () => {
     applyUiPreset(win, UI_PRESETS.find((p) => p.id === "windows")!, true);
     applyPatch(win, godlike.patch);
     expect(adv<boolean>(win, "ui.animations")).toBe(false);
+  });
+});
+
+describe("ease-in-out appear, selection, menu switch, resize & live measuring contracts", () => {
+  it("defines directional ease-in-out keyframes, marquee closing fade, and resize animation guards", () => {
+    for (const token of [
+      "@keyframes fe-from-left",
+      "@keyframes fe-from-right",
+      "@keyframes fe-from-top",
+      "@keyframes fe-from-bottom",
+      "@keyframes fe-submenu-in",
+      "@keyframes fe-submenu-flip-in",
+      "@keyframes fe-band-in",
+      "@keyframes fe-band-out",
+      ".select-band[data-closing]",
+      ".context-menu[data-submenu=\"1\"]",
+      ".context-menu[data-submenu=\"1\"][data-flip=\"left\"]",
+      ":not([data-resizing]) .sidebar-wrap",
+      ".measuring-live-pill",
+    ]) {
+      expect(shellCss).toContain(token);
+    }
+  });
+
+  it("keys submenus for transition replay and shows periodic partial stats while reading folders", () => {
+    expect(contextMenuSrc).toContain("<Panel key={open.id}");
+    expect(detailsPaneSrc).toContain("Still reading folder");
+    expect(detailsPaneSrc).toContain("displayStats");
   });
 });
