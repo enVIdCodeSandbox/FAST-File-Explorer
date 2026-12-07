@@ -1,0 +1,146 @@
+use crate::details::{folder_stats, stats_from_disk_index, FolderStatsCache};
+use crate::entry::list_dir;
+use crate::index::{Index, ScanOptions};
+use crate::pools::WorkerPools;
+use crate::resources::Budget;
+use std::fs;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn ci_env() -> bool {
+    std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some()
+}
+
+fn build_perf_fixture(root: &std::path::Path, dirs: usize, files_per_dir: usize) {
+    let payload = vec![b'x'; 512];
+    for d in 0..dirs {
+        let dir = root.join(format!("pkg_{d:03}/src/sub"));
+        fs::create_dir_all(&dir).unwrap();
+        for f in 0..files_per_dir {
+            let ext = match f % 3 {
+                0 => "rs",
+                1 => "ts",
+                _ => "txt",
+            };
+            fs::write(dir.join(format!("item_{f}.{ext}")), &payload).unwrap();
+        }
+    }
+}
+
+#[test]
+fn local_perf_index_scan_disk_stats_and_listing_budgets() {
+    if ci_env() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    // 100 packages * 15 files = 1,500 files + 300 nested directories.
+    build_perf_fixture(tmp.path(), 100, 15);
+
+    // 1. Index scan throughput & strict in-memory RAM ceiling (< 2 MB for 1,800 entries, < 1500 ms).
+    let t_scan = Instant::now();
+    let idx = Index::scan(&[tmp.path().to_path_buf()], &ScanOptions { threads: 4, ..Default::default() });
+    let scan_ms = t_scan.elapsed().as_millis();
+    assert!(idx.len() >= 1_800, "unexpected entry count {}", idx.len());
+    assert!(idx.memory_bytes() < 2 * 1024 * 1024, "index memory {} exceeded 2 MB budget", idx.memory_bytes());
+    assert!(scan_ms < 1_500, "Index::scan took {scan_ms}ms (budget < 1500ms)");
+
+    // 2. FASTIDX2 disk save + direct subtree disk stats speed (< 80 ms without loading drive into RAM).
+    let disk_file = tmp.path().join("perf.fastidx2");
+    idx.save(&disk_file).unwrap();
+    let target = tmp.path().join("pkg_042");
+    let t_disk = Instant::now();
+    let disk_stats = stats_from_disk_index(&disk_file, &target).unwrap();
+    let disk_ms = t_disk.elapsed().as_millis();
+    assert_eq!(disk_stats.files, 15);
+    assert!(disk_ms < 80, "stats_from_disk_index took {disk_ms}ms (budget < 80ms)");
+
+    // 3. Parallel live folder_stats budget across nested tree (< 1000 ms).
+    let t_stats = Instant::now();
+    let live = folder_stats(tmp.path(), 4, None);
+    let stats_ms = t_stats.elapsed().as_millis();
+    assert!(live.complete && live.files >= 1_500);
+    assert!(stats_ms < 1_000, "folder_stats took {stats_ms}ms (budget < 1000ms)");
+
+    // 4. Folder listing speed on direct directory read (< 100 ms).
+    let t_list = Instant::now();
+    let listed = list_dir(tmp.path(), true).unwrap();
+    let list_ms = t_list.elapsed().as_millis();
+    assert_eq!(listed.len(), 101); // 100 dirs + perf.fastidx2
+    assert!(list_ms < 100, "list_dir took {list_ms}ms (budget < 100ms)");
+
+    // 5. FolderStatsCache O(1) lookup stays sub-millisecond.
+    let mut cache = FolderStatsCache::default();
+    cache.put(tmp.path(), live, 100);
+    let t_cache = Instant::now();
+    assert!(cache.get(tmp.path(), 105, 1800).is_some());
+    assert!(t_cache.elapsed().as_millis() < 5);
+}
+
+#[test]
+fn local_perf_cancellation_and_isolated_pools_never_starve_metrics_or_io() {
+    if ci_env() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    build_perf_fixture(tmp.path(), 60, 15);
+
+    // Cooperative cancel must abort active folder_stats quickly instead of hanging for seconds.
+    let cancel = AtomicBool::new(true);
+    let t_cancel = Instant::now();
+    let aborted = folder_stats(tmp.path(), 4, Some(&cancel));
+    assert!(!aborted.complete);
+    assert!(t_cancel.elapsed().as_millis() < 30, "cancelled folder_stats took {}ms", t_cancel.elapsed().as_millis());
+
+    // Saturate background_io and active_io? Verify active_io runs immediately even when background_io is blocked!
+    let mut b = Budget::minimal();
+    b.io_threads = 2;
+    b.index_threads = 1;
+    let pools = WorkerPools::new(&b);
+    let gate = Arc::new(AtomicBool::new(true));
+    let entered = Arc::new(AtomicBool::new(false));
+    let g2 = gate.clone();
+    let e2 = entered.clone();
+    pools.background_io().spawn(move || {
+        e2.store(true, Ordering::SeqCst);
+        while g2.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    while !entered.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let t_iso = Instant::now();
+    let ran = AtomicUsize::new(0);
+    pools.active_io().install(|| {
+        ran.fetch_add(1, Ordering::SeqCst);
+    });
+    let t_metrics = Instant::now();
+    pools.metrics().install(|| {
+        ran.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(t_metrics.elapsed().as_millis() < 25);
+
+    // Also saturate `stats` pool and confirm `metrics` & `active_io` still finish within strict 25ms budget.
+    let s_entered = Arc::new(AtomicBool::new(false));
+    let s2 = s_entered.clone();
+    let g3 = gate.clone();
+    pools.stats().spawn(move || {
+        s2.store(true, Ordering::SeqCst);
+        while g3.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    while !s_entered.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let t_under_stats = Instant::now();
+    pools.metrics().install(|| {
+        ran.fetch_add(1, Ordering::SeqCst);
+    });
+    gate.store(false, Ordering::SeqCst);
+    assert_eq!(ran.load(Ordering::SeqCst), 3);
+    assert!(t_iso.elapsed().as_millis() < 25);
+    assert!(t_under_stats.elapsed().as_millis() < 25);
+}

@@ -70,6 +70,9 @@ pub mod netdrag;
 pub mod usage;
 pub mod watch;
 
+#[cfg(test)]
+mod perf_tests;
+
 pub use error::{CoreError, Result};
 
 /// Milliseconds since the Unix epoch for a `SystemTime`, if representable.
