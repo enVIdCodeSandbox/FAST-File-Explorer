@@ -127,6 +127,8 @@ function Panel({
     const clamped = clampMenuPos(x, y, width, height, window.innerWidth, window.innerHeight, depth, anchorLeft);
     el.style.left = `${toZoomCss(clamped.x, z)}px`;
     el.style.top = `${toZoomCss(clamped.y, z)}px`;
+    if (depth > 0 && clamped.x < x - 2) el.setAttribute("data-flip", "left");
+    else el.removeAttribute("data-flip");
     if (depth === 0 && !focusedOnce.current) {
       focusedOnce.current = true;
       el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
@@ -165,7 +167,7 @@ function Panel({
       : { x, y };
   return (
     <>
-      <div ref={ref} className="context-menu" role="menu" data-depth={depth} style={{ left: toZoomCss(initPos.x, z), top: toZoomCss(initPos.y, z) }} onKeyDown={onKeyDown}>
+      <div ref={ref} className="context-menu" role="menu" data-depth={depth} data-submenu={depth > 0 ? "1" : undefined} style={{ left: toZoomCss(initPos.x, z), top: toZoomCss(initPos.y, z) }} onKeyDown={onKeyDown}>
         {items.map((item) => (
           <div key={item.id} role="none">
             {item.separatorBefore && <div className="menu-separator" role="separator" />}
@@ -211,7 +213,7 @@ function Panel({
         ))}
       </div>
       {active && active.children && (
-        <Panel items={active.children} x={open.right - 2} y={open.top} depth={depth + 1} onClose={() => setOpen(null)} closeAll={closeAll ?? onClose} anchorLeft={open.left} />
+        <Panel key={open.id} items={active.children} x={open.right - 2} y={open.top} depth={depth + 1} onClose={() => setOpen(null)} closeAll={closeAll ?? onClose} anchorLeft={open.left} />
       )}
     </>
   );

@@ -615,7 +615,7 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
               ))}
             </div>
           ) : (
-            <>
+            <div className="settings-section-stage" key={q ? "__search__" : section}>
               {q && bySection.length === 0 && <p className="muted">No settings match "{query}".</p>}
               {bySection.map(([name, defs]) => (
             <section key={name}>
@@ -685,7 +685,7 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
               <About />
             </section>
           )}
-            </>
+            </div>
           )}
           </div>
           {!mobile && <SaveBar />}

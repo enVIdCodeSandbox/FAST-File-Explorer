@@ -93,6 +93,7 @@ function Frame({ id, layout, setLayout, children, onGrab }: FrameProps) {
     if (!el) return;
     const target = e.currentTarget;
     target.setPointerCapture(e.pointerId);
+    document.documentElement.setAttribute("data-resizing", "");
     const start = sideDock ? el.offsetWidth : el.offsetHeight;
     const at = sideDock ? e.clientX : e.clientY;
     // Dragging towards the middle of the window makes the panel bigger.
@@ -108,11 +109,14 @@ function Frame({ id, layout, setLayout, children, onGrab }: FrameProps) {
     const up = () => {
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+      document.documentElement.removeAttribute("data-resizing");
       setDragSize(null);
       setLayout(patchPanel(layout, id, { size: latest }));
     };
     target.addEventListener("pointermove", move as EventListener);
     target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
   };
 
   const showGrip = edit || floating;

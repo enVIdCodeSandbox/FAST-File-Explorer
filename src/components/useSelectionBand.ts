@@ -4,7 +4,7 @@
 // when the pointer is near or past its top or bottom edge). Ctrl toggles what the box touches and
 // Shift adds it, both relative to what was chosen before the press; Escape puts that back.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type React from "react";
 import { adv } from "../settings/advanced";
 import { useStore } from "../store";
@@ -28,9 +28,13 @@ interface Options {
 
 export function useSelectionBand(o: Options) {
   const [band, setBand] = useState<{ l: number; t: number; w: number; h: number } | null>(null);
+  const [bandClosing, setBandClosing] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // The drag outlives renders, so it reads the latest layout and items from here.
   const live = useRef(o);
   live.current = o;
+
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
 
   const startBand = (ev: React.MouseEvent) => {
     const el = o.scroller.current;
@@ -76,6 +80,8 @@ export function useSelectionBand(o: Options) {
       const l = Math.min(startX, x), r = Math.max(startX, x), t = Math.min(startY, y), b = Math.max(startY, y);
       if (!moved && Math.hypot(pointer.x - ev.clientX, pointer.y - ev.clientY) < 4) return;
       moved = true;
+      clearTimeout(closeTimer.current);
+      setBandClosing(false);
       setBand({ l, t, w: r - l, h: b - t });
       const hits = touchedIndexes(live.current.geometry, l, t, r, b);
       const keys = live.current.keys;
@@ -116,7 +122,17 @@ export function useSelectionBand(o: Options) {
       window.removeEventListener("mouseup", up);
       window.removeEventListener("keydown", key, true);
       cancelAnimationFrame(raf);
-      setBand(null);
+      if (moved) {
+        setBandClosing(true);
+        clearTimeout(closeTimer.current);
+        closeTimer.current = setTimeout(() => {
+          setBand(null);
+          setBandClosing(false);
+        }, 105);
+      } else {
+        setBandClosing(false);
+        setBand(null);
+      }
       if (restore) live.current.commit(before);
     };
     const up = () => stop(false);
@@ -133,5 +149,5 @@ export function useSelectionBand(o: Options) {
     raf = requestAnimationFrame(tick);
   };
 
-  return { band, startBand };
+  return { band, bandClosing, startBand };
 }

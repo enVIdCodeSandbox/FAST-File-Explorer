@@ -1731,6 +1731,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
     const startW = collapsed ? COLLAPSED_WIDTH : appearance.sidebarWidth;
     const target = e.currentTarget;
     target.setPointerCapture(e.pointerId);
+    document.documentElement.setAttribute("data-resizing", "");
     let latest = startW;
     const move = (ev: PointerEvent) => {
       latest = startW + (ev.clientX - startX) / leftScale;
@@ -1739,6 +1740,8 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
     const up = () => {
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+      document.documentElement.removeAttribute("data-resizing");
       setDragWidth(null);
       // Dragged nearly shut: fold down to icons. Otherwise remember the width.
       if (latest < MIN_WIDTH - 30) updateSettings((s) => void (s.appearance.sidebarCollapsed = true));
@@ -1746,6 +1749,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
     };
     target.addEventListener("pointermove", move as EventListener);
     target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
   };
 
   const item = (

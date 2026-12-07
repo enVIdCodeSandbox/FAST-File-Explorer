@@ -1219,7 +1219,7 @@ export function FileView({ path }: { path: string }) {
   };
 
   // ---- Selection box (see useSelectionBand) ---------------------------------------
-  const { band, startBand } = useSelectionBand({
+  const { band, bandClosing, startBand } = useSelectionBand({
     scroller,
     geometry: { count: entries.length, details, rowHeight, headerHeight, rowsWidth, columnsPerRow, tileW, tileH },
     keys: useMemo(() => entries.map((e) => e.name), [entries]),
@@ -1676,6 +1676,7 @@ export function FileView({ path }: { path: string }) {
     ev.stopPropagation();
     const target = ev.currentTarget;
     target.setPointerCapture(ev.pointerId);
+    document.documentElement.setAttribute("data-resizing", "");
     const startX = ev.clientX;
     // Start from the width the column has now (Name may be narrower than it is set to).
     const start = colWidth(def.id);
@@ -1687,11 +1688,14 @@ export function FileView({ path }: { path: string }) {
     const up = () => {
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+      document.documentElement.removeAttribute("data-resizing");
       setLiveWidths({});
       setWidths({ [def.id]: latest });
     };
     target.addEventListener("pointermove", move as EventListener);
     target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
   };
 
   /** The width a column needs to show everything in it (the longest value or the heading). */
@@ -2097,7 +2101,7 @@ export function FileView({ path }: { path: string }) {
             )}
           </div>
         )}
-        {band && <div className="select-band" style={{ left: band.l, top: band.t, width: band.w, height: band.h }} />}
+        {band && <div className="select-band" data-closing={bandClosing || undefined} style={{ left: band.l, top: band.t, width: band.w, height: band.h }} />}
       </div>
       {mobile && selecting && (
         <>
