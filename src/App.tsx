@@ -36,13 +36,13 @@ import { Notices } from "./components/Notices";
 import { DetachedTransfers, Transfers } from "./components/Transfers";
 import { BugReportModal } from "./components/BugReportModal";
 import { DrivesView, HomeView, SearchView } from "./components/Views";
-import { commandById, commandsFor, mouseComboOf } from "./settings/keys";
+import { commandById, commandsFor, commandsForSequence, comboOf, hasSequencePrefix, mouseComboOf } from "./settings/keys";
 import { noteFsActivity, startLiveTracker, useLive } from "./util/liveFiles";
 import { barAtElement, stepBarScale, type ZoomableBar } from "./util/barZoom";
 import { wheelSteps } from "./util/zoomKeys";
-import { ask, onJobFinished, redoLast, undoLast, useStore } from "./store";
+import { ask, deletePaths, onJobFinished, redoLast, showProperties, undoLast, useStore } from "./store";
 import { useAppearance } from "./useAppearance";
-import { HOME, THIS_PC, isAppLocation, isArchiveLoc, isRemote, isSshLoc, parentPath, parseLocation } from "./util/path";
+import { HOME, THIS_PC, isAppLocation, isArchiveLoc, isRemote, isSshLoc, parentPath, parseLocation, searchLocation } from "./util/path";
 import { Tooltips } from "./components/Tooltip";
 import { listenForExternalDrops } from "./externalDrop";
 import { panelsAt, type PanelId } from "./util/layout";
@@ -63,6 +63,9 @@ const DetachedMetrics = lazy(() => import("./components/Metrics").then((m) => ({
 const TerminalPanel = lazy(() => import("./components/Terminal").then((m) => ({ default: m.TerminalPanel })));
 const DetachedTerminal = lazy(() => import("./components/Terminal").then((m) => ({ default: m.DetachedTerminal })));
 const BatchRename = lazy(() => import("./components/BatchRename").then((m) => ({ default: m.BatchRename })));
+const GoToDialog = lazy(() => import("./components/GoToDialog").then((m) => ({ default: m.GoToDialog })));
+const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const QuickSearchModal = lazy(() => import("./components/QuickSearchModal").then((m) => ({ default: m.QuickSearchModal })));
 const NetworkSignIn = lazy(() => import("./components/NetworkSignIn").then((m) => ({ default: m.NetworkSignIn })));
 const ConnectServer = lazy(() => import("./components/ConnectServer").then((m) => ({ default: m.ConnectServer })));
 const ShareDialog = lazy(() => import("./components/Share").then((m) => ({ default: m.ShareDialog })));
@@ -103,6 +106,11 @@ function AppInner() {
   const setupOpen = useStore((s) => s.setupOpen);
   const metricsOpen = useStore((s) => s.metricsOpen);
   const tasksOpen = useStore((s) => s.tasksOpen);
+  const goToOpen = useStore((s) => s.goToOpen);
+  const paletteOpen = useStore((s) => s.paletteOpen);
+  const quickSearchOpen = useStore((s) => s.quickSearchOpen);
+  const quickSearchScope = useStore((s) => s.quickSearchScope);
+  const quickSearchMode = useStore((s) => s.quickSearchMode);
   const settings = useStore((s) => s.settings);
   const showDetails = useStore((s) => s.settings?.appearance.showDetailsPane);
   const terminalOpen = useTerminal((s) => s.open);
@@ -435,14 +443,33 @@ function AppInner() {
   }, []);
 
   useEffect(() => {
+    let pendingSeq: { combo: string; at: number } | null = null;
     const onKey = (e: KeyboardEvent) => {
       const s = useStore.getState();
       if (s.dialog) return;
-      // While a shortcut is being recorded in Settings, leave the keys alone.
+      // While a shortcut is being recorded in Settings or the Command Palette, leave the keys alone.
       if ((e.target as HTMLElement | null)?.closest?.("[data-capture-key]")) return;
+      const typing = !!(e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]");
+      const combo = comboOf(e);
+      if (pendingSeq && Date.now() - pendingSeq.at < 700 && combo) {
+        const first = pendingSeq.combo;
+        pendingSeq = null;
+        const seqCmd = commandsForSequence(s.settings, first, combo)[0];
+        if (seqCmd && (!typing || !!(e.ctrlKey || e.metaKey || e.altKey))) {
+          if (dispatchCommandById(seqCmd, { typing, target: e.target as HTMLElement | null })) {
+            e.preventDefault();
+            return;
+          }
+        }
+      }
+      if (combo && hasSequencePrefix(s.settings, combo) && (!typing || !!(e.ctrlKey || e.metaKey || e.altKey))) {
+        pendingSeq = { combo, at: Date.now() };
+        e.preventDefault();
+        return;
+      }
+      pendingSeq = null;
       // Undo and Redo work wherever the focus is (a dialog that just closed leaves none), except while typing,
       // where the text box has its own undo. Their keys are the ones set in Settings > Advanced > Keyboard.
-      const typing = (e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]");
       const command = commandsFor(s.settings, e).find((id) => commandById(id)?.scope === "app") ?? null;
       if (!command) return;
       // In the built-in terminal these are the shell's own keys (Ctrl+R searches its history, Ctrl+Y pastes what was cut).
@@ -550,6 +577,24 @@ function AppInner() {
             <Part later><ConnectServer /></Part>
             <Part later><NetworkSignIn /></Part>
             <Part later><MacAccessPrompt /></Part>
+            {goToOpen && <Part><GoToDialog onClose={() => useStore.getState().openGoTo(false)} /></Part>}
+            {paletteOpen && (
+              <Part>
+                <CommandPalette
+                  onClose={() => useStore.getState().openPalette(false)}
+                  onDispatchKeyCommand={(id) => void dispatchCommandById(id, { typing: false, target: null })}
+                />
+              </Part>
+            )}
+            {quickSearchOpen && (
+              <Part>
+                <QuickSearchModal
+                  initialScope={quickSearchScope}
+                  initialMode={quickSearchMode}
+                  onClose={() => useStore.getState().openQuickSearch(false)}
+                />
+              </Part>
+            )}
             {reviewBugName && <BugReportModal name={reviewBugName} onClose={() => setReviewBugName(null)} />}
             <Dialog />
             <Toast />
@@ -650,6 +695,24 @@ function AppInner() {
       <Part later><ConnectServer /></Part>
       <Part later><NetworkSignIn /></Part>
       <Part later><MacAccessPrompt /></Part>
+      {goToOpen && <Part><GoToDialog onClose={() => useStore.getState().openGoTo(false)} /></Part>}
+      {paletteOpen && (
+        <Part>
+          <CommandPalette
+            onClose={() => useStore.getState().openPalette(false)}
+            onDispatchKeyCommand={(id) => void dispatchCommandById(id, { typing: false, target: null })}
+          />
+        </Part>
+      )}
+      {quickSearchOpen && (
+        <Part>
+          <QuickSearchModal
+            initialScope={quickSearchScope}
+            initialMode={quickSearchMode}
+            onClose={() => useStore.getState().openQuickSearch(false)}
+          />
+        </Part>
+      )}
       <DragOverlay />
       <Tooltips />
       <Dialog />
@@ -757,6 +820,8 @@ function runAppCommand(command: string, ctx: { typing: boolean; target: HTMLElem
     case "reopenTab": s.reopenTab(); return true;
     case "duplicateTab": s.duplicateTab(s.activeTab); return true;
     case "settings": s.openSettings(); return true;
+    case "goTo": s.openGoTo(true); return true;
+    case "commandPalette": s.openPalette(true); return true;
     case "nextTab": s.activate(s.tabs[(i + 1) % n].id); return true;
     case "prevTab": s.activate(s.tabs[(i + n - 1) % n].id); return true;
     case "tabLast": s.activate(tabAt(n - 1).id); return true;
@@ -783,6 +848,82 @@ function runAppCommand(command: string, ctx: { typing: boolean; target: HTMLElem
       }
       return false;
     }
+  }
+}
+
+/** Dispatch any command id (including nav/list/pane actions from the Command Palette or multi-key sequences). */
+function dispatchCommandById(command: string, ctx: { typing: boolean; target: HTMLElement | null }): boolean {
+  if (runAppCommand(command, ctx)) return true;
+  if (paneCommand(command)) return true;
+  const s = useStore.getState();
+  const place = s.tabs.find((t) => t.id === s.activeTab)?.location ?? "";
+  const loc = parseLocation(place);
+  const folder = loc.kind === "folder" ? loc.path : null;
+  switch (command) {
+    case "goUpList":
+      if (!folder) return false;
+      s.navigate(parentPath(folder) ?? THIS_PC);
+      return true;
+    case "focusAddress":
+    case "focusAddressAlt":
+    case "focusAddressF4":
+      s.openGoTo(true);
+      return true;
+    case "focusSearch":
+    case "searchGlobal": {
+      const mode = command === "searchGlobal" ? "global" : "level";
+      const scope = mode === "global" ? null : folder;
+      if (adv<boolean>(s.settings, "search.centeredModal")) {
+        s.openQuickSearch({ scope, mode });
+        return true;
+      }
+      const box = document.querySelector<HTMLInputElement>(".search-box input");
+      if (box) {
+        box.focus();
+        box.select();
+        return true;
+      }
+      s.navigate(searchLocation("", scope, mode));
+      return true;
+    }
+    case "selectAll": s.runCommand("selectAll"); return true;
+    case "selectGroup": s.runCommand("selectGroup"); return true;
+    case "deselectGroup": s.runCommand("deselectGroup"); return true;
+    case "invertSelection":
+    case "invertSelectionAlt": s.runCommand("invert"); return true;
+    case "restoreSelection": s.runCommand("restoreSelection"); return true;
+    case "open": s.runCommand("open"); return true;
+    case "view":
+    case "quickLook": s.runCommand("quickLook"); return true;
+    case "rename": s.runCommand("rename"); return true;
+    case "newFolder": s.runCommand("newFolder"); return true;
+    case "newFile": s.runCommand("newFile"); return true;
+    case "paste": s.runCommand("paste"); return true;
+    case "copy":
+    case "cut": {
+      if (!s.selection.length) return false;
+      s.setClipboard({ op: command === "cut" ? "move" : "copy", paths: s.selection });
+      s.showToast(command === "cut" ? `Cut ${s.selection.length}` : `Copied ${s.selection.length}`);
+      return true;
+    }
+    case "copyPath": {
+      const targets = s.selection.length ? s.selection : folder ? [folder] : [];
+      if (!targets.length) return false;
+      void navigator.clipboard.writeText(targets.join("\n")).then(() => s.showToast("Path copied."));
+      return true;
+    }
+    case "delete":
+      if (!s.selection.length) return false;
+      void deletePaths(s.selection);
+      return true;
+    case "properties": {
+      const targets = s.selection.length ? s.selection : folder ? [folder] : [];
+      if (!targets.length) return false;
+      void showProperties(targets);
+      return true;
+    }
+    default:
+      return false;
   }
 }
 

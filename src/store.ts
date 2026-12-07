@@ -71,6 +71,7 @@ import {
   rememberDevicesAndDrives,
   type DeviceSnapshot,
 } from "./util/deviceConnection";
+import { navigatorConnectionKind } from "./util/network";
 
 /** The columns shown by default: what was chosen last, or the widths saved before columns could be chosen. */
 function loadColumnSet(): ColumnSet {
@@ -332,6 +333,14 @@ interface State {
   viewing: string | null;
   /** Phone layout: the open folder is in "select" mode (ticks on every item, actions along the bottom). */
   selecting: boolean;
+  goToOpen: boolean;
+  paletteOpen: boolean;
+  quickSearchOpen: boolean;
+  quickSearchScope: string | null;
+  quickSearchMode: import("./util/path").SearchMode | null;
+  openGoTo: (open?: boolean) => void;
+  openPalette: (open?: boolean) => void;
+  openQuickSearch: (opts?: { scope?: string | null; mode?: import("./util/path").SearchMode | null } | false) => void;
   settingsOpen: boolean;
   /** The Tasks window (the button next to Share), and a task it should open already filled in. */
   tasksOpen: boolean;
@@ -652,7 +661,7 @@ function commitSettings(current: Settings, next: Settings) {
   set({ settings: next });
   // Changes show at once either way. They are written to disk right away unless the person
   // turned "Save changes automatically" off; the Save button then writes them.
-  const auto = adv<boolean>(next, "ui.autoSave");
+  const auto = adv<boolean>(next, "ui.autoSave") || isMobileOs(get().info?.os);
   if (auto || adv<boolean>(current, "ui.autoSave") !== auto) {
     set({ unsaved: false, savedSettings: null });
     void api.setSettings(next).catch((e) => get().showToast(String(e)));
@@ -794,6 +803,23 @@ export const useStore = create<State>((set, get) => ({
   popout: null,
   selecting: false,
   viewing: null,
+  goToOpen: false,
+  paletteOpen: false,
+  quickSearchOpen: false,
+  quickSearchScope: null,
+  quickSearchMode: null,
+  openGoTo: (open = true) => set({ goToOpen: open, paletteOpen: false, quickSearchOpen: false }),
+  openPalette: (open = true) => set({ paletteOpen: open, goToOpen: false, quickSearchOpen: false }),
+  openQuickSearch: (opts) =>
+    opts === false
+      ? set({ quickSearchOpen: false })
+      : set({
+          quickSearchOpen: true,
+          quickSearchScope: opts?.scope ?? null,
+          quickSearchMode: opts?.mode ?? null,
+          goToOpen: false,
+          paletteOpen: false,
+        }),
   command: null,
   runCommand: (name) => set({ command: { name, tick: (get().command?.tick ?? 0) + 1 } }),
   settingsOpen: false,
@@ -1120,7 +1146,7 @@ export const useStore = create<State>((set, get) => ({
     publishDepths();
     // The changes are final now. With automatic saving they are written, so nothing is left only in memory.
     const cur = get().settings;
-    if (wasActive && cur && adv<boolean>(cur, "ui.autoSave")) void api.setSettings(cur).catch((e) => get().showToast(String(e)));
+    if (wasActive && cur && (adv<boolean>(cur, "ui.autoSave") || isMobileOs(get().info?.os))) void api.setSettings(cur).catch((e) => get().showToast(String(e)));
   },
   undoSettings: () => stepSettings("undo"),
   redoSettings: () => stepSettings("redo"),
@@ -1260,6 +1286,8 @@ export const useStore = create<State>((set, get) => ({
   },
 
   refreshLink: () => {
+    const hint = navigatorConnectionKind();
+    void api.networkHintSet(hint).catch(() => {});
     void api
       .networkLink()
       .then((link) => {

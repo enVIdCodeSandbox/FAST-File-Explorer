@@ -383,6 +383,9 @@ function closeTopmost(): boolean {
     return true;
   }
   if (s.dialog) return s.dialog.resolve(null), true;
+  if (s.quickSearchOpen) return s.openQuickSearch(false), true;
+  if (s.paletteOpen) return s.openPalette(false), true;
+  if (s.goToOpen) return s.openGoTo(false), true;
   if (s.viewing) return useStore.setState({ viewing: null }), true;
   if (s.properties) return useStore.setState({ properties: null }), true;
   if (s.shareFor) return useStore.setState({ shareFor: null }), true;
@@ -543,6 +546,8 @@ export function MobileApp({ location, overlays }: { location: string; overlays: 
       },
       { id: "m-transfers", label: "Transfers", icon: "forward", run: () => useStore.setState({ transfersOpen: true }) },
       { id: "m-notices", label: "Recent actions", icon: "info", run: () => useStore.setState({ noticesOpen: true, unreadNotices: 0 }) },
+      { id: "m-goto", label: "Go to folder or path…", icon: "forward", run: () => useStore.getState().openGoTo(true) },
+      { id: "m-palette", label: "Command palette", icon: "terminal", run: () => useStore.getState().openPalette(true) },
       { id: "m-metrics", label: "Metrics & telemetry", icon: "chart", run: () => useStore.getState().openMetrics() },
       { id: "m-settings", label: "Settings", icon: "settings", run: openSettings },
     ];
@@ -642,7 +647,19 @@ export function MobileApp({ location, overlays }: { location: string; overlays: 
               <div className="m-bar">
                 <span className="grow" />
                 {chrome === "samsung" && (
-                  <button className="m-icon-button" aria-label="Search" onClick={() => setSearching((v) => !v)}><Icon name="search" size={20} /></button>
+                  <button
+                    className="m-icon-button"
+                    aria-label="Search"
+                    onClick={() => {
+                      if (adv<boolean>(settings, "search.centeredModal")) {
+                        useStore.getState().openQuickSearch({ scope: null, mode: null });
+                      } else {
+                        setSearching((v) => !v);
+                      }
+                    }}
+                  >
+                    <Icon name="search" size={20} />
+                  </button>
                 )}
                 {menuButton}
               </div>
@@ -665,7 +682,17 @@ export function MobileApp({ location, overlays }: { location: string; overlays: 
             )}
             <div className="m-bar-actions">
               {(loc.kind === "folder" || loc.kind === "search") && (
-                <button className="m-icon-button" aria-label={searching ? "Close search" : "Search"} onClick={() => setSearching((v) => !v)}>
+                <button
+                  className="m-icon-button"
+                  aria-label={searching ? "Close search" : "Search"}
+                  onClick={() => {
+                    if (adv<boolean>(settings, "search.centeredModal")) {
+                      useStore.getState().openQuickSearch({ scope: loc.kind === "folder" ? loc.path : null, mode: null });
+                    } else {
+                      setSearching((v) => !v);
+                    }
+                  }}
+                >
                   <Icon name={searching ? "close" : "search"} size={19} />
                 </button>
               )}

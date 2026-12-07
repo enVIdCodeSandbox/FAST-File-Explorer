@@ -681,6 +681,10 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
       const chordOn = adv<boolean>(useStore.getState().settings, "search.chord");
       const focusBox = (m: SearchMode | null) => {
         e.preventDefault();
+        if (adv<boolean>(useStore.getState().settings, "search.centeredModal")) {
+          useStore.getState().openQuickSearch({ scope: scopeRef.current, mode: m ?? modeRef.current });
+          return;
+        }
         if (m) applyMode(m);
         searchRef.current?.focus();
         searchRef.current?.select();
@@ -922,7 +926,19 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
           aria-label="Search"
           title={`Search (${[sk("focusSearch"), sk("searchGlobal")].filter(Boolean).join(", ")}) — try: report *.pdf ext:jpg type:folder size:>10mb`}
           onChange={(e) => onSearch(e.target.value)}
-          onFocus={() => setBoxFocused(true)}
+          onMouseDown={(e) => {
+            if (!adv<boolean>(settings, "search.centeredModal")) return;
+            e.preventDefault();
+            useStore.getState().openQuickSearch({ scope: scopeRef.current, mode: modeRef.current });
+          }}
+          onFocus={(e) => {
+            if (adv<boolean>(settings, "search.centeredModal")) {
+              e.currentTarget.blur();
+              useStore.getState().openQuickSearch({ scope: scopeRef.current, mode: modeRef.current });
+              return;
+            }
+            setBoxFocused(true);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               setBoxFocused(false);
@@ -1150,6 +1166,8 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
           ]
         : []),
       { id: "newTab", label: "New tab", shortcut: sk("newTab"), separatorBefore: true, run: () => useStore.getState().newTab() },
+      { id: "goTo", label: "Go to folder or path…", shortcut: sk("goTo"), icon: "forward", run: () => useStore.getState().openGoTo(true) },
+      { id: "commandPalette", label: "Command palette…", shortcut: sk("commandPalette"), icon: "terminal", run: () => useStore.getState().openPalette(true) },
       { id: "selectAll", label: "Select all", shortcut: sk("selectAll"), disabled: !inFolder, run: () => useStore.getState().runCommand("selectAll") },
       { id: "selectNone", label: "Select none", disabled: !inFolder, run: () => useStore.getState().runCommand("selectNone") },
       { id: "invert", label: "Invert selection", shortcut: sk("invertSelection"), disabled: !inFolder, run: () => useStore.getState().runCommand("invert") },
