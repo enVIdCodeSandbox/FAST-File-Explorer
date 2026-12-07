@@ -140,6 +140,8 @@ pub struct AppState {
     pub size_cancel: Mutex<Arc<AtomicBool>>,
     /// Stops any superseded live folder-stats walk when Details switches targets or closes.
     pub stats_cancel: Mutex<Arc<AtomicBool>>,
+    /// Stops superseded multi-selection stat walks when marquee/keyboard selection changes rapidly.
+    pub multi_stats_cancel: Mutex<Arc<AtomicBool>>,
     /// Folder sizes measured recently: path to (bytes, files, when).
     pub folder_sizes: Mutex<fast_core::sizecache::SizeCache>,
     /// Bounded RAM cache of full `FolderStats` so Details pane re-selections return immediately.

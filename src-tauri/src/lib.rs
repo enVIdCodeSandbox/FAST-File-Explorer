@@ -184,6 +184,7 @@ pub fn run() {
                 search_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 size_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 stats_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+                multi_stats_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 // Read in the background (a long-used cache is tens of MB of JSON): sizes show as they are found until it is in.
                 folder_sizes: Mutex::new(fast_core::sizecache::SizeCache::loading()),
                 folder_stats_cache: Mutex::new(fast_core::details::FolderStatsCache::with_capacity(96)),

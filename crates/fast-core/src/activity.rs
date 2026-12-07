@@ -369,7 +369,23 @@ pub fn begin(area: &str, what: &str, detail: &str, always: bool) -> Span {
     Span { id, done: false }
 }
 
+/// Copyable heartbeat handle allowing worker progress tickers to reset the hung clock.
+#[derive(Clone, Copy)]
+pub struct SpanBeat(u64);
+
+impl SpanBeat {
+    pub fn beat(self) {
+        if self.0 != 0 {
+            with(|l| l.beat(self.0));
+        }
+    }
+}
+
 impl Span {
+    /// Returns a `Send + Sync` handle for resetting this span's hung clock from progress callbacks.
+    pub fn beat_handle(&self) -> SpanBeat {
+        SpanBeat(self.id)
+    }
     /// Makes this the action that [`detail`] describes, on the calling thread.
     pub fn enter(&self) {
         CURRENT.with(|c| c.set(self.id));

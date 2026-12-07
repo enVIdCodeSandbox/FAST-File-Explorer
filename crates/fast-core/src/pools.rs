@@ -11,21 +11,24 @@ struct Slot {
     pool: Option<Arc<ThreadPool>>,
 }
 
-/// Separate thread pools for interactive I/O, background indexing/usage/cache flushes,
-/// visible viewport thumbnails, and background/slow thumbnails.
+/// Separate thread pools for interactive I/O, folder measurement, live telemetry metrics,
+/// background indexing/usage/cache flushes, visible viewport thumbnails, and background/slow thumbnails.
 pub struct WorkerPools {
     active_io: RwLock<Slot>,
+    stats: RwLock<Slot>,
+    metrics: RwLock<Slot>,
     background_io: RwLock<Slot>,
     thumb_fast: RwLock<Slot>,
     thumb_bg: RwLock<Slot>,
 }
 
-fn target_counts(budget: &Budget) -> (usize, usize, usize, usize) {
+fn target_counts(budget: &Budget) -> (usize, usize, usize, usize, usize) {
     let active = if budget.background { 1 } else { budget.io_threads.max(1) };
+    let stats = if budget.background { 1 } else { budget.io_threads.clamp(2, 6) };
     let bg = budget.index_threads.max(1);
     let tf = if budget.thumbnails { budget.thumb_threads.max(1) } else { 0 };
     let tb = if budget.thumbnails { budget.slow_thumb_threads.max(1) } else { 0 };
-    (active, bg, tf, tb)
+    (active, stats, bg, tf, tb)
 }
 
 fn build_pool(prefix: &'static str, threads: usize) -> Arc<ThreadPool> {
@@ -52,9 +55,11 @@ fn update_slot(slot: &RwLock<Slot>, prefix: &'static str, desired: usize) {
 
 impl WorkerPools {
     pub fn new(budget: &Budget) -> Self {
-        let (active, bg, tf, tb) = target_counts(budget);
+        let (active, stats, bg, tf, tb) = target_counts(budget);
         Self {
             active_io: RwLock::new(Slot { threads: active, pool: Some(build_pool("fast-active-io", active)) }),
+            stats: RwLock::new(Slot { threads: stats, pool: Some(build_pool("fast-stats", stats)) }),
+            metrics: RwLock::new(Slot { threads: 2, pool: Some(build_pool("fast-metrics", 2)) }),
             background_io: RwLock::new(Slot { threads: bg, pool: Some(build_pool("fast-bg-io", bg)) }),
             thumb_fast: RwLock::new(Slot { threads: tf, pool: (tf > 0).then(|| build_pool("fast-thumb-fast", tf)) }),
             thumb_bg: RwLock::new(Slot { threads: tb, pool: (tb > 0).then(|| build_pool("fast-thumb-bg", tb)) }),
@@ -64,16 +69,29 @@ impl WorkerPools {
     /// Update pool sizes when the resource budget changes. Pools whose size
     /// did not change are left untouched.
     pub fn resize(&self, budget: &Budget) {
-        let (active, bg, tf, tb) = target_counts(budget);
+        let (active, stats, bg, tf, tb) = target_counts(budget);
         update_slot(&self.active_io, "fast-active-io", active);
+        update_slot(&self.stats, "fast-stats", stats);
         update_slot(&self.background_io, "fast-bg-io", bg);
         update_slot(&self.thumb_fast, "fast-thumb-fast", tf);
         update_slot(&self.thumb_bg, "fast-thumb-bg", tb);
     }
 
-    /// Active folder listing, interactive stats, columns, and search queries.
+    /// Active folder listing, columns, and interactive search queries.
     pub fn active_io(&self) -> Arc<ThreadPool> {
         self.active_io.read().pool.as_ref().expect("active_io pool").clone()
+    }
+
+    /// Isolated pool for interactive folder measurements & multi-selection stats so scans
+    /// never starve directory navigation or live performance telemetry.
+    pub fn stats(&self) -> Arc<ThreadPool> {
+        self.stats.read().pool.as_ref().expect("stats pool").clone()
+    }
+
+    /// Always-available telemetry/metrics pool so app resource usage and activity monitors
+    /// never wait behind filesystem scans or background I/O.
+    pub fn metrics(&self) -> Arc<ThreadPool> {
+        self.metrics.read().pool.as_ref().expect("metrics pool").clone()
     }
 
     /// Background indexing, folder size sweeps, disk usage scans, and cache persistence.
@@ -94,6 +112,17 @@ impl WorkerPools {
     pub fn counts(&self) -> (usize, usize, usize, usize) {
         (
             self.active_io.read().threads,
+            self.background_io.read().threads,
+            self.thumb_fast.read().threads,
+            self.thumb_bg.read().threads,
+        )
+    }
+
+    pub fn all_counts(&self) -> (usize, usize, usize, usize, usize, usize) {
+        (
+            self.active_io.read().threads,
+            self.stats.read().threads,
+            self.metrics.read().threads,
             self.background_io.read().threads,
             self.thumb_fast.read().threads,
             self.thumb_bg.read().threads,
@@ -138,6 +167,52 @@ mod tests {
         assert_eq!(active_ran.load(Ordering::SeqCst), 1);
 
         bg_release.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn metrics_pool_stays_responsive_when_stats_and_io_pools_are_saturated() {
+        let mut b = Budget::minimal();
+        b.io_threads = 2;
+        b.index_threads = 1;
+        let pools = WorkerPools::new(&b);
+        let (_, stats_n, metrics_n, _, _, _) = pools.all_counts();
+        assert!(stats_n >= 1);
+        assert_eq!(metrics_n, 2);
+
+        let release = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicUsize::new(0));
+        // Saturate both active_io (2 threads) and stats (2 threads).
+        for _ in 0..4 {
+            let r = release.clone();
+            let e = entered.clone();
+            pools.stats().spawn(move || {
+                e.fetch_add(1, Ordering::SeqCst);
+                while !r.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+        }
+        for _ in 0..2 {
+            let r = release.clone();
+            let e = entered.clone();
+            pools.active_io().spawn(move || {
+                e.fetch_add(1, Ordering::SeqCst);
+                while !r.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+        }
+        while entered.load(Ordering::SeqCst) < 4 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let metrics_ran = AtomicUsize::new(0);
+        pools.metrics().install(|| {
+            metrics_ran.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(metrics_ran.load(Ordering::SeqCst), 1);
+
+        release.store(true, Ordering::SeqCst);
     }
 
     #[test]
