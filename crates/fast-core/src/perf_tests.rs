@@ -144,3 +144,45 @@ fn local_perf_cancellation_and_isolated_pools_never_starve_metrics_or_io() {
     assert!(t_iso.elapsed().as_millis() < 25);
     assert!(t_under_stats.elapsed().as_millis() < 25);
 }
+
+#[test]
+fn local_perf_rwlock_writes_never_block_behind_disk_stats_or_listing_io() {
+    if ci_env() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    build_perf_fixture(tmp.path(), 80, 10);
+    let idx = Index::scan(&[tmp.path().to_path_buf()], &ScanOptions { threads: 4, ..Default::default() });
+    let disk_file = tmp.path().join("perf_rw.fastidx2");
+    idx.save(&disk_file).unwrap();
+
+    let lock = Arc::new(parking_lot::RwLock::new(Arc::new(crate::indexset::IndexSet::default().with_part(Arc::new(idx)))));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut readers = Vec::new();
+    for i in 0..4 {
+        let l = lock.clone();
+        let p = tmp.path().join(format!("pkg_{:03}", i * 10));
+        let df = disk_file.clone();
+        let st = stop.clone();
+        readers.push(std::thread::spawn(move || {
+            while !st.load(Ordering::Relaxed) {
+                // Pattern enforced by commands.rs: release RwLock read guard before disk index I/O.
+                let ram_hit = { l.read().folder_stats(&p) };
+                let _ = ram_hit.or_else(|| stats_from_disk_index(&df, &p));
+            }
+        }));
+    }
+
+    let t_writer = Instant::now();
+    for _ in 0..20 {
+        let cur = { lock.read().clone() };
+        *lock.write() = cur;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let writer_ms = t_writer.elapsed().as_millis();
+    stop.store(true, Ordering::Relaxed);
+    for r in readers {
+        r.join().unwrap();
+    }
+    assert!(writer_ms < 250, "RwLock writes stalled behind concurrent readers ({writer_ms}ms)");
+}
