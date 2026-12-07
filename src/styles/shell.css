@@ -1148,8 +1148,12 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .preset-card .preset-pick { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; }
 .preset-card .preset-for { text-align: center; }
 
-/* Minimized or behind other windows with the background saver on: nothing animates. */
-:root[data-background] *, :root[data-background] *::before, :root[data-background] *::after { animation-play-state: paused !important; transition: none !important; }
+/* Minimized or behind other windows with the background saver on: finite entrance animations snap straight to visible (opacity 1) while infinite spinners pause. */
+:root[data-background] *, :root[data-background] *::before, :root[data-background] *::after { animation-duration: 0.001ms !important; transition: none !important; }
+:root[data-background] .loading-bar::after,
+:root[data-background] .loading-bar[data-indeterminate] > i,
+:root[data-background] .reload-drives[data-spinning="loop"] .icon,
+:root[data-background] .reload-btn[data-spinning="loop"] .icon { animation-play-state: paused !important; }
 
 /* Settings > Advanced > Transfers: which copy method is in use */
 .methods-panel { display: flex; flex-direction: column; gap: 10px; width: 100%; }
@@ -2332,12 +2336,6 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 @keyframes fe-pill-in {
   from { opacity: 0.35; transform: scaleY(0.3); }
   to { opacity: 1; transform: scaleY(1); }
-}
-
-:root[data-background] *,
-:root[data-background] *::before,
-:root[data-background] *::after {
-  animation-play-state: paused !important;
 }
 
 :root[data-motion="on"] .popout-panel,

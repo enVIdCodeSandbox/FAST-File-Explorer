@@ -146,20 +146,24 @@ export function startUnloader(hooks: UnloaderHooks, doc: Document = document): (
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
   };
+  const restoreNow = () => {
+    clear();
+    const wasSuspended = suspended;
+    const wasUnloaded = unloaded;
+    unloaded = false;
+    if (wasSuspended) {
+      setSuspended(false);
+      hooks.after?.();
+      setTimeout(() => (resumedSelection = null), 3000);
+    }
+    if (wasSuspended || wasUnloaded) {
+      hooks.onRestore?.();
+    }
+  };
   const check = () => {
     clear();
     if (doc.visibilityState === "visible") {
-      const wasSuspended = suspended;
-      const wasUnloaded = unloaded;
-      unloaded = false;
-      if (wasSuspended) {
-        setSuspended(false);
-        hooks.after?.();
-        setTimeout(() => (resumedSelection = null), 3000);
-      }
-      if (wasSuspended || wasUnloaded) {
-        hooks.onRestore?.();
-      }
+      restoreNow();
       return;
     }
     const plan = planFor(unloadLevelOf(hooks.settings(), hooks.mobile()));
@@ -176,9 +180,15 @@ export function startUnloader(hooks: UnloaderHooks, doc: Document = document): (
       hooks.onUnload?.(plan);
     }, plan.afterMs);
   };
+  const win = doc.defaultView;
+  const onFocus = () => {
+    if (suspended || unloaded) restoreNow();
+  };
   doc.addEventListener("visibilitychange", check);
+  win?.addEventListener?.("focus", onFocus);
   return () => {
     doc.removeEventListener("visibilitychange", check);
+    win?.removeEventListener?.("focus", onFocus);
     clear();
     unloaded = false;
     setSuspended(false);

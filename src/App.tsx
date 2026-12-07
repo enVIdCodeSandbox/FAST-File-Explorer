@@ -238,7 +238,10 @@ function AppInner() {
           rememberScrolls();
           keepSelection(useStore.getState().selection);
         },
-        after: restoreScrolls,
+        after: () => {
+          document.documentElement.removeAttribute("data-background");
+          restoreScrolls();
+        },
         onUnload: (plan) => {
           if (plan.dropPictures) {
             if (plan.keepPictures === 0) dropThumbCache();
@@ -260,6 +263,7 @@ function AppInner() {
           void api.webviewMemoryHint(plan.lowMemoryTarget, plan.suspendWebview, plan.trimBackendRam).catch(() => {});
         },
         onRestore: () => {
+          document.documentElement.removeAttribute("data-background");
           const low = (useStore.getState().budget?.intensity ?? 50) <= 20;
           void api.webviewMemoryHint(low, false, "none").catch(() => {});
         },
@@ -635,7 +639,12 @@ function AppInner() {
     }
   };
 
-  const render = suspended ? () => null : renderLive;
+  // Keep lightweight window chrome (tabs, address bar, commands, sidebar) mounted while
+  // suspended so restoring from background never drops dock compositor surfaces or layout panels.
+  const render = suspended
+    ? (id: PanelId, dock: string) =>
+        id === "tabs" || id === "address" || id === "commands" || id === "sidebar" ? renderLive(id, dock) : null
+    : renderLive;
 
   return (
     <div className="app" data-os={os} data-suspended={suspended || undefined}>
