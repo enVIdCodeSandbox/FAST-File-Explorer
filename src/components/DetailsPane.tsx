@@ -19,6 +19,7 @@ import {
 import { formatCount, formatDate, formatDuration, formatSize, kindOf, typeLabel } from "../util/format";
 import { baseName, dirKey, isArchiveLoc, isRemote, maskAddresses, parentPath, parseLocation } from "../util/path";
 import { FileIcon, Icon } from "./Icons";
+import { InspectorPeek } from "./InspectorPeek";
 import { Thumb } from "./Thumb";
 import { loadOpener, onOpenersForgotten, openerApplies, peekOpener, showOpener } from "../util/opener";
 import {
@@ -592,6 +593,21 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
           (target ? seedDetailsFromListing(target, loc.kind, loc.kind === "folder" ? loc.path : "", showHidden, drives) : null))
         : null;
   const [hash, setHash] = useState<string | "loading" | null>(null);
+  const [peekMode, setPeekMode] = useState<"peek" | "thumb">(() => {
+    try {
+      return localStorage.getItem("fast.inspectorMode") === "thumb" ? "thumb" : "peek";
+    } catch {
+      return "peek";
+    }
+  });
+  const togglePeekMode = (next: "peek" | "thumb") => {
+    setPeekMode(next);
+    try {
+      localStorage.setItem("fast.inspectorMode", next);
+    } catch {
+      /* ignore */
+    }
+  };
   const deviceSnap = { devices, drives, os, devicesLoaded, drivesLoaded };
   const targetDisconnected = disconnectedDeviceForPath(target, deviceSnap);
   const multiSummaryBanner = useMemo(() => {
@@ -867,9 +883,20 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
           </div>
         </div>
       )}
-      <div className="details-preview">
-        <Thumb path={d.path} name={d.name} isDir={isDir} modified={d.modified} size={160} iconSize={72} view="pane" />
+      <div className="inspector-head">
+        <span className="inspector-title muted">Inspector</span>
+        <div className="inspector-tabs" role="tablist" aria-label="Inspector view">
+          <button type="button" role="tab" aria-selected={peekMode === "peek"} data-on={peekMode === "peek" || undefined} onClick={() => togglePeekMode("peek")}>Peek</button>
+          <button type="button" role="tab" aria-selected={peekMode === "thumb"} data-on={peekMode === "thumb" || undefined} onClick={() => togglePeekMode("thumb")}>Icon</button>
+        </div>
       </div>
+      {peekMode === "peek" ? (
+        <InspectorPeek path={d.path} name={d.name} isDir={isDir} size={d.size} modified={d.modified} />
+      ) : (
+        <div className="details-preview">
+          <Thumb path={d.path} name={d.name} isDir={isDir} modified={d.modified} size={160} iconSize={72} view="pane" />
+        </div>
+      )}
       <div className="details-title">
         <div className="multi-head-row">
           <strong>{d.name}</strong>
