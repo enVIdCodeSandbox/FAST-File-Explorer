@@ -8,6 +8,9 @@ import { applyFilter, sortEntries } from "../util/filter";
 import { crumbs, parseLocation } from "../util/path";
 import { mergeHits } from "../util/searchHits";
 import { NO_FILTER } from "../store";
+import { seedFolderStatsFromListing, seedMultiSummary } from "../components/DetailsPane";
+import { clearInstantListingCache, putInstantListing } from "../util/instantListingCache";
+import { joinPath } from "../util/path";
 
 type NodeProcessLike = {
   env?: Record<string, string | undefined>;
@@ -117,5 +120,43 @@ describeLocal("local performance & memory regression budgets (skipped on CI)", (
       splitAutocompletePath("~/Documents/Work", "C:\\Users\\test", "\\");
     }
     expect(performance.now() - tNav).toBeLessThan(120);
+  });
+
+  it("seeds immediate partial folder stats while reading and aggregates 5,000 multi-selected paths well under the 100ms frame budget", () => {
+    clearInstantListingCache();
+    const root = "C:\\PerfMulti";
+    const entries: FileEntry[] = Array.from({ length: 5_000 }, (_, i) => ({
+      name: i % 10 === 0 ? `dir_${i}` : `file_${i}.${i % 3 === 0 ? "png" : "bin"}`,
+      isDir: i % 10 === 0,
+      isSymlink: false,
+      isHidden: false,
+      size: i % 10 === 0 ? 0 : (i + 1) * 512,
+      modified: 1_700_000_000_000 + i,
+      created: 1_700_000_000_000,
+    }));
+    putInstantListing({ path: root, parent: "C:\\", cached: true, entries }, false);
+
+    const partial = seedFolderStatsFromListing(root, false);
+    expect(partial).not.toBeNull();
+    expect(partial!.complete).toBe(false);
+    expect(partial!.files).toBe(4_500);
+    expect(partial!.folders).toBe(500);
+    expect(partial!.totalBytes).toBeGreaterThan(0);
+    expect(partial!.byType.length).toBeGreaterThan(0);
+
+    const selected = entries.map((e) => joinPath(root, e.name));
+    const heapBefore = nodeProc?.memoryUsage?.().heapUsed ?? 0;
+    const t0 = performance.now();
+    const summary = seedMultiSummary(selected, false);
+    const elapsedMs = performance.now() - t0;
+    const heapDeltaMb = ((nodeProc?.memoryUsage?.().heapUsed ?? 0) - heapBefore) / (1024 * 1024);
+
+    // Synchronous seeding caps sample scan at 2,000 items so 5,000+ selections never freeze the UI.
+    expect(summary).not.toBeNull();
+    expect(summary!.fileCount).toBe(1_800);
+    expect(summary!.folderCount).toBe(200);
+    expect(summary!.largest.length).toBeLessThanOrEqual(8);
+    expect(elapsedMs).toBeLessThan(40);
+    expect(heapDeltaMb).toBeLessThan(16);
   });
 });

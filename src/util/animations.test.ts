@@ -6,11 +6,16 @@ import { SETTINGS } from "../settings/schema";
 import { resolveAnimationConfig, resolveAnimationTier } from "./animations";
 import detailsPaneSrc from "../components/DetailsPane.tsx?raw";
 import contextMenuSrc from "../components/ContextMenu.tsx?raw";
+import chromeSrc from "../components/Chrome.tsx?raw";
+import paneTabsSrc from "../components/PaneTabs.tsx?raw";
+import fileViewSrc from "../components/FileView.tsx?raw";
+import { useLayoutFlip } from "./useReflowFlip";
 
 const { readFileSync } = (await import(/* @vite-ignore */ "node:" + "fs")) as {
   readFileSync: (p: URL, enc: string) => string;
 };
 const shellCss = readFileSync(new URL("../styles/shell.css", import.meta.url), "utf8");
+const appCss = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
 
 const emptySettings = () => ({
   general: {},
@@ -146,6 +151,29 @@ describe("ease-in-out appear, selection, menu switch, resize & live measuring co
     expect(detailsPaneSrc).toContain("Still reading folder");
     expect(detailsPaneSrc).toContain("displayStats");
     expect(detailsPaneSrc).toContain("seedMultiSummary");
+    expect(detailsPaneSrc).toContain("seedFolderStatsFromListing");
     expect(detailsPaneSrc).toContain("multi-stats-updated");
+  });
+
+  it("animates tab reordering via useLayoutFlip (no teleporting), Chrome tab group popovers, and popouts", () => {
+    expect(typeof useLayoutFlip).toBe("function");
+    expect(chromeSrc).toContain("useLayoutFlip");
+    expect(chromeSrc).toContain("tab-drop-shadow");
+    expect(chromeSrc).toContain("tab-group-popover");
+    expect(paneTabsSrc).toContain("useLayoutFlip");
+    expect(fileViewSrc).toContain("startTransition");
+    expect(appCss).toContain(".tab-group-count");
+    for (const token of [
+      ".tab-drop-shadow",
+      ".tab-group-popover",
+      ".pane-tab",
+      ".popout-panel",
+      ".filter-panel",
+      ".details-row",
+      ".drive-card",
+      ".pin-card",
+    ]) {
+      expect(shellCss).toContain(token);
+    }
   });
 });
