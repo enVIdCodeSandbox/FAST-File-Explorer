@@ -9,7 +9,7 @@ import { wheelSteps } from "../util/zoomKeys";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { SelectGroup } from "./SelectGroup";
 import { fileToolsItems } from "./toolsOpen";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { changedSince, followFiles, useLive } from "../util/liveFiles";
 import { api, on, type FileEntry, type FolderSize, type Listing } from "../api";
 import {
@@ -692,7 +692,13 @@ export function FileView({ path }: { path: string }) {
   }, [globalSelection, path]);
 
   useEffect(() => {
-    setSelection(continuousSelect ? getAllSelectedPaths(joinPath) : [...selected].map((n) => joinPath(path, n)));
+    const sync = () =>
+      setSelection(continuousSelect ? getAllSelectedPaths(joinPath) : [...selected].map((n) => joinPath(path, n)));
+    if (selected.size > 64) {
+      startTransition(sync);
+    } else {
+      sync();
+    }
   }, [selected, path, setSelection, continuousSelect]);
 
   // Items that were moved, deleted or renamed away are no longer selected (wait until complete listing finishes).

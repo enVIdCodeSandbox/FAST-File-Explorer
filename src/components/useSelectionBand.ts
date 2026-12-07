@@ -92,7 +92,16 @@ export function useSelectionBand(o: Options) {
         for (const k of touched) next.has(k) ? next.delete(k) : next.add(k);
       } else if (add) next = new Set([...before, ...touched]);
       else next = touched;
-      if (next.size !== shown.size || [...next].some((k) => !shown.has(k))) {
+      let diff = next.size !== shown.size;
+      if (!diff) {
+        for (const k of next) {
+          if (!shown.has(k)) {
+            diff = true;
+            break;
+          }
+        }
+      }
+      if (diff) {
         shown = next;
         live.current.commit(next);
       }
