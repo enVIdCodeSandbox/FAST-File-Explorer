@@ -411,6 +411,7 @@ export function FileView({ path }: { path: string }) {
         } catch (e) {
           pacer.cancel();
           const msg = String(e);
+          if (msg.includes("Cancelled.")) return;
           if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
           if (alive) setError(msg);
         } finally {
@@ -430,6 +431,7 @@ export function FileView({ path }: { path: string }) {
       } catch (e) {
         pacer.cancel();
         const msg = String(e);
+        if (msg.includes("Cancelled.")) return;
         if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
         if (alive) setError(msg);
       } finally {
@@ -1912,6 +1914,9 @@ export function FileView({ path }: { path: string }) {
             <strong>{loadingBanner.title}</strong>
             <span>{loadingBanner.detail}</span>
           </div>
+          <button className="secondary" type="button" onClick={refresh}>
+            Retry
+          </button>
           <div className="loading-bar" data-indeterminate={loadingBanner.fraction == null ? "" : undefined} aria-hidden="true">
             <i style={loadingBanner.fraction == null ? undefined : { width: `${Math.round(loadingBanner.fraction * 100)}%` }} />
           </div>
@@ -2080,23 +2085,25 @@ export function FileView({ path }: { path: string }) {
                   );
                 })()
               ) : (
-                <div key={row.index} className="tile-row" style={{ transform: `translateY(${row.start}px)`, height: rowHeight }}>
-                  {entries.slice(row.index * columnsPerRow, (row.index + 1) * columnsPerRow).map((e, k) => (
-                    <div
-                      key={e.name}
-                      className="file-tile"
-                      data-layout={tileLayout.mode}
-                      style={{ width: tileW, height: tileH - 4 }}
-                      title={mobile ? undefined : e.name}
-                      {...itemProps(e, row.index * columnsPerRow + k)}
-                    >
-                      {mobile && <span className="m-check" aria-hidden="true"><Icon name="check" size={14} /></span>}
-                      {checks && rowCheck(e, row.index * columnsPerRow + k, true)}
-                      <Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={tileLayout.icon} view={level} rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} />
-                      {nameCell(e)}
-                    </div>
-                  ))}
-                </div>
+                entries.slice(row.index * columnsPerRow, (row.index + 1) * columnsPerRow).map((e, k) => (
+                  <div
+                    key={e.name}
+                    className="file-tile tile-positioned"
+                    data-layout={tileLayout.mode}
+                    style={{
+                      translate: `${k * tileW + 8}px ${row.start}px`,
+                      width: tileW,
+                      height: tileH - 4,
+                    }}
+                    title={mobile ? undefined : e.name}
+                    {...itemProps(e, row.index * columnsPerRow + k)}
+                  >
+                    {mobile && <span className="m-check" aria-hidden="true"><Icon name="check" size={14} /></span>}
+                    {checks && rowCheck(e, row.index * columnsPerRow + k, true)}
+                    <Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={tileLayout.icon} view={level} rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} />
+                    {nameCell(e)}
+                  </div>
+                ))
               ),
             )}
           </div>

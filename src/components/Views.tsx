@@ -5,6 +5,8 @@ import { sk, skShift } from "../util/shortcutText";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useSelectionBand } from "./useSelectionBand";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type React from "react";
+import { useReflowFlip } from "../util/useReflowFlip";
 import { mergeHits } from "../util/searchHits";
 import { levelHits } from "../util/levelSearch";
 import { api, on, type Device, type Drive, type Hit, type SearchResponse, type ServerProtocol } from "../api";
@@ -33,6 +35,16 @@ import { rankHits } from "../util/searchHits";
 import type { SortKey } from "../store";
 import { formatCount, formatDate, formatSize, kindOf } from "../util/format";
 import { analyzeLocation, baseName, isRemote, maskAddresses, parentPath, savedServerUrl } from "../util/path";
+
+function ReflowGrid({ className, children }: { className: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useReflowFlip(ref);
+  return (
+    <div ref={ref} className={className}>
+      {children}
+    </div>
+  );
+}
 import { openGlobalContextMenu, updateGlobalContextMenu, type MenuItem } from "./ContextMenu";
 import { driveMenuItems, networkMenuItems, renameServer, serverMenuItems } from "./driveActions";
 import { FileIcon, Icon } from "./Icons";
@@ -81,12 +93,13 @@ export function HomeView() {
       {pins.length === 0 ? (
         <p className="muted">Nothing pinned yet. Drag a folder onto Pinned in the sidebar, or right-click it and choose "Pin to sidebar".</p>
       ) : (
-        <div className="card-grid">
+        <ReflowGrid className="card-grid">
           {pins.map((p) => {
             const dis = disconnectedDeviceForPath(p.path, deviceSnap);
             return (
               <button
                 key={p.path}
+                data-reflow-key={p.path}
                 className="card pin-card"
                 data-offline={dis ? true : undefined}
                 title={dis ? `${p.path}\n${disconnectedBannerCopy(dis).title}. ${RECONNECT_COPY_WARNING}` : p.path}
@@ -98,7 +111,7 @@ export function HomeView() {
               </button>
             );
           })}
-        </div>
+        </ReflowGrid>
       )}
 
       <div className="section-head">
@@ -315,7 +328,7 @@ export function DrivesView() {
                   </button>
                 )}
               </h3>
-              {!folded[title] && <div className="card-grid drives">
+              {!folded[title] && <ReflowGrid className="card-grid drives">
                 {list.map((d) => {
                   const used = d.total - d.available;
                   const usedFraction = d.total > 0 ? used / d.total : 0;
@@ -328,6 +341,7 @@ export function DrivesView() {
                   return (
                     <button
                       key={d.mount}
+                      data-reflow-key={d.mount}
                       className="card drive-card"
                       data-offline={!d.online || undefined}
                       data-nearly-full={usedFraction > 0.9 || undefined}
@@ -377,7 +391,7 @@ export function DrivesView() {
                     </button>
                   );
                 })}
-              </div>}
+              </ReflowGrid>}
             </section>
           ),
       )}
@@ -391,12 +405,13 @@ export function DrivesView() {
                 </button>
               </h3>
               {!folded[title] && (
-                <div className="card-grid drives">
+                <ReflowGrid className="card-grid drives">
                   {list.map((d) => {
                     const unconnected = isDeviceUnconnected(d);
                     return (
                     <button
                       key={d.id}
+                      data-reflow-key={d.id}
                       className="card drive-card"
                       data-offline={unconnected || undefined}
                       onMouseDown={(e) => {
@@ -430,7 +445,7 @@ export function DrivesView() {
                     </button>
                     );
                   })}
-                </div>
+                </ReflowGrid>
               )}
             </section>
           ),
@@ -443,13 +458,14 @@ export function DrivesView() {
             </button>
           </h3>
           {!folded.Servers && (
-            <div className="card-grid drives">
+            <ReflowGrid className="card-grid drives">
               {servers.map((sv) => {
                 const url = savedServerUrl(sv);
                 const shownUrl = maskAddresses(url);
                 return (
                   <button
                     key={sv.name}
+                    data-reflow-key={sv.name}
                     className="card drive-card"
                     onMouseDown={(e) => {
                       if (doublePress.onMouseDown(e, `srv:${url}`)) {
@@ -481,7 +497,7 @@ export function DrivesView() {
                   </button>
                 );
               })}
-            </div>
+            </ReflowGrid>
           )}
         </section>
       )}

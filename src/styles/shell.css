@@ -2418,17 +2418,20 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   transition: height var(--anim-mid, 140ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
 }
 
-/* Selection state, focus ring, marquee box, and checkbox transitions */
+/* Virtualized icon/tile positioning so resizing columns animates icons cleanly onto the next/previous line */
+.tile-positioned { position: absolute; top: 0; left: 0; }
+
+/* Selection state, focus ring, marquee box, checkbox & icon reflow transitions */
 :root[data-motion="on"] .file-row,
 :root[data-motion="on"] .second-pane-row,
 :root[data-motion="on"] .trash-row {
-  transition: background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), box-shadow var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+  transition: background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), box-shadow var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
 }
 :root[data-motion="on"] .file-tile {
-  transition: background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), box-shadow var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+  transition: translate var(--anim-mid, 115ms) var(--anim-ease, ease-in-out), background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), box-shadow var(--anim-select, 48ms) var(--anim-ease, ease-in-out), transform var(--anim-select, 48ms) var(--anim-ease, ease-in-out), opacity var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
 }
 :root[data-motion="on"] .row-check {
-  transition: opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+  transition: opacity var(--anim-select, 48ms) var(--anim-ease, ease-in-out), transform var(--anim-select, 48ms) var(--anim-ease, ease-in-out), background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
 }
 :root[data-motion="on"] .file-row:not([data-selected]) .row-check,
 :root[data-motion="on"] .file-tile:not([data-selected]) .row-check {
@@ -2442,11 +2445,11 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 }
 :root[data-motion="on"] .select-band {
   transform-origin: top left;
-  animation: fe-band-in var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
-  transition: border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+  animation: fe-band-in var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
+  transition: border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
 }
 :root[data-motion="on"] .select-band[data-closing] {
-  animation: fe-band-out var(--anim-fast, 95ms) var(--anim-ease, ease-in-out) forwards;
+  animation: fe-band-out var(--anim-select, 48ms) var(--anim-ease, ease-in-out) forwards;
 }
 :root[data-motion="on"] .meter-fill {
   transition: width var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
