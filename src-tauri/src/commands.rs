@@ -1210,7 +1210,9 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             return Err("Not measured automatically on network or protected locations.".to_string());
         }
         let now_u64 = now_secs().max(0) as u64;
-        if !force_live.unwrap_or(false) {
+        let force = force_live.unwrap_or(false);
+        let mut child_disk_part: Option<PathBuf> = None;
+        if !force {
             if let Some(cached) = st.folder_stats_cache.lock().get(target, now_u64, 1800) {
                 return Ok(cached);
             }
@@ -1218,12 +1220,37 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             let beat_fn = || beat_top.beat();
             // Never hold `st.index.read()` across disk index I/O, or writers block every folder list & metric!
             let ram_indexed = st.index.read().folder_stats(target);
-            if let Some(indexed) = ram_indexed.or_else(|| disk_index_stats_for(&st, target, Some(&cancel), Some(&beat_fn))) {
+            if let Some(indexed) = ram_indexed {
                 if !cache_off(&st, target) {
                     st.folder_stats_cache.lock().put(target, indexed.clone(), now_u64);
                     st.folder_sizes.lock().put(target, indexed.total_bytes, indexed.files, now_u64);
                 }
                 return Ok(indexed);
+            }
+            if !cache_off(&st, target) {
+                let stale_key = target.to_string_lossy().to_string();
+                let target_stale = {
+                    let s = st.stale_index_dirs.lock();
+                    s.iter().any(|d| stale_key.starts_with(d) || d.starts_with(&stale_key))
+                };
+                if let Some(indexed) = if target_stale { None } else { disk_index_stats_for(&st, target, Some(&cancel), Some(&beat_fn)) } {
+                    st.folder_stats_cache.lock().put(target, indexed.clone(), now_u64);
+                    st.folder_sizes.lock().put(target, indexed.total_bytes, indexed.files, now_u64);
+                    return Ok(indexed);
+                }
+                // Only probe child subtrees against the disk index when `target` itself was stale (some children unchanged);
+                // if `target` wasn't in a non-stale disk index, neither are its descendants, avoiding N redundant opens.
+                if target_stale {
+                    for root in index_roots(&st) {
+                        if target.starts_with(&root) || (cfg!(windows) && target.to_string_lossy().to_ascii_lowercase().starts_with(&root.to_string_lossy().to_ascii_lowercase())) {
+                            let pf = part_file(&st, &root);
+                            if pf.exists() {
+                                child_disk_part = Some(pf);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
         if cancel.load(Ordering::Relaxed) {
@@ -1241,7 +1268,7 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             });
         }
         let budget = st.budget.read().clone();
-        let threads = if budget.background { 1 } else { budget.io_threads.clamp(2, 6) };
+        let threads = if budget.background { 1 } else { budget.io_threads.clamp(2, 12) };
         let counters = Arc::new(details::FolderStatsCounters::default());
         let progress_done = Arc::new(AtomicBool::new(false));
         let beat = span.beat_handle();
@@ -1253,8 +1280,10 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             let done_prog = progress_done.clone();
             let _ticker = std::thread::Builder::new().name("folder-stats-progress".into()).spawn(move || {
                 let mut last = (u64::MAX, u64::MAX, u64::MAX, u32::MAX, u64::MAX);
+                let mut first = true;
                 while !done_prog.load(Ordering::Relaxed) && !cancel_prog.load(Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(140));
+                    std::thread::sleep(std::time::Duration::from_millis(if first { 20 } else { 80 }));
+                    first = false;
                     if done_prog.load(Ordering::Relaxed) || cancel_prog.load(Ordering::Relaxed) {
                         break;
                     }
@@ -1276,7 +1305,6 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                     }
                 }
             });
-            let force = force_live.unwrap_or(false);
             let cached_child = |sub: &Path| -> Option<FolderStats> {
                 if force || cancel.load(Ordering::Relaxed) {
                     return None;
@@ -1284,10 +1312,19 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                 if let Some(hit) = st.folder_stats_cache.lock().get(sub, now_u64, 1800) {
                     return Some(hit);
                 }
-                let beat_fn = || beat.beat();
-                // Drop `st.index.read()` before falling back to FASTIDX2 disk lookup.
                 let ram_hit = st.index.read().folder_stats(sub);
-                if let Some(idx_hit) = ram_hit.or_else(|| disk_index_stats_for(&st, sub, Some(&cancel), Some(&beat_fn))) {
+                let idx_hit = ram_hit.or_else(|| {
+                    let pf = child_disk_part.as_ref()?;
+                    let beat_fn = || beat.beat();
+                    let sk = sub.to_string_lossy().to_string();
+                    let sub_stale = st.stale_index_dirs.lock().iter().any(|d| sk.starts_with(d) || d.starts_with(&sk));
+                    if sub_stale {
+                        None
+                    } else {
+                        details::stats_from_disk_index_with(pf, sub, Some(&cancel), Some(&beat_fn))
+                    }
+                });
+                if let Some(idx_hit) = idx_hit {
                     if !cache_off(&st, sub) {
                         st.folder_stats_cache.lock().put(sub, idx_hit.clone(), now_u64);
                         st.folder_sizes.lock().put(sub, idx_hit.total_bytes, idx_hit.files, now_u64);

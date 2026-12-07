@@ -27,7 +27,7 @@ import {
   type LiveFile,
 } from "../util/liveFiles";
 import { formatCount, formatDate, formatDuration, formatSize, kindOf, typeLabel } from "../util/format";
-import { baseName, dirKey, isArchiveLoc, isRemote, maskAddresses, parentPath, parseLocation } from "../util/path";
+import { baseName, dirKey, isArchiveLoc, isRemote, joinPath, maskAddresses, parentPath, parseLocation } from "../util/path";
 import { FileIcon, Icon } from "./Icons";
 import { InspectorPeek } from "./InspectorPeek";
 import { Thumb } from "./Thumb";
@@ -128,22 +128,28 @@ function LiveRows({ file, name }: { file: LiveFile; name?: string }) {
 export function seedMultiSummary(paths: string[], showHidden: boolean): MultiStats | null {
   if (paths.length === 0) return null;
   const dirCache = new Map<string, Map<string, FileEntry> | null>();
-  const lookupEntry = (p: string): FileEntry | null => {
-    const parent = parentPath(p);
-    if (!parent) return null;
-    const pk = dirKey(parent);
-    let map = dirCache.get(pk);
-    if (map === undefined) {
-      const hit = peekInstantListing(parent, showHidden);
-      if (hit) {
-        map = new Map();
-        for (const e of hit.entries) map.set(e.name, e);
-      } else {
-        map = null;
+  let lastRawParent: string | null = null;
+  let lastPrefix = "";
+  let lastParentKey = "";
+  let lastDirMap: Map<string, FileEntry> | null = null;
+  const splitParentAndName = (p: string): [string | null, string] => {
+    if (lastPrefix && p.startsWith(lastPrefix)) {
+      const tail = p.slice(lastPrefix.length);
+      if (!tail.includes("/") && !tail.includes("\\")) {
+        return [lastRawParent, tail];
       }
-      dirCache.set(pk, map);
     }
-    return map?.get(baseName(p)) ?? null;
+    const parent = parentPath(p);
+    if (parent) {
+      lastRawParent = parent;
+      lastPrefix = parent.endsWith("/") || parent.endsWith("\\") ? parent : `${parent}${p.includes("\\") ? "\\" : "/"}`;
+      lastParentKey = dirKey(parent);
+    } else {
+      lastRawParent = null;
+      lastPrefix = "";
+      lastParentKey = "";
+    }
+    return [parent, baseName(p)];
   };
 
   let matched = 0;
@@ -161,10 +167,23 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
   let folderBytes = 0;
   let minSize: number | null = null;
   let maxSize: number | null = null;
+  const largeSelection = paths.length > 250;
   const sizes: number[] = [];
   const extMap = new Map<string, { count: number; bytes: number }>();
   const catMap = new Map<string, { count: number; bytes: number }>();
-  const largestPool: { path: string; value: number }[] = [];
+  const topLargest: { path: string; value: number }[] = [];
+  let minTopLargest = -1;
+  const pushTopLargest = (path: string, value: number) => {
+    if (topLargest.length < 8) {
+      topLargest.push({ path, value });
+      if (topLargest.length === 8) minTopLargest = Math.min(...topLargest.map((x) => x.value));
+    } else if (value > minTopLargest) {
+      let minIdx = 0;
+      for (let i = 1; i < topLargest.length; i++) if (topLargest[i].value < topLargest[minIdx].value) minIdx = i;
+      topLargest[minIdx] = { path, value };
+      minTopLargest = Math.min(...topLargest.map((x) => x.value));
+    }
+  };
   let newestModified: PathStat | null = null;
   let oldestModified: PathStat | null = null;
   let newestCreated: PathStat | null = null;
@@ -172,14 +191,32 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
   let commonParent: string | null = null;
   const parentSet = new Set<string>();
 
-  for (const p of paths.slice(0, 2000)) {
-    const e = lookupEntry(p);
+  const limit = Math.min(paths.length, 2000);
+  for (let i = 0; i < limit; i++) {
+    const p = paths[i];
+    const [parent, name] = splitParentAndName(p);
+    if (!parent) continue;
+    if (parent !== lastRawParent || lastDirMap === undefined) {
+      lastParentKey = dirKey(parent);
+    }
+    let map = dirCache.get(lastParentKey);
+    if (map === undefined) {
+      const hit = peekInstantListing(parent, showHidden);
+      if (hit) {
+        map = new Map();
+        for (const e of hit.entries) map.set(e.name, e);
+      } else {
+        map = null;
+      }
+      dirCache.set(lastParentKey, map);
+    }
+    lastDirMap = map;
+    const e = map?.get(name) ?? null;
     if (!e) continue;
     matched++;
-    const parent = parentPath(p);
-    if (parent) parentSet.add(dirKey(parent));
-    if (matched === 1) commonParent = parent ?? null;
-    else if (commonParent !== (parent ?? null)) commonParent = null;
+    parentSet.add(lastParentKey);
+    if (matched === 1) commonParent = parent;
+    else if (commonParent !== parent) commonParent = null;
     if (e.isSymlink) symlinkCount++;
 
     if (e.isDir) {
@@ -199,16 +236,14 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
           cur.bytes += t.bytes;
           extMap.set(t.extension, cur);
         }
-        for (const l of cached.largest) {
-          largestPool.push(l);
-        }
+        for (const l of cached.largest) pushTopLargest(l.path, l.value);
       }
     } else {
       fileCount++;
       const sz = Math.max(0, e.size);
       directFileBytes += sz;
       if (sz === 0) zeroByteCount++;
-      sizes.push(sz);
+      if (!largeSelection) sizes.push(sz);
       if (minSize === null || sz < minSize) minSize = sz;
       if (maxSize === null || sz > maxSize) maxSize = sz;
       const dot = e.name.lastIndexOf(".");
@@ -222,7 +257,7 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
       curCat.count++;
       curCat.bytes += sz;
       catMap.set(cat, curCat);
-      largestPool.push({ path: p, value: sz });
+      pushTopLargest(p, sz);
       if (e.modified) {
         if (!newestModified || e.modified > newestModified.value) newestModified = { path: p, value: e.modified };
         if (!oldestModified || e.modified < oldestModified.value) oldestModified = { path: p, value: e.modified };
@@ -235,9 +270,12 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
   }
 
   if (matched === 0) return null;
-  sizes.sort((a, b) => a - b);
-  const medianSize: number | null = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : null;
-  const averageSize: number | null = sizes.length > 0 ? Math.round(directFileBytes / sizes.length) : null;
+  let medianSize: number | null = null;
+  if (!largeSelection && sizes.length > 0) {
+    sizes.sort((a, b) => a - b);
+    medianSize = sizes[Math.floor(sizes.length / 2)];
+  }
+  const averageSize: number | null = fileCount > 0 ? Math.round(directFileBytes / fileCount) : null;
   const totalBytes = directFileBytes + folderBytes;
   const byType: { extension: string; count: number; bytes: number }[] = [...extMap.entries()]
     .map(([extension, v]) => ({ extension, count: v.count, bytes: v.bytes }))
@@ -246,10 +284,10 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
   const categories: CategoryUsage[] = [...catMap.entries()]
     .map(([category, v]) => ({ category, count: v.count, bytes: v.bytes }))
     .sort((a, b) => b.bytes - a.bytes || b.count - a.count);
-  largestPool.sort((a, b) => b.value - a.value);
+  topLargest.sort((a, b) => b.value - a.value);
 
   return {
-    totalItems: matched,
+    totalItems: paths.length > limit ? paths.length : matched,
     fileCount,
     folderCount,
     symlinkCount,
@@ -279,9 +317,76 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
     uniqueExtensions: extMap.size,
     categories,
     byType,
-    largest: largestPool.slice(0, 8),
+    largest: topLargest,
     attributes: [],
     complete: folderCount === foldersMeasured,
+  };
+}
+
+/** Synthesize immediate partial FolderStats from cached listing entries while recursive walk starts. */
+export function seedFolderStatsFromListing(target: string, showHidden: boolean): FolderStats | null {
+  const hit = peekInstantListing(target, showHidden);
+  if (!hit) return null;
+  let files = 0;
+  let folders = 0;
+  let totalBytes = 0;
+  let newest: PathStat | null = null;
+  let oldest: PathStat | null = null;
+  const extMap = new Map<string, { count: number; bytes: number }>();
+  const topLargest: PathStat[] = [];
+  let minTop = -1;
+  for (const e of hit.entries) {
+    if (e.isDir) {
+      folders++;
+      const childPath = joinPath(target, e.name);
+      const cached = statsMemo.get(dirKey(childPath))?.data;
+      if (cached) {
+        totalBytes += cached.totalBytes;
+        files += cached.files;
+        folders += cached.folders;
+      }
+      continue;
+    }
+    files++;
+    const sz = Math.max(0, e.size);
+    totalBytes += sz;
+    const dot = e.name.lastIndexOf(".");
+    const ext = dot > 0 && dot + 1 < e.name.length ? e.name.slice(dot + 1).toLowerCase() : "(none)";
+    const cur = extMap.get(ext) ?? { count: 0, bytes: 0 };
+    cur.count++;
+    cur.bytes += sz;
+    extMap.set(ext, cur);
+    const full = joinPath(target, e.name);
+    if (topLargest.length < 5) {
+      topLargest.push({ path: full, value: sz });
+      if (topLargest.length === 5) minTop = Math.min(...topLargest.map((x) => x.value));
+    } else if (sz > minTop) {
+      let idx = 0;
+      for (let i = 1; i < topLargest.length; i++) if (topLargest[i].value < topLargest[idx].value) idx = i;
+      topLargest[idx] = { path: full, value: sz };
+      minTop = Math.min(...topLargest.map((x) => x.value));
+    }
+    if (e.modified) {
+      if (!newest || e.modified > newest.value) newest = { path: full, value: e.modified };
+      if (!oldest || e.modified < oldest.value) oldest = { path: full, value: e.modified };
+    }
+  }
+  const byType = [...extMap.entries()]
+    .map(([extension, v]) => ({ extension, count: v.count, bytes: v.bytes }))
+    .sort((a, b) => b.bytes - a.bytes || b.count - a.count)
+    .slice(0, 12);
+  topLargest.sort((a, b) => b.value - a.value);
+  return {
+    files,
+    folders,
+    totalBytes,
+    maxDepth: files > 0 || folders > 0 ? 1 : 0,
+    largest: topLargest,
+    byType,
+    newest,
+    oldest,
+    emptyFolders: 0,
+    complete: false,
   };
 }
 
@@ -299,10 +404,24 @@ function MultiSummary({ paths }: { paths: string[] }) {
   const [refreshing, setRefreshing] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [forceLive, setForceLive] = useState(false);
-  const parentKeysKey = useMemo(
-    () => [...new Set(paths.map((p) => dirKey(parentPath(p) ?? "")).filter(Boolean))].sort().join("\n"),
-    [key],
-  );
+  const parentKeysKey = useMemo(() => {
+    const keys = new Set<string>();
+    let prevPrefix = "";
+    for (let i = 0; i < paths.length; i++) {
+      const p = paths[i];
+      if (prevPrefix && p.startsWith(prevPrefix)) {
+        const tail = p.slice(prevPrefix.length);
+        if (!tail.includes("/") && !tail.includes("\\")) continue;
+      }
+      const par = parentPath(p);
+      if (par) {
+        prevPrefix = par.endsWith("/") || par.endsWith("\\") ? par : `${par}${p.includes("\\") ? "\\" : "/"}`;
+        keys.add(dirKey(par));
+      }
+    }
+    return [...keys].sort().join("\n");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
   const version = useStore((st) => {
     if (!parentKeysKey) return 0;
     let sum = 0;
@@ -825,13 +944,25 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const deviceSnap = { devices, drives, os, devicesLoaded, drivesLoaded };
   const targetDisconnected = disconnectedDeviceForPath(target, deviceSnap);
   const multiSummaryBanner = useMemo(() => {
-    for (const p of selection) {
+    if (selection.length <= 1) return null;
+    const seenParents = new Set<string>();
+    let prevPrefix = "";
+    for (let i = 0; i < selection.length; i++) {
+      const p = selection[i];
+      if (prevPrefix && p.startsWith(prevPrefix)) {
+        const tail = p.slice(prevPrefix.length);
+        if (!tail.includes("/") && !tail.includes("\\")) continue;
+      }
+      const par = parentPath(p) ?? p;
+      prevPrefix = par.endsWith("/") || par.endsWith("\\") ? par : `${par}${p.includes("\\") ? "\\" : "/"}`;
+      if (seenParents.has(par)) continue;
+      seenParents.add(par);
       const d = disconnectedDeviceForPath(p, deviceSnap);
       if (d) return disconnectedBannerCopy(d);
     }
     return null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selection.join("\n"), devices, drives, os, devicesLoaded, drivesLoaded]);
+  }, [selection, devices, drives, os, devicesLoaded, drivesLoaded]);
 
   // A different item: seed synchronously from memory cache/listing on frame 0 without flashing empty.
   useEffect(() => {
@@ -1099,7 +1230,12 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     setHash("loading");
     api.hashFile(d.path).then(setHash).catch(() => setHash(null));
   };
-  const displayStats = stats === "loading" ? (liveProgress?.path === target ? liveProgress.stats : null) : stats;
+  const seededPartial = useMemo(
+    () => (stats === "loading" && target && liveProgress?.path !== target ? seedFolderStatsFromListing(target, showHidden) : null),
+    [stats, target, liveProgress?.path, showHidden],
+  );
+  const displayStats =
+    stats === "loading" ? (liveProgress?.path === target ? liveProgress.stats : seededPartial) : stats;
   const stillReading = stats === "loading";
   const max = displayStats ? Math.max(1, ...displayStats.byType.map((t) => t.bytes)) : 1;
 
