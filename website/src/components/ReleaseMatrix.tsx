@@ -14,10 +14,18 @@ import {
   Sparkles,
   Terminal,
 } from "lucide-react";
-import type { ArchId, NormalizedRelease, PlatformId, ReleaseAsset } from "@/lib/releases-shared";
+import {
+  missingDesktopTargets,
+  resolvePlatformReleaseFallback,
+  type ArchId,
+  type NormalizedRelease,
+  type PlatformId,
+  type ReleaseAsset,
+} from "@/lib/releases-shared";
 import {
   detectDeviceAsync,
   pickBestPlatformAsset,
+  pickStrictPlatformAsset,
   type MacArchConfidence,
 } from "@/lib/deviceDetect";
 import { fetchReleasesClient } from "@/lib/releases-client";
@@ -200,21 +208,32 @@ export function ReleaseMatrix({
   const activeRelease =
     (selectedTag ? releases.find((r) => r.tagName === selectedTag) : undefined) ?? latestRelease;
 
-  // Recommended asset for the visitor's scanned device
+  // Recommended asset for the visitor's scanned device, falling back to next previous release if missing
+  const recommendedResolution = useMemo(
+    () =>
+      resolvePlatformReleaseFallback(
+        releases,
+        latestRelease,
+        detected.platform,
+        detected.arch
+      ),
+    [releases, latestRelease, detected]
+  );
+  const recommendedRelease = recommendedResolution.release;
   const recommendedAsset = useMemo(() => {
-    if (!latestRelease) return null;
-    return pickBestPlatformAsset(latestRelease.assets, detected.platform, detected.arch);
-  }, [latestRelease, detected]);
-
-  // Assets matching the guided dropdowns
-  const pickerMatchingAssets = useMemo(() => {
-    if (!activeRelease) return [];
-    const byOs = activeRelease.assets.filter((a) => a.platform === pickerOs);
-    const byArch = byOs.filter(
-      (a) => a.arch === pickerArch || (pickerOs === "macos" && a.arch === "universal")
+    if (!recommendedRelease) return null;
+    return (
+      pickStrictPlatformAsset(recommendedResolution.assets, detected.platform, detected.arch) ??
+      pickBestPlatformAsset(recommendedRelease.assets, detected.platform, detected.arch)
     );
-    return byArch.length > 0 ? byArch : byOs;
-  }, [activeRelease, pickerOs, pickerArch]);
+  }, [recommendedRelease, recommendedResolution.assets, detected]);
+
+  // Assets matching the guided dropdowns (falls back to previous available release if missing)
+  const pickerResolution = useMemo(
+    () => resolvePlatformReleaseFallback(releases, activeRelease, pickerOs, pickerArch),
+    [releases, activeRelease, pickerOs, pickerArch]
+  );
+  const pickerMatchingAssets = pickerResolution.assets;
 
   const pickerSelectedAsset = useMemo(() => {
     if (pickerMatchingAssets.length === 0) return null;
@@ -283,18 +302,26 @@ export function ReleaseMatrix({
     );
   }
 
-  // Group assets for quick dedicated buttons
+  // Group assets for quick dedicated buttons (and compute fallbacks for missing platforms/architectures)
+  const winResolution = resolvePlatformReleaseFallback(releases, activeRelease, "windows");
   const winAssets = activeRelease.assets.filter((a) => a.platform === "windows");
   const macAssets = activeRelease.assets.filter((a) => a.platform === "macos");
+  const macResolution = resolvePlatformReleaseFallback(releases, activeRelease, "macos");
+  const macArmFallback = resolvePlatformReleaseFallback(releases, activeRelease, "macos", "arm64");
+  const macX64Fallback = resolvePlatformReleaseFallback(releases, activeRelease, "macos", "x64");
+  const linuxResolution = resolvePlatformReleaseFallback(releases, activeRelease, "linux");
   const linuxAssets = activeRelease.assets.filter((a) => a.platform === "linux");
+  const androidFallback = resolvePlatformReleaseFallback(releases, activeRelease, "android");
+  const iosFallback = resolvePlatformReleaseFallback(releases, activeRelease, "ios");
   const mobileAssets = activeRelease.assets.filter(
     (a) => a.platform === "android" || a.platform === "ios"
   );
+  const activeMissingTargets = missingDesktopTargets(activeRelease);
 
   return (
     <div className="space-y-8">
       {/* 1. RECOMMENDED FOR YOUR DEVICE BANNER */}
-      {latestRelease && recommendedAsset && (
+      {latestRelease && recommendedRelease && recommendedAsset && (
         <div className="relative overflow-hidden rounded-xl border border-accent/40 bg-bg-raised p-6 shadow-lg sm:p-8">
           <div
             aria-hidden="true"
@@ -303,9 +330,17 @@ export function ReleaseMatrix({
           />
           <div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-ink">
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Recommended for Your Device</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-ink">
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Recommended for Your Device</span>
+                </div>
+                {recommendedResolution.isFallback && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-semibold text-amber-300">
+                    <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                    <span>Not Latest · Previous build ({recommendedRelease.tagName})</span>
+                  </span>
+                )}
               </div>
               <h2 className="font-display text-2xl font-bold tracking-tight text-ink-strong sm:text-3xl">
                 {detected.displayName}
@@ -313,6 +348,17 @@ export function ReleaseMatrix({
               <p className="max-w-xl text-sm text-muted">
                 {detected.guidance}
               </p>
+              {recommendedResolution.isFallback && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                  <span>
+                    <strong>Unavailable in {latestRelease.tagName} (latest):</strong> The{" "}
+                    {detected.displayName} build failed or was not published for {latestRelease.tagName}.
+                    The next previously available build is{" "}
+                    <strong className="text-ink-strong">{recommendedRelease.tagName}</strong> (not the latest version).
+                  </span>
+                </div>
+              )}
               {detected.platform === "macos" &&
                 detected.macArchConfidence === "inferred" &&
                 macAssets.some((a) => a.arch === "x64") && (
@@ -349,7 +395,9 @@ export function ReleaseMatrix({
               )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 font-mono text-xs text-muted">
                 <span>
-                  Version: <strong className="text-ink-strong">{latestRelease.tagName}</strong>
+                  Version:{" "}
+                  <strong className="text-ink-strong">{recommendedRelease.tagName}</strong>
+                  {recommendedResolution.isFallback ? " (not latest)" : ""}
                 </span>
                 <span>•</span>
                 <span>{recommendedAsset.packageType}</span>
@@ -372,7 +420,10 @@ export function ReleaseMatrix({
                 ) : (
                   <>
                     <Download className="h-4 w-4" />
-                    <span>Download for {detected.displayName}</span>
+                    <span>
+                      Download for {detected.displayName}
+                      {recommendedResolution.isFallback ? ` (${recommendedRelease.tagName})` : ""}
+                    </span>
                   </>
                 )}
               </button>
@@ -502,6 +553,37 @@ export function ReleaseMatrix({
           </div>
         </div>
 
+        {pickerResolution.isFallback && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+              <span>
+                <strong>No build in {activeRelease.tagName}:</strong>{" "}
+                {pickerResolution.release ? (
+                  <>
+                    Next previously available build is{" "}
+                    <strong className="text-ink-strong">{pickerResolution.release.tagName}</strong> (
+                    {pickerResolution.release.publishedRelative})
+                    {latestRelease ? ` — not the latest version (${latestRelease.tagName})` : ""}. The
+                    installer selector above has been pointed to {pickerResolution.release.tagName}.
+                  </>
+                ) : (
+                  <>No previous release contains a build for this OS and architecture.</>
+                )}
+              </span>
+            </div>
+            {pickerResolution.release && (
+              <button
+                type="button"
+                onClick={() => setSelectedTag(pickerResolution.release!.tagName)}
+                className="shrink-0 rounded border border-amber-400/50 bg-bg px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+              >
+                Switch to {pickerResolution.release.tagName}
+              </button>
+            )}
+          </div>
+        )}
+
         {(pickerOs === "android" || pickerOs === "ios") && (
           <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
@@ -517,33 +599,68 @@ export function ReleaseMatrix({
 
       {/* 3. DEDICATED ONE-CLICK PLATFORM BUTTONS */}
       <div>
-        <h2 className="font-display text-xl font-bold text-ink-strong">
-          Quick Download by Platform ({activeRelease.tagName})
-        </h2>
-        <p className="mt-1 text-sm text-muted">
-          Click any button below to start downloading directly.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-xl font-bold text-ink-strong">
+              Quick Download by Platform ({activeRelease.tagName})
+            </h2>
+            <p className="mt-1 text-sm text-muted">
+              Click any button below to start downloading directly.
+            </p>
+          </div>
+          {latestRelease && activeRelease.id !== latestRelease.id && (
+            <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-semibold text-amber-300">
+              Viewing {activeRelease.tagName} (Not Latest — latest is {latestRelease.tagName})
+            </span>
+          )}
+        </div>
+
+        {activeMissingTargets.length > 0 && (
+          <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>
+              <strong>Partial build for {activeRelease.tagName}:</strong>{" "}
+              {activeMissingTargets.join(", ")} failed or were skipped in this release. Previous
+              available builds shown below are <strong className="underline">not the latest version</strong>.
+            </span>
+          </div>
+        )}
 
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
           {/* Windows */}
           <div id="windows" className="fast-card p-6">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
-                <Monitor className="h-4 w-4" />
-              </span>
-              <div>
-                <h3 className="font-display text-lg font-bold text-ink-strong">Windows</h3>
-                <p className="text-xs text-muted">Windows 10 &amp; 11 (x86-64 and ARM64)</p>
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+                  <Monitor className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="font-display text-lg font-bold text-ink-strong">Windows</h3>
+                  <p className="text-xs text-muted">Windows 10 &amp; 11 (x86-64 and ARM64)</p>
+                </div>
               </div>
+              {winResolution.isFallback && winResolution.release && (
+                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                  From {winResolution.release.tagName} (Not Latest)
+                </span>
+              )}
             </div>
+            {winResolution.isFallback && (
+              <p className="mt-3 text-xs text-amber-200">
+                No Windows build was published for {activeRelease.tagName}.{" "}
+                {winResolution.release
+                  ? `Next previously available Windows build: ${winResolution.release.tagName} (not latest).`
+                  : "No previous Windows build found."}
+              </p>
+            )}
             <div className="mt-4 flex flex-wrap gap-2">
-              {winAssets.map((a) => (
+              {winResolution.assets.map((a) => (
                 <button
-                  key={a.id}
+                  key={`${winResolution.release?.id ?? activeRelease.id}-${a.id}`}
                   type="button"
                   onClick={() => handleAssetDownload(a)}
                   className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
-                    a.arch === "x64" && a.name.endsWith(".exe")
+                    !winResolution.isFallback && a.arch === "x64" && a.name.endsWith(".exe")
                       ? "border-transparent bg-invert-bg text-invert-fg hover:opacity-90"
                       : "border-line-strong bg-bg text-ink hover:border-accent hover:bg-accent-soft"
                   }`}
@@ -552,6 +669,9 @@ export function ReleaseMatrix({
                   <span>
                     Windows {a.arch === "arm64" ? "ARM64" : "x86-64"}{" "}
                     ({a.name.endsWith(".msi") ? ".msi" : ".exe"})
+                    {winResolution.isFallback && winResolution.release
+                      ? ` · ${winResolution.release.tagName} (Not Latest)`
+                      : ""}
                   </span>
                   <span className="opacity-70">{a.sizeFormatted}</span>
                 </button>
@@ -561,24 +681,57 @@ export function ReleaseMatrix({
 
           {/* macOS */}
           <div id="macos" className="fast-card p-6">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
-                <Laptop className="h-4 w-4" />
-              </span>
-              <div>
-                <h3 className="font-display text-lg font-bold text-ink-strong">macOS</h3>
-                <p className="text-xs text-muted">Apple Silicon (M1–M4) &amp; Intel Macs (.dmg)</p>
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+                  <Laptop className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="font-display text-lg font-bold text-ink-strong">macOS</h3>
+                  <p className="text-xs text-muted">Apple Silicon (M1–M4) &amp; Intel Macs (.dmg)</p>
+                </div>
               </div>
+              {macResolution.isFallback && macResolution.release && (
+                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                  From {macResolution.release.tagName} (Not Latest)
+                </span>
+              )}
             </div>
+            {macResolution.isFallback ? (
+              <p className="mt-3 text-xs text-amber-200">
+                No macOS build was published for {activeRelease.tagName}.{" "}
+                {macResolution.release
+                  ? `Next previously available macOS build: ${macResolution.release.tagName} (not latest).`
+                  : "No previous macOS build found."}
+              </p>
+            ) : (
+              (macArmFallback.isFallback || macX64Fallback.isFallback) && (
+                <p className="mt-3 text-xs text-amber-200">
+                  {macArmFallback.isFallback && macArmFallback.release && (
+                    <span>
+                      Apple Silicon failed in {activeRelease.tagName} — next previous:{" "}
+                      <strong>{macArmFallback.release.tagName}</strong> (not latest).{" "}
+                    </span>
+                  )}
+                  {macX64Fallback.isFallback && macX64Fallback.release && (
+                    <span>
+                      Intel Mac failed in {activeRelease.tagName} — next previous:{" "}
+                      <strong>{macX64Fallback.release.tagName}</strong> (not latest).
+                    </span>
+                  )}
+                </p>
+              )
+            )}
             <div className="mt-4 flex flex-wrap gap-2">
-              {macAssets.map((a) => {
+              {macResolution.assets.map((a) => {
                 const isPrimary =
-                  detected.platform === "macos"
+                  !macResolution.isFallback &&
+                  (detected.platform === "macos"
                     ? a.arch === detected.arch || a.arch === "universal"
-                    : a.isPrimaryForPlatform;
+                    : a.isPrimaryForPlatform);
                 return (
                   <button
-                    key={a.id}
+                    key={`${macResolution.release?.id ?? activeRelease.id}-${a.id}`}
                     type="button"
                     onClick={() => handleAssetDownload(a)}
                     className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
@@ -588,27 +741,79 @@ export function ReleaseMatrix({
                     }`}
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>{a.packageType}</span>
+                    <span>
+                      {a.packageType}
+                      {macResolution.isFallback && macResolution.release
+                        ? ` · ${macResolution.release.tagName} (Not Latest)`
+                        : ""}
+                    </span>
                     <span className="opacity-75">{a.sizeFormatted}</span>
                   </button>
                 );
               })}
+              {!macResolution.isFallback &&
+                macArmFallback.isFallback &&
+                macArmFallback.assets.map((a) => (
+                  <button
+                    key={`fallback-arm-${macArmFallback.release?.id}-${a.id}`}
+                    type="button"
+                    onClick={() => handleAssetDownload(a)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-bg px-3.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400 hover:bg-amber-500/10"
+                  >
+                    <Download className="h-3.5 w-3.5 text-amber-300" />
+                    <span>
+                      {a.packageType} · {macArmFallback.release?.tagName} (Not Latest)
+                    </span>
+                    <span className="opacity-75">{a.sizeFormatted}</span>
+                  </button>
+                ))}
+              {!macResolution.isFallback &&
+                macX64Fallback.isFallback &&
+                macX64Fallback.assets.map((a) => (
+                  <button
+                    key={`fallback-x64-${macX64Fallback.release?.id}-${a.id}`}
+                    type="button"
+                    onClick={() => handleAssetDownload(a)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-bg px-3.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400 hover:bg-amber-500/10"
+                  >
+                    <Download className="h-3.5 w-3.5 text-amber-300" />
+                    <span>
+                      {a.packageType} · {macX64Fallback.release?.tagName} (Not Latest)
+                    </span>
+                    <span className="opacity-75">{a.sizeFormatted}</span>
+                  </button>
+                ))}
             </div>
           </div>
 
           {/* Linux */}
           <div id="linux" className="fast-card p-6 md:col-span-2">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
-                <Terminal className="h-4 w-4" />
-              </span>
-              <div>
-                <h3 className="font-display text-lg font-bold text-ink-strong">Linux</h3>
-                <p className="text-xs text-muted">AppImage, Ubuntu/Debian (.deb), Fedora/RHEL (.rpm)</p>
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+                  <Terminal className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="font-display text-lg font-bold text-ink-strong">Linux</h3>
+                  <p className="text-xs text-muted">AppImage, Ubuntu/Debian (.deb), Fedora/RHEL (.rpm)</p>
+                </div>
               </div>
+              {linuxResolution.isFallback && linuxResolution.release && (
+                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                  From {linuxResolution.release.tagName} (Not Latest)
+                </span>
+              )}
             </div>
+            {linuxResolution.isFallback && (
+              <p className="mt-3 text-xs text-amber-200">
+                No Linux build was published for {activeRelease.tagName}.{" "}
+                {linuxResolution.release
+                  ? `Next previously available Linux build: ${linuxResolution.release.tagName} (not latest).`
+                  : "No previous Linux build found."}
+              </p>
+            )}
             <div className="mt-4 flex flex-wrap gap-2">
-              {linuxAssets.map((a) => {
+              {linuxResolution.assets.map((a) => {
                 const ext = a.name.endsWith(".AppImage")
                   ? "AppImage"
                   : a.name.endsWith(".deb")
@@ -616,11 +821,11 @@ export function ReleaseMatrix({
                     : ".rpm";
                 return (
                   <button
-                    key={a.id}
+                    key={`${linuxResolution.release?.id ?? activeRelease.id}-${a.id}`}
                     type="button"
                     onClick={() => handleAssetDownload(a)}
                     className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                      a.arch === "x64" && a.name.endsWith(".AppImage")
+                      !linuxResolution.isFallback && a.arch === "x64" && a.name.endsWith(".AppImage")
                         ? "border-transparent bg-invert-bg text-invert-fg hover:opacity-90"
                         : "border-line-strong bg-bg text-ink hover:border-accent hover:bg-accent-soft"
                     }`}
@@ -628,6 +833,9 @@ export function ReleaseMatrix({
                     <Download className="h-3.5 w-3.5" />
                     <span>
                       Linux {a.arch === "arm64" ? "ARM64" : "x86-64"} ({ext})
+                      {linuxResolution.isFallback && linuxResolution.release
+                        ? ` · ${linuxResolution.release.tagName} (Not Latest)`
+                        : ""}
                     </span>
                     <span className="opacity-70">{a.sizeFormatted}</span>
                   </button>
@@ -640,7 +848,7 @@ export function ReleaseMatrix({
       </div>
 
       {/* 3b. DEDICATED EXPERIMENTAL MOBILE BUILDS SECTION */}
-      {mobileAssets.length > 0 && (
+      {(mobileAssets.length > 0 || androidFallback.assets.length > 0 || iosFallback.assets.length > 0) && (
         <section id="mobile" className="rounded-xl border border-amber-500/40 bg-bg-raised p-6">
           <div className="flex items-start gap-3">
             <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
@@ -669,19 +877,54 @@ export function ReleaseMatrix({
             </span>
           </div>
 
+          {(androidFallback.isFallback || iosFallback.isFallback) && (
+            <p className="mt-3 text-xs text-amber-200">
+              {androidFallback.isFallback && androidFallback.release && (
+                <span>
+                  Android failed in {activeRelease.tagName} — next previous:{" "}
+                  <strong>{androidFallback.release.tagName}</strong> (not latest).{" "}
+                </span>
+              )}
+              {iosFallback.isFallback && iosFallback.release && (
+                <span>
+                  iOS failed in {activeRelease.tagName} — next previous:{" "}
+                  <strong>{iosFallback.release.tagName}</strong> (not latest).
+                </span>
+              )}
+            </p>
+          )}
+
           <div className="mt-4 flex flex-wrap gap-2">
-            {mobileAssets.map((a) => (
+            {androidFallback.assets.map((a) => (
               <button
-                key={a.id}
+                key={`android-${androidFallback.release?.id}-${a.id}`}
                 type="button"
                 onClick={() => handleAssetDownload(a)}
                 className="inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-bg px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-amber-400 hover:bg-amber-500/10"
               >
                 <Download className="h-3.5 w-3.5 text-amber-300" />
                 <span>
-                  {a.platform === "android"
-                    ? "Android (.apk) · Experimental"
-                    : "iOS Unsigned (.ipa) · Experimental"}
+                  Android (.apk) · Experimental
+                  {androidFallback.isFallback && androidFallback.release
+                    ? ` · ${androidFallback.release.tagName} (Not Latest)`
+                    : ""}
+                </span>
+                <span className="opacity-70">{a.sizeFormatted}</span>
+              </button>
+            ))}
+            {iosFallback.assets.map((a) => (
+              <button
+                key={`ios-${iosFallback.release?.id}-${a.id}`}
+                type="button"
+                onClick={() => handleAssetDownload(a)}
+                className="inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-bg px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-amber-400 hover:bg-amber-500/10"
+              >
+                <Download className="h-3.5 w-3.5 text-amber-300" />
+                <span>
+                  iOS Unsigned (.ipa) · Experimental
+                  {iosFallback.isFallback && iosFallback.release
+                    ? ` · ${iosFallback.release.tagName} (Not Latest)`
+                    : ""}
                 </span>
                 <span className="opacity-70">{a.sizeFormatted}</span>
               </button>

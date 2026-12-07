@@ -1,9 +1,20 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Check, Download, ShieldCheck, ChevronDown } from "lucide-react";
-import type { ArchId, NormalizedRelease, PlatformId, ReleaseAsset } from "@/lib/releases";
-import { detectDeviceAsync, detectDeviceSync, pickBestPlatformAsset } from "@/lib/deviceDetect";
+import { AlertTriangle, Check, Download, ShieldCheck, ChevronDown } from "lucide-react";
+import {
+  resolvePlatformReleaseFallback,
+  type ArchId,
+  type NormalizedRelease,
+  type PlatformId,
+  type ReleaseAsset,
+} from "@/lib/releases-shared";
+import {
+  detectDeviceAsync,
+  detectDeviceSync,
+  pickBestPlatformAsset,
+  pickStrictPlatformAsset,
+} from "@/lib/deviceDetect";
 import { fetchReleasesClient } from "@/lib/releases-client";
 
 export function triggerDirectDownload(asset: ReleaseAsset) {
@@ -27,7 +38,7 @@ export function DirectDownloadButton({
   release: NormalizedRelease | null;
   variant?: "hero" | "compact";
 }) {
-  const [liveRelease, setLiveRelease] = useState<NormalizedRelease | null>(release);
+  const [releases, setReleases] = useState<NormalizedRelease[]>(() => (release ? [release] : []));
   const [target, setTarget] = useState<{ platform: PlatformId; arch: ArchId }>({
     platform: "windows",
     arch: "x64",
@@ -49,11 +60,10 @@ export function DirectDownloadButton({
 
   useEffect(() => {
     let active = true;
-    void fetchReleasesClient(10)
+    void fetchReleasesClient(20)
       .then((list) => {
         if (!active || list.length === 0) return;
-        const latest = list.find((r) => !r.prerelease) ?? list[0];
-        if (latest) setLiveRelease(latest);
+        setReleases(list);
       })
       .catch(() => {});
     return () => {
@@ -61,14 +71,26 @@ export function DirectDownloadButton({
     };
   }, []);
 
+  const latestRelease = releases.find((r) => !r.prerelease) ?? releases[0] ?? release;
+  const resolvedTarget = useMemo(
+    () => resolvePlatformReleaseFallback(releases, latestRelease, target.platform, target.arch),
+    [releases, latestRelease, target.platform, target.arch]
+  );
+  const displayRelease = resolvedTarget.release ?? latestRelease;
+
   const primaryAsset = useMemo(() => {
-    if (!liveRelease) return null;
+    if (!displayRelease) return null;
     if (selectedAssetName) {
-      const explicit = liveRelease.assets.find((a) => a.name === selectedAssetName);
-      if (explicit) return explicit;
+      for (const rel of releases) {
+        const explicit = rel.assets.find((a) => a.name === selectedAssetName);
+        if (explicit) return explicit;
+      }
     }
-    return pickBestPlatformAsset(liveRelease.assets, target.platform, target.arch);
-  }, [liveRelease, selectedAssetName, target]);
+    return (
+      pickStrictPlatformAsset(displayRelease.assets, target.platform, target.arch) ??
+      pickBestPlatformAsset(displayRelease.assets, target.platform, target.arch)
+    );
+  }, [displayRelease, releases, selectedAssetName, target]);
 
   const handleDownload = (asset: ReleaseAsset | null) => {
     if (!asset) return;
@@ -78,7 +100,7 @@ export function DirectDownloadButton({
     setTimeout(() => setStartedAsset(null), 4000);
   };
 
-  if (!liveRelease || !primaryAsset) {
+  if (!displayRelease || !primaryAsset) {
     return (
       <a
         href="/downloads"
@@ -89,6 +111,8 @@ export function DirectDownloadButton({
       </a>
     );
   }
+
+  const usingFallback = resolvedTarget.isFallback && !!latestRelease && displayRelease.id !== latestRelease.id;
 
   return (
     <div className="relative flex flex-col items-center gap-2 sm:items-start">
@@ -105,8 +129,10 @@ export function DirectDownloadButton({
           )}
           <span>
             {startedAsset === primaryAsset.name
-              ? `Downloading ${liveRelease.tagName}…`
-              : `Download ${primaryAsset.packageType}`}
+              ? `Downloading ${displayRelease.tagName}…`
+              : usingFallback
+                ? `Download ${primaryAsset.packageType} (${displayRelease.tagName})`
+                : `Download ${primaryAsset.packageType}`}
           </span>
         </button>
 
@@ -124,17 +150,28 @@ export function DirectDownloadButton({
       </div>
 
       {variant === "hero" && (
-        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted sm:justify-start">
-          <span>
-            Version <strong className="text-ink-strong">{liveRelease.tagName}</strong>
-          </span>
-          <span>•</span>
-          <span>{primaryAsset.sizeFormatted}</span>
-          <span>•</span>
-          <span className="inline-flex items-center gap-1 text-accent-ink">
-            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            Direct download
-          </span>
+        <div className="flex flex-col items-center gap-1 sm:items-start">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted sm:justify-start">
+            <span>
+              Version <strong className="text-ink-strong">{displayRelease.tagName}</strong>
+              {usingFallback ? " (Previous — Not Latest)" : ""}
+            </span>
+            <span>•</span>
+            <span>{primaryAsset.sizeFormatted}</span>
+            <span>•</span>
+            <span className="inline-flex items-center gap-1 text-accent-ink">
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              Direct download
+            </span>
+          </div>
+          {usingFallback && latestRelease && (
+            <p className="inline-flex items-center gap-1.5 font-mono text-[11px] text-amber-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                No build for {latestRelease.tagName} (latest) — using {displayRelease.tagName}
+              </span>
+            </p>
+          )}
         </div>
       )}
 
@@ -142,14 +179,14 @@ export function DirectDownloadButton({
         <div className="absolute top-full left-0 z-50 mt-2 w-full min-w-[320px] max-w-md overflow-hidden rounded-xl border border-line-strong bg-bg-raised shadow-2xl">
           <div className="flex items-center justify-between border-b border-line bg-bg-sunken px-3.5 py-2.5">
             <span className="hud-label text-muted">
-              Select package ({liveRelease.tagName})
+              Select package ({displayRelease.tagName})
             </span>
             <span className="font-mono text-[10px] text-faint">
-              {liveRelease.assets.length} builds
+              {displayRelease.assets.length} builds
             </span>
           </div>
           <div className="max-h-72 divide-y divide-line overflow-y-auto">
-            {liveRelease.assets.map((asset) => {
+            {displayRelease.assets.map((asset) => {
               const isSelected = asset.name === primaryAsset.name;
               return (
                 <button

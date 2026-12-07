@@ -2,7 +2,11 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ChevronDown, Download, ExternalLink, FileText, Laptop, Monitor, Search, Smartphone, Terminal } from "lucide-react";
-import type { NormalizedRelease, ReleaseAsset } from "@/lib/releases-shared";
+import {
+  missingDesktopTargets,
+  type NormalizedRelease,
+  type ReleaseAsset,
+} from "@/lib/releases-shared";
 import { fetchReleasesClient } from "@/lib/releases-client";
 import { SITE } from "@/lib/site";
 import { triggerDirectDownload } from "./DirectDownloadButton";
@@ -119,6 +123,7 @@ export function PastReleasesSection({
           const fullIdx = releases.findIndex((r) => r.id === rel.id);
           const prevTag = fullIdx >= 0 ? releases[fullIdx + 1]?.tagName : undefined;
           const changelogUrl = extractChangelogUrl(rel, prevTag);
+          const missing = missingDesktopTargets(rel);
 
           return (
             <div key={rel.id}>
@@ -138,6 +143,14 @@ export function PastReleasesSection({
                   {idx === 0 && !query && (
                     <span className="shrink-0 rounded bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-accent-ink">
                       Latest
+                    </span>
+                  )}
+                  {missing.length > 0 && (
+                    <span
+                      title={`Missing builds: ${missing.join(", ")}`}
+                      className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300"
+                    >
+                      Partial build
                     </span>
                   )}
                 </div>
@@ -184,6 +197,15 @@ export function PastReleasesSection({
                       </a>
                     </div>
                   </div>
+
+                  {missing.length > 0 && (
+                    <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                      <span>
+                        <strong>Missing builds in {rel.tagName}:</strong> {missing.join(", ")}. Check earlier releases below for previous builds.
+                      </span>
+                    </div>
+                  )}
 
                   <div className="space-y-3">
                     {groupAssetsByOs(rel.assets).map((grp) => (
