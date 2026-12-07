@@ -1167,6 +1167,14 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, version, manualNonce, retryTick, targetDisconnected?.root]);
 
+  const seededPartial = useMemo(
+    () => (stats === "loading" && target && liveProgress?.path !== target ? seedFolderStatsFromListing(target, showHidden) : null),
+    [stats, target, liveProgress?.path, showHidden],
+  );
+  const displayStats =
+    stats === "loading" ? (liveProgress?.path === target ? liveProgress.stats : seededPartial) : stats;
+  const stillReading = stats === "loading";
+
   if (selection.length > 1) {
     return (
       <aside className="details-pane" data-embedded={embedded || undefined}>
@@ -1230,13 +1238,6 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     setHash("loading");
     api.hashFile(d.path).then(setHash).catch(() => setHash(null));
   };
-  const seededPartial = useMemo(
-    () => (stats === "loading" && target && liveProgress?.path !== target ? seedFolderStatsFromListing(target, showHidden) : null),
-    [stats, target, liveProgress?.path, showHidden],
-  );
-  const displayStats =
-    stats === "loading" ? (liveProgress?.path === target ? liveProgress.stats : seededPartial) : stats;
-  const stillReading = stats === "loading";
   const max = displayStats ? Math.max(1, ...displayStats.byType.map((t) => t.bytes)) : 1;
 
   return (
