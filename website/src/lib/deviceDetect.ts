@@ -140,21 +140,20 @@ export async function detectDeviceAsync(): Promise<DetectedClientTarget> {
   });
 }
 
-/** Pick the best matching release asset for platform + arch (falling back to universal DMG on macOS). */
-export function pickBestPlatformAsset(
+/** Pick the best matching release asset for platform + arch, or `null` when that release has no build for the platform. */
+export function pickStrictPlatformAsset(
   assets: ReleaseAsset[],
   platform: PlatformId,
   arch: ArchId
 ): ReleaseAsset | null {
   const byPlatform = assets.filter((a) => a.platform === platform);
-  if (byPlatform.length === 0) return assets[0] ?? null;
+  if (byPlatform.length === 0) return null;
 
   if (platform === "windows") {
     return (
       byPlatform.find((a) => a.arch === arch && a.name.endsWith(".exe")) ??
-      byPlatform.find((a) => a.name.endsWith(".exe")) ??
       byPlatform.find((a) => a.arch === arch) ??
-      byPlatform[0]
+      null
     );
   }
   if (platform === "macos") {
@@ -162,8 +161,7 @@ export function pickBestPlatformAsset(
     return (
       dmgs.find((a) => a.arch === arch) ??
       dmgs.find((a) => a.arch === "universal") ??
-      dmgs[0] ??
-      byPlatform[0]
+      null
     );
   }
   if (platform === "linux") {
@@ -171,8 +169,20 @@ export function pickBestPlatformAsset(
       byPlatform.find((a) => a.arch === arch && a.name.endsWith(".AppImage")) ??
       byPlatform.find((a) => a.arch === arch && a.name.endsWith(".deb")) ??
       byPlatform.find((a) => a.arch === arch) ??
-      byPlatform[0]
+      null
     );
   }
-  return byPlatform.find((a) => a.isPrimaryForPlatform) ?? byPlatform[0];
+  return byPlatform.find((a) => a.isPrimaryForPlatform) ?? byPlatform[0] ?? null;
+}
+
+/** Pick the best matching release asset for platform + arch (falling back to universal DMG on macOS). */
+export function pickBestPlatformAsset(
+  assets: ReleaseAsset[],
+  platform: PlatformId,
+  arch: ArchId
+): ReleaseAsset | null {
+  const exact = pickStrictPlatformAsset(assets, platform, arch);
+  if (exact) return exact;
+  const byPlatform = assets.filter((a) => a.platform === platform);
+  return byPlatform[0] ?? assets[0] ?? null;
 }

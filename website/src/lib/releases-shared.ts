@@ -204,3 +204,94 @@ export function normalizeRelease(raw: GitHubReleaseRaw): NormalizedRelease {
     totalDownloads,
   };
 }
+
+export function filterAssetsForTarget(
+  assets: ReleaseAsset[],
+  platform: PlatformId,
+  arch?: ArchId
+): ReleaseAsset[] {
+  const byOs = assets.filter((a) => a.platform === platform);
+  if (!arch || byOs.length === 0) return byOs;
+  if (platform === "android") return byOs;
+  return byOs.filter(
+    (a) => a.arch === arch || (platform === "macos" && a.arch === "universal")
+  );
+}
+
+export interface FallbackLookupResult {
+  /** Matched release containing the assets (`targetRelease` if present, otherwise next earlier release). */
+  release: NormalizedRelease | null;
+  /** Assets in `release` matching `(platform, arch)`. */
+  assets: ReleaseAsset[];
+  /** True when `targetRelease` lacked a matching build and we fell back to an older release. */
+  isFallback: boolean;
+  /** True when `release` is the latest release in `releases`. */
+  isLatest: boolean;
+}
+
+/**
+ * Look up installers for `(platform, arch)` in `targetRelease`, and if none exist because that CI
+ * runner failed for that release, scan older releases in chronological order (`releases` newest first)
+ * for the next previously available builds.
+ */
+export function resolvePlatformReleaseFallback(
+  releases: NormalizedRelease[],
+  targetRelease: NormalizedRelease | null,
+  platform: PlatformId,
+  arch?: ArchId
+): FallbackLookupResult {
+  const latest = releases.find((r) => !r.prerelease) ?? releases[0] ?? null;
+  if (!targetRelease) {
+    return { release: null, assets: [], isFallback: false, isLatest: false };
+  }
+  const direct = filterAssetsForTarget(targetRelease.assets, platform, arch);
+  if (direct.length > 0) {
+    return {
+      release: targetRelease,
+      assets: direct,
+      isFallback: false,
+      isLatest: !!latest && targetRelease.id === latest.id,
+    };
+  }
+  const targetIdx = releases.findIndex((r) => r.id === targetRelease.id);
+  const older = targetIdx >= 0 ? releases.slice(targetIdx + 1) : releases;
+  for (const prev of older) {
+    const matched = filterAssetsForTarget(prev.assets, platform, arch);
+    if (matched.length > 0) {
+      return {
+        release: prev,
+        assets: matched,
+        isFallback: true,
+        isLatest: false,
+      };
+    }
+  }
+  return { release: null, assets: [], isFallback: true, isLatest: false };
+}
+
+/** Expected primary desktop build targets checked to flag partial CI releases on the website. */
+export function missingDesktopTargets(release: NormalizedRelease): string[] {
+  const checks: { label: string; ok: boolean }[] = [
+    {
+      label: "Windows x64",
+      ok: release.assets.some((a) => a.platform === "windows" && a.arch === "x64"),
+    },
+    {
+      label: "macOS Apple Silicon",
+      ok: release.assets.some(
+        (a) => a.platform === "macos" && (a.arch === "arm64" || a.arch === "universal")
+      ),
+    },
+    {
+      label: "macOS Intel",
+      ok: release.assets.some(
+        (a) => a.platform === "macos" && (a.arch === "x64" || a.arch === "universal")
+      ),
+    },
+    {
+      label: "Linux x64",
+      ok: release.assets.some((a) => a.platform === "linux" && a.arch === "x64"),
+    },
+  ];
+  return checks.filter((c) => !c.ok).map((c) => c.label);
+}
