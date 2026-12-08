@@ -506,6 +506,57 @@ pub fn crash_heartbeat(state: State<'_, Shared>, visible: bool) {
     crashlog::heartbeat(visible, close, secs);
 }
 
+/// Copies one crash report directly to an explicit in-app chosen folder/file path (no OS dialog).
+#[tauri::command]
+pub async fn crash_log_save_to(state: State<'_, Shared>, name: String, dest_path: String) -> CmdResult<String> {
+    if !safe_name(&name) {
+        return Err("Not a crash log".into());
+    }
+    let trimmed = dest_path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err("Choose a destination path".into());
+    }
+    let from = state.paths.crash.join(&name);
+    let mut to = std::path::PathBuf::from(trimmed);
+    if trimmed.ends_with(['/', '\\']) || to.is_dir() {
+        to = to.join(&name);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(parent) = to.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        Ok::<String, String>(to.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Deletes a single crash report (and any `.sent` marker). Returns remaining crash logs.
+#[tauri::command]
+pub async fn crash_log_delete(state: State<'_, Shared>, name: String) -> CmdResult<Vec<LogInfo>> {
+    if !safe_name(&name) {
+        return Err("Not a crash log".into());
+    }
+    let st = state.inner().clone();
+    let dir = st.paths.crash.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        crashlog::delete_one(&dir, &name).map_err(|e| e.to_string())?;
+        Ok::<Vec<LogInfo>, String>(
+            crashlog::list(&dir)
+                .into_iter()
+                .map(|l| LogInfo { name: l.name, bytes: l.bytes, modified: l.modified, sent: l.sent })
+                .collect(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    st.mark_cache_write("crashlogs");
+    Ok(res)
+}
+
 /// Saves a copy of one report where the person chooses (a Save dialog). Returns where, or nothing if cancelled.
 #[tauri::command]
 pub async fn crash_log_save(app: tauri::AppHandle, state: State<'_, Shared>, name: String) -> CmdResult<Option<String>> {

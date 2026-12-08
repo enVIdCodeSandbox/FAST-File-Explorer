@@ -269,6 +269,20 @@ pub fn clear(dir: &Path) -> usize {
     logs.len()
 }
 
+/// Removes a single saved report (and its `.sent` marker if present).
+pub fn delete_one(dir: &Path, name: &str) -> Result<bool, std::io::Error> {
+    if !(name.starts_with("crash-") && name.ends_with(".txt") && !name.contains(['/', '\\'])) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a crash log"));
+    }
+    let path = dir.join(name);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    std::fs::remove_file(&path)?;
+    let _ = std::fs::remove_file(path.with_extension("sent"));
+    Ok(true)
+}
+
 pub fn mark_sent(path: &Path) {
     let _ = std::fs::write(path.with_extension("sent"), "");
 }
@@ -619,6 +633,27 @@ mod tests {
         assert!(text.contains("Commands still running"));
         assert_eq!(list(&dir).len(), 1);
         assert_eq!(clear(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_one_removes_only_chosen_log_and_rejects_traversal() {
+        let dir = std::env::temp_dir().join(format!("fast-crash-del-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("crash-2026-01-01-00-00-01.txt");
+        let b = dir.join("crash-2026-01-01-00-00-02.txt");
+        std::fs::write(&a, "first").unwrap();
+        std::fs::write(a.with_extension("sent"), "").unwrap();
+        std::fs::write(&b, "second").unwrap();
+
+        assert!(delete_one(&dir, "../evil.txt").is_err());
+        assert!(delete_one(&dir, "other.txt").is_err());
+        assert_eq!(delete_one(&dir, "crash-2026-01-01-00-00-01.txt").unwrap(), true);
+        assert!(!a.exists());
+        assert!(!a.with_extension("sent").exists());
+        assert!(b.exists());
+        assert_eq!(list(&dir).len(), 1);
+        assert_eq!(delete_one(&dir, "crash-2026-01-01-00-00-99.txt").unwrap(), false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

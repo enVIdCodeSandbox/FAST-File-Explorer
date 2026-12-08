@@ -188,6 +188,7 @@ pub fn run() {
                 // Read in the background (a long-used cache is tens of MB of JSON): sizes show as they are found until it is in.
                 folder_sizes: Mutex::new(fast_core::sizecache::SizeCache::loading()),
                 folder_stats_cache: Mutex::new(fast_core::details::FolderStatsCache::with_capacity(96)),
+                thumb_cache: Mutex::new(fast_core::thumbs::ThumbMemoryCache::default()),
                 locks: RwLock::new(fast_core::locks::Locks::load(&paths.locks)),
                 monitor: Mutex::new(sysinfo::System::new()),
                 transfers: Mutex::new(HashMap::new()),
@@ -583,6 +584,8 @@ pub fn run() {
             crash::crash_preview,
             crash::crash_send,
             crash::crash_log_save,
+            crash::crash_log_save_to,
+            crash::crash_log_delete,
             crash::save_text_file,
             feedback::feature_request_status,
             feedback::feature_request_send,

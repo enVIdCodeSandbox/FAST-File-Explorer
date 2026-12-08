@@ -146,6 +146,8 @@ pub struct AppState {
     pub folder_sizes: Mutex<fast_core::sizecache::SizeCache>,
     /// Bounded RAM cache of full `FolderStats` so Details pane re-selections return immediately.
     pub folder_stats_cache: Mutex<fast_core::details::FolderStatsCache>,
+    /// Bounded LRU RAM cache of decoded thumbnail buffers so re-opened folders stay instant without disk reads.
+    pub thumb_cache: Mutex<fast_core::thumbs::ThumbMemoryCache>,
     pub locks: RwLock<fast_core::locks::Locks>,
     /// Kept between calls so CPU use can be measured as a difference.
     pub monitor: Mutex<sysinfo::System>,

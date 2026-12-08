@@ -109,6 +109,12 @@ pub fn is_supported(path: &Path) -> bool {
         && kind_of(path).is_some()
 }
 
+/// Return `(file_len, mtime_millis)` for RAM cache version checks.
+pub fn file_stamp(path: &Path) -> Option<(u64, i64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), crate::to_millis(meta.modified()).unwrap_or(0)))
+}
+
 fn cache_file(cache_dir: &Path, path: &Path, len: u64, mtime: i64, px: u32, variant: u32) -> PathBuf {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut h);
@@ -730,6 +736,274 @@ pub fn trim_cache(cache_dir: &Path, max_bytes: u64) -> u64 {
     freed
 }
 
+// ---------------------------------------------------------------------------
+// Smart bounded LRU in-memory thumbnail cache
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ThumbMemKey {
+    norm_path: String,
+    px: u32,
+    variant: u32,
+    len: u64,
+    mtime: i64,
+}
+
+struct ThumbMemEntry {
+    raw_path: String,
+    bytes: std::sync::Arc<Vec<u8>>,
+    seq: u64,
+}
+
+/// Bounded LRU RAM cache for decoded thumbnail bytes.
+///
+/// Serves hot thumbnails without disk I/O, supports larger-bucket reuse (`cached_px >= px`),
+/// enforces an adaptive byte + entry cap, and cleans up entries on directory cache purges or
+/// memory trim requests.
+pub struct ThumbMemoryCache {
+    by_key: std::collections::HashMap<ThumbMemKey, ThumbMemEntry>,
+    sizes_by_file: std::collections::HashMap<(String, u32, u64, i64), Vec<u32>>,
+    lru: std::collections::BTreeMap<u64, ThumbMemKey>,
+    next_seq: u64,
+    total_bytes: u64,
+    max_bytes: u64,
+    max_items: usize,
+}
+
+impl Default for ThumbMemoryCache {
+    fn default() -> Self {
+        Self::new(32 * 1024 * 1024, 2_000)
+    }
+}
+
+impl ThumbMemoryCache {
+    pub fn new(max_bytes: u64, max_items: usize) -> Self {
+        Self {
+            by_key: std::collections::HashMap::new(),
+            sizes_by_file: std::collections::HashMap::new(),
+            lru: std::collections::BTreeMap::new(),
+            next_seq: 1,
+            total_bytes: 0,
+            max_bytes,
+            max_items,
+        }
+    }
+
+    fn norm(path: &str) -> String {
+        let p = path.trim().replace('\\', "/");
+        if cfg!(windows) { p.to_lowercase() } else { p }
+    }
+
+    /// Adaptive RAM budget in bytes from the active resource tier and user thumbnail settings.
+    pub fn budget_bytes(
+        budget_cache_mb: usize,
+        thumbnails_enabled: bool,
+        intensity: u8,
+        everything_in_memory: bool,
+        memory_depth: u32,
+    ) -> u64 {
+        if !thumbnails_enabled || budget_cache_mb == 0 {
+            return 0;
+        }
+        let ceiling = (budget_cache_mb as u64).saturating_mul(1024 * 1024);
+        if intensity <= 15 {
+            return (8 * 1024 * 1024).min(ceiling / 2);
+        }
+        let depth = memory_depth.clamp(1, 8) as u64;
+        let desired = if everything_in_memory {
+            (ceiling / 3).min(512 * 1024 * 1024)
+        } else {
+            24u64
+                .saturating_mul(depth)
+                .saturating_mul(1024 * 1024)
+                .min((ceiling / 3).max(16 * 1024 * 1024))
+                .min(256 * 1024 * 1024)
+        };
+        desired.min(ceiling)
+    }
+
+    pub fn set_limits(&mut self, max_bytes: u64, max_items: usize) {
+        self.max_bytes = max_bytes;
+        self.max_items = max_items;
+        self.evict_excess();
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_key.is_empty()
+    }
+
+    pub fn memory_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    /// Look up an exact match or a larger cached resolution (`cached_px >= px`) for the same file version.
+    /// Returns `(cached_px, bytes)`.
+    pub fn get(&mut self, path: &str, px: u32, variant: u32, len: u64, mtime: i64) -> Option<(u32, std::sync::Arc<Vec<u8>>)> {
+        if self.max_bytes == 0 || self.max_items == 0 {
+            return None;
+        }
+        let norm_path = Self::norm(path);
+        let exact_key = ThumbMemKey {
+            norm_path: norm_path.clone(),
+            px,
+            variant,
+            len,
+            mtime,
+        };
+        let chosen_key = if self.by_key.contains_key(&exact_key) {
+            exact_key
+        } else {
+            let group = (norm_path, variant, len, mtime);
+            let best_px = self
+                .sizes_by_file
+                .get(&group)?
+                .iter()
+                .copied()
+                .filter(|&p| p >= px)
+                .min()?;
+            ThumbMemKey {
+                norm_path: group.0,
+                px: best_px,
+                variant,
+                len,
+                mtime,
+            }
+        };
+        let out_px = chosen_key.px;
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let entry = self.by_key.get_mut(&chosen_key)?;
+        self.lru.remove(&entry.seq);
+        entry.seq = seq;
+        self.lru.insert(seq, chosen_key);
+        Some((out_px, std::sync::Arc::clone(&entry.bytes)))
+    }
+
+    /// Insert or refresh a decoded thumbnail buffer, evicting oldest entries when over budget.
+    pub fn put(&mut self, path: &str, px: u32, variant: u32, len: u64, mtime: i64, bytes: std::sync::Arc<Vec<u8>>) {
+        if self.max_bytes == 0 || self.max_items == 0 {
+            return;
+        }
+        let byte_len = bytes.len() as u64;
+        if byte_len == 0 || byte_len > self.max_bytes {
+            return;
+        }
+        let norm_path = Self::norm(path);
+        let key = ThumbMemKey {
+            norm_path: norm_path.clone(),
+            px,
+            variant,
+            len,
+            mtime,
+        };
+        if let Some(old) = self.by_key.remove(&key) {
+            self.lru.remove(&old.seq);
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes.len() as u64);
+        } else {
+            let sizes = self
+                .sizes_by_file
+                .entry((norm_path, variant, len, mtime))
+                .or_default();
+            if !sizes.contains(&px) {
+                sizes.push(px);
+            }
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.total_bytes = self.total_bytes.saturating_add(byte_len);
+        self.lru.insert(seq, key.clone());
+        self.by_key.insert(
+            key,
+            ThumbMemEntry {
+                raw_path: path.to_string(),
+                bytes,
+                seq,
+            },
+        );
+        self.evict_excess();
+    }
+
+    fn remove_key(&mut self, key: &ThumbMemKey) {
+        if let Some(removed) = self.by_key.remove(key) {
+            self.lru.remove(&removed.seq);
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len() as u64);
+            let group = (key.norm_path.clone(), key.variant, key.len, key.mtime);
+            if let Some(sizes) = self.sizes_by_file.get_mut(&group) {
+                sizes.retain(|&p| p != key.px);
+                if sizes.is_empty() {
+                    self.sizes_by_file.remove(&group);
+                }
+            }
+        }
+    }
+
+    fn evict_excess(&mut self) {
+        while self.total_bytes > self.max_bytes || self.by_key.len() > self.max_items {
+            let Some((_seq, oldest_key)) = self.lru.pop_first() else {
+                break;
+            };
+            self.remove_key(&oldest_key);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.by_key.clear();
+        self.sizes_by_file.clear();
+        self.lru.clear();
+        self.total_bytes = 0;
+    }
+
+    /// Shrink RAM usage down to at most `keep_bytes` (evicting least recently used first).
+    pub fn trim_to_bytes(&mut self, keep_bytes: u64) -> usize {
+        let mut evicted = 0usize;
+        while self.total_bytes > keep_bytes {
+            let Some((_seq, oldest_key)) = self.lru.pop_first() else {
+                break;
+            };
+            self.remove_key(&oldest_key);
+            evicted += 1;
+        }
+        evicted
+    }
+
+    /// Remove cached RAM thumbnails whose source file lies under `root`.
+    pub fn remove_under(&mut self, root: &Path) -> usize {
+        let rule = root.to_string_lossy().into_owned();
+        let victims: Vec<ThumbMemKey> = self
+            .by_key
+            .iter()
+            .filter(|(_, e)| crate::cachepolicy::is_under(Path::new(&e.raw_path), &rule))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let n = victims.len();
+        for k in victims {
+            self.remove_key(&k);
+        }
+        n
+    }
+
+    /// Count cached RAM thumbnails and bytes under `root`.
+    pub fn stats_under(&self, root: &Path) -> (usize, u64) {
+        let rule = root.to_string_lossy().into_owned();
+        let (mut count, mut bytes) = (0usize, 0u64);
+        for e in self.by_key.values() {
+            if crate::cachepolicy::is_under(Path::new(&e.raw_path), &rule) {
+                count += 1;
+                bytes = bytes.saturating_add(e.bytes.len() as u64);
+            }
+        }
+        (count, bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,5 +1262,47 @@ mod tests {
         assert!(out_alpha.starts_with(&[0x89, 0x50, 0x4E, 0x47]), "expected PNG bytes when alpha channel present");
         let rgba = image::load_from_memory(&out_alpha).unwrap().to_rgba8();
         assert!(rgba.get_pixel(5, 5)[3] < 200, "alpha transparency must be preserved");
+    }
+
+    #[test]
+    fn smart_ram_cache_reuses_buckets_evicts_lru_and_scopes_directory_purges() {
+        let mut cache = ThumbMemoryCache::new(100, 10);
+        let a_big = std::sync::Arc::new(vec![1u8; 40]);
+        let b_mid = std::sync::Arc::new(vec![2u8; 40]);
+        let c_dir = std::sync::Arc::new(vec![3u8; 40]);
+
+        cache.put(r"C:\Photos\a.png", 256, 1000, 500, 10, a_big.clone());
+        cache.put(r"C:\Photos\b.png", 128, 1000, 500, 20, b_mid.clone());
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.memory_bytes(), 80);
+
+        // Smaller size request (96px <= 256px) hits larger cached bucket in RAM and bumps LRU seq.
+        let (hit_px, hit_bytes) = cache.get(r"C:\Photos\a.png", 96, 1000, 500, 10).unwrap();
+        assert_eq!(hit_px, 256);
+        assert_eq!(hit_bytes.len(), 40);
+
+        // Modified mtime/len misses stale RAM entry automatically.
+        assert!(cache.get(r"C:\Photos\a.png", 96, 1000, 501, 10).is_none());
+
+        // Inserting c_dir (40B -> 120B > 100B cap) evicts least-recently-used b.png, keeping a.png.
+        cache.put(r"C:\Other\c.png", 128, 1000, 500, 30, c_dir);
+        assert_eq!(cache.memory_bytes(), 80);
+        assert!(cache.get(r"C:\Photos\a.png", 256, 1000, 500, 10).is_some());
+        assert!(cache.get(r"C:\Photos\b.png", 128, 1000, 500, 20).is_none());
+
+        // Directory-scoped stats & clear work selectively without touching sibling branches.
+        let (cnt, bytes) = cache.stats_under(Path::new(r"C:\Photos"));
+        assert_eq!((cnt, bytes), (1, 40));
+        assert_eq!(cache.remove_under(Path::new(r"C:\Photos")), 1);
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get(r"C:\Other\c.png", 128, 1000, 500, 30).is_some());
+
+        // Budget calculation respects disabled/feather/everythingInMemory flags.
+        assert_eq!(ThumbMemoryCache::budget_bytes(512, false, 90, true, 4), 0);
+        assert!(ThumbMemoryCache::budget_bytes(1024, true, 10, false, 1) <= 8 * 1024 * 1024);
+        assert!(
+            ThumbMemoryCache::budget_bytes(2048, true, 90, true, 4)
+                >= ThumbMemoryCache::budget_bytes(512, true, 50, false, 1)
+        );
     }
 }

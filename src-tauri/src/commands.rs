@@ -1827,6 +1827,29 @@ pub fn thumbs_cancel_generation(state: State<'_, Shared>, window: tauri::Webview
     *entry
 }
 
+fn thumb_mem_fit(cached_px: u32, requested_px: u32, arc: Arc<Vec<u8>>) -> CmdResult<Vec<u8>> {
+    if cached_px == requested_px {
+        Ok((*arc).clone())
+    } else {
+        thumbs::fit(&arc, requested_px).map_err(err)
+    }
+}
+
+fn sync_thumb_cache_limits(st: &Shared) {
+    let b = st.budget.read().clone();
+    let everything = advanced_bool(st, "cache.everythingInMemory", false);
+    let depth = advanced_u64(st, "thumbs.memoryDepth", 1).clamp(0, 16) as u32;
+    let max_bytes = thumbs::ThumbMemoryCache::budget_bytes(b.cache_mb, b.thumbnails, b.intensity, everything, depth);
+    let max_items = if max_bytes == 0 {
+        0
+    } else if everything {
+        25_000
+    } else {
+        (2_000 * depth.max(1) as usize).min(12_000)
+    };
+    st.thumb_cache.lock().set_limits(max_bytes, max_items);
+}
+
 #[tauri::command]
 pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, path: String, size: u32, gen: Option<u64>) -> CmdResult<tauri::ipc::Response> {
     let _op = fast_core::telemetry::begin("thumbnail", || path.clone());
@@ -1839,13 +1862,20 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
         return Err("stale-generation".into());
     }
     guard(&st, &path)?;
-    // A phone or camera on a cable: check persistent URI cache first, then ask the device.
+    // A phone or camera on a cable: check smart RAM cache, persistent URI cache, then ask the device.
     if fast_core::remote::is_device(&path) {
         let keep = advanced_bool(&st, "cache.thumbnails", true) && !cache_off(&st, Path::new(&path));
         if keep {
+            let mem_hit = st.thumb_cache.lock().get(&path, size, 2000, 0, 0);
+            if let Some((cpx, arc)) = mem_hit {
+                let bytes = run_on_pool(st.pools.thumb_fast(), move || thumb_mem_fit(cpx, size, arc)).await?;
+                return Ok(tauri::ipc::Response::new(bytes));
+            }
             let st_c = st.clone();
             let path_c = path.clone();
             if let Some(hit) = run_on_pool(st.pools.thumb_fast(), move || Ok(thumbs::read_cached_uri(&st_c.paths.thumbs, &path_c, size, 2000))).await? {
+                st.thumb_cache.lock().put(&path, size, 2000, 0, 0, Arc::new(hit.clone()));
+                st.mark_cache_write("thumbnails");
                 return Ok(tauri::ipc::Response::new(hit));
             }
         }
@@ -1856,6 +1886,8 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
             return Err("stale-generation".into());
         }
         let pool = st.pools.thumb_fast();
+        let path_mem = path.clone();
+        let st_mem = st.clone();
         let bytes = run_on_pool(pool, move || {
             if thumb_stale(&st, &label, gen) {
                 return Err("stale-generation".into());
@@ -1868,6 +1900,7 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
             let made = fast_core::thumbs::from_device(&raw, render_px).map_err(err)?;
             if keep {
                 thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, 2000, &made);
+                st_mem.thumb_cache.lock().put(&path_mem, render_px, 2000, 0, 0, Arc::new(made.clone()));
                 st.mark_cache_write("thumbnails");
             }
             if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
@@ -1875,7 +1908,7 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
         .await?;
         return Ok(tauri::ipc::Response::new(bytes));
     }
-    // A file on a server: check persistent URI cache first, then fetch and make the thumbnail from the copy.
+    // A file on a server: check smart RAM cache, persistent URI cache, then fetch and make the thumbnail from the copy.
     if fast_core::remote::is_remote(&path) {
         let kind = thumbs::kind_of(Path::new(&path)).ok_or("no thumbnail for this kind of file")?;
         let key = if kind == thumbs::Kind::Image { "images" } else { "videos" };
@@ -1891,9 +1924,16 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
         let variant = thumb_variant(kind, video_percent);
         let keep = advanced_bool(&st, "cache.thumbnails", true) && !cache_off(&st, Path::new(&path));
         if keep {
+            let mem_hit = st.thumb_cache.lock().get(&path, size, variant, 0, 0);
+            if let Some((cpx, arc)) = mem_hit {
+                let bytes = run_on_pool(st.pools.thumb_fast(), move || thumb_mem_fit(cpx, size, arc)).await?;
+                return Ok(tauri::ipc::Response::new(bytes));
+            }
             let st_c = st.clone();
             let path_c = path.clone();
             if let Some(hit) = run_on_pool(st.pools.thumb_fast(), move || Ok(thumbs::read_cached_uri(&st_c.paths.thumbs, &path_c, size, variant))).await? {
+                st.thumb_cache.lock().put(&path, size, variant, 0, 0, Arc::new(hit.clone()));
+                st.mark_cache_write("thumbnails");
                 return Ok(tauri::ipc::Response::new(hit));
             }
         }
@@ -1903,6 +1943,8 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
             return Err("stale-generation".into());
         }
         let pool = st.pools.thumb_fast();
+        let path_mem = path.clone();
+        let st_mem = st.clone();
         let bytes = run_on_pool(pool, move || {
             if thumb_stale(&st, &label, gen) {
                 return Err("stale-generation".into());
@@ -1919,6 +1961,7 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
             let made = made?;
             if keep {
                 thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, variant, &made);
+                st_mem.thumb_cache.lock().put(&path_mem, render_px, variant, 0, 0, Arc::new(made.clone()));
                 st.mark_cache_write("thumbnails");
             }
             if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
@@ -1926,15 +1969,42 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
         .await?;
         return Ok(tauri::ipc::Response::new(bytes));
     }
+    let video_percent = advanced_u64(&st, "thumbs.videoPercent", 10).min(95) as u8;
+    let kind_opt = thumbs::kind_of(Path::new(&path));
+    if let Some(kind) = kind_opt {
+        let allowed = match kind {
+            thumbs::Kind::Image => advanced_bool(&st, "thumbs.images", true),
+            thumbs::Kind::Document => advanced_bool(&st, "thumbs.documents", true),
+            thumbs::Kind::Video => advanced_bool(&st, "thumbs.videos", true),
+        };
+        if !allowed {
+            return Err("thumbnails for this kind of file are switched off".to_string());
+        }
+        let keep_mem = advanced_bool(&st, "cache.thumbnails", true) && !cache_off(&st, Path::new(&path));
+        let variant = thumb_variant(kind, video_percent);
+        if keep_mem {
+            if let Some((len, mtime)) = thumbs::file_stamp(Path::new(&path)) {
+                let mem_hit = st.thumb_cache.lock().get(&path, size, variant, len, mtime);
+                if let Some((cpx, arc)) = mem_hit {
+                    if cpx == size {
+                        return Ok(tauri::ipc::Response::new((*arc).clone()));
+                    }
+                    let bytes = run_on_pool(st.pools.thumb_fast(), move || thumb_mem_fit(cpx, size, arc)).await?;
+                    return Ok(tauri::ipc::Response::new(bytes));
+                }
+            }
+        }
+    }
     // Bounded concurrency: decoding is CPU-heavy and must not starve listing. Videos and documents wait in their own
     // lane, so a slow one never holds up the pictures behind it.
-    let slow = thumbs::kind_of(Path::new(&path)).is_some_and(|k| k != thumbs::Kind::Image);
+    let slow = kind_opt.is_some_and(|k| k != thumbs::Kind::Image);
     let sem = if slow { st.slow_thumb_permits.read().clone() } else { st.thumb_permits.read().clone() };
     let _permit = sem.acquire_owned().await.map_err(err)?;
     if thumb_stale(&st, &label, gen) {
         return Err("stale-generation".into());
     }
     let pool = st.pools.thumb_fast();
+    let state_for_ram = st.clone();
     let bytes = run_on_pool(pool, move || {
         if thumb_stale(&st, &label, gen) {
             return Err("stale-generation".into());
@@ -1956,34 +2026,43 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
         if !allowed {
             return Err("thumbnails for this kind of file are switched off".to_string());
         }
-        let video_percent = advanced_u64(&st, "thumbs.videoPercent", 10).min(95) as u8;
+        let variant = thumb_variant(kind.unwrap_or(thumbs::Kind::Image), video_percent);
+        let stamp = thumbs::file_stamp(Path::new(&path));
         let opts = thumbs::Options {
             max_image_bytes: advanced_u64(&st, "thumbs.maxImageMb", 64) * 1024 * 1024,
             video_percent,
         };
         let direct = thumbs::thumbnail_with(Path::new(&path), size, keep.then_some(st.paths.thumbs.as_path()), &opts);
-        match direct {
+        let out = match direct {
             // A video or document on a network drive that the system will not preview in place: try URI cache then a local copy.
             Err(first) if kind != Some(thumbs::Kind::Image) && on_network(&st, Path::new(&path)) => {
-                let variant = thumb_variant(kind.unwrap_or(thumbs::Kind::Video), video_percent);
                 if keep {
                     if let Some(hit) = thumbs::read_cached_uri(&st.paths.thumbs, &path, size, variant) {
-                        return Ok(hit);
+                        Ok(hit)
+                    } else {
+                        let max = advanced_u64(&st, "thumbs.networkCopyMb", 200) * 1024 * 1024;
+                        let render_px = if keep { thumbs::bucket_px(size) } else { size };
+                        let made = thumbs::via_local_copy(Path::new(&path), render_px, &opts, 24 * 1024 * 1024, max).map_err(|_| err(first))?;
+                        thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, variant, &made);
+                        if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
                     }
+                } else {
+                    let max = advanced_u64(&st, "thumbs.networkCopyMb", 200) * 1024 * 1024;
+                    let made = thumbs::via_local_copy(Path::new(&path), size, &opts, 24 * 1024 * 1024, max).map_err(|_| err(first))?;
+                    Ok(made)
                 }
-                let max = advanced_u64(&st, "thumbs.networkCopyMb", 200) * 1024 * 1024;
-                let render_px = if keep { thumbs::bucket_px(size) } else { size };
-                let made = thumbs::via_local_copy(Path::new(&path), render_px, &opts, 24 * 1024 * 1024, max).map_err(|_| err(first))?;
-                if keep {
-                    thumbs::write_cached_uri(&st.paths.thumbs, &path, render_px, variant, &made);
-                }
-                if render_px == size { Ok(made) } else { thumbs::fit(&made, size).map_err(err) }
             }
             other => other.map_err(err),
+        }?;
+        if keep {
+            if let Some((len, mtime)) = stamp {
+                st.thumb_cache.lock().put(&path, size, variant, len, mtime, Arc::new(out.clone()));
+            }
         }
+        Ok(out)
     })
     .await?;
-    state.mark_cache_write("thumbnails");
+    state_for_ram.mark_cache_write("thumbnails");
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -4824,6 +4903,7 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
             fast_core::proc::trim_memory();
         }
     }
+    sync_thumb_cache_limits(st);
 }
 
 /// Coalesces rapid `Moved` / `Resized` / `Focused` window events so the UI thread never
@@ -5800,8 +5880,11 @@ pub async fn compact_memory(app: AppHandle, state: State<'_, Shared>) -> CmdResu
         };
         if everything {
             st.folder_stats_cache.lock().trim(24);
+            let keep_t = st.thumb_cache.lock().max_bytes() / 2;
+            st.thumb_cache.lock().trim_to_bytes(keep_t);
         } else {
             st.folder_stats_cache.lock().clear();
+            st.thumb_cache.lock().clear();
         }
         if let Some(bytes) = size_bytes {
             let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
@@ -5842,6 +5925,7 @@ pub async fn webview_memory_hint(
                 st.listings.lock().clear_ram();
                 st.folder_sizes.lock().clear();
                 st.folder_stats_cache.lock().clear();
+                st.thumb_cache.lock().clear();
                 fast_core::browse::clear_cache();
                 fast_core::proc::trim_memory();
                 Ok(())
@@ -5853,6 +5937,12 @@ pub async fn webview_memory_hint(
                 schedule_folder_cache_flush(&st);
                 let keep = if st.budget.read().intensity >= 75 { 64 } else { 16 };
                 trim_listings_smart(&st, keep);
+                let keep_thumbs = if st.budget.read().intensity >= 75 {
+                    st.thumb_cache.lock().max_bytes() / 2
+                } else {
+                    4 * 1024 * 1024
+                };
+                st.thumb_cache.lock().trim_to_bytes(keep_thumbs);
                 fast_core::browse::clear_cache();
                 fast_core::proc::trim_memory();
                 Ok(())
@@ -5960,12 +6050,16 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
     Some(match id {
         "thumbnails" => {
             let (disk, items) = disk_footprint(&st.paths.thumbs);
+            let (ram_items, ram_bytes) = {
+                let tc = st.thumb_cache.lock();
+                (tc.len() as u64, tc.memory_bytes())
+            };
             make(
                 "Thumbnails",
                 "Small previews of pictures, documents and videos, so folders open with previews already there.",
                 disk,
-                0,
-                items,
+                ram_bytes,
+                items.max(ram_items),
                 true,
             )
         }
@@ -6348,9 +6442,9 @@ pub async fn directory_storage_profile(state: State<'_, Shared>, path: String) -
                 label: "Thumbnails".into(),
                 items: thumb_dir,
                 feature_total_items: thumb_feature_total,
-                in_memory_items: 0,
+                in_memory_items: st.thumb_cache.lock().stats_under(&root).0 as u64,
                 memory_percent: 0.0,
-                memory_bytes: 0,
+                memory_bytes: st.thumb_cache.lock().stats_under(&root).1,
                 disk_bytes: thumb_dir_disk,
                 share_of_feature_percent: pct_f32(thumb_dir, thumb_feature_total),
                 share_of_directory_percent: 0.0,
@@ -6552,7 +6646,8 @@ pub async fn clear_cache_for(app: AppHandle, state: State<'_, Shared>, path: Str
             let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
         }
         let (files, bytes) = thumbs::clear_under(&st.paths.thumbs, &root);
-        r.thumbnails = files;
+        let mem_gone = st.thumb_cache.lock().remove_under(&root);
+        r.thumbnails = files.max(mem_gone);
         r.bytes += bytes;
         let (files, bytes) = usage::remove_snapshots_under(&st.paths.usage, &root);
         r.snapshots = files;
@@ -6610,6 +6705,7 @@ pub async fn clear_cache(app: AppHandle, state: State<'_, Shared>, id: String) -
             publish_index_status(&app, &st, "idle");
         }
         if wants("thumbnails") {
+            st.thumb_cache.lock().clear();
             thumbs::trim_cache(&st.paths.thumbs, 0);
         }
         if wants("usage") {
