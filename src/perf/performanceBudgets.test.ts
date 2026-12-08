@@ -7,10 +7,17 @@ import { planRenames } from "../util/batchRename";
 import { applyFilter, sortEntries } from "../util/filter";
 import { crumbs, parseLocation } from "../util/path";
 import { mergeHits } from "../util/searchHits";
-import { NO_FILTER } from "../store";
+import { NO_FILTER, useStore } from "../store";
 import { seedFolderStatsFromListing, seedMultiSummary } from "../components/DetailsPane";
-import { clearInstantListingCache, putInstantListing } from "../util/instantListingCache";
+import {
+  clearInstantListingCache,
+  putInstantListing,
+  putInstantListingsBatch,
+  setInstantListingCap,
+  trimInstantListingCache,
+} from "../util/instantListingCache";
 import { joinPath } from "../util/path";
+import { layoutNested, layoutTree } from "../util/treemap";
 
 type NodeProcessLike = {
   env?: Record<string, string | undefined>;
@@ -158,5 +165,93 @@ describeLocal("local performance & memory regression budgets (skipped on CI)", (
     expect(summary!.largest.length).toBeLessThanOrEqual(8);
     expect(elapsedMs).toBeLessThan(40);
     expect(heapDeltaMb).toBeLessThan(16);
+  });
+
+  it("handles frantic marquee selection churn, 10k partial stats seeding, 5k treemap layout & 150 tabs cleanly", () => {
+    clearInstantListingCache();
+    setInstantListingCap(400);
+    const root = "C:\\ChurnDir";
+    const entries: FileEntry[] = Array.from({ length: 10_000 }, (_, i) => ({
+      name: i % 8 === 0 ? `sub_${i}` : `doc_${i}.${i % 2 === 0 ? "pdf" : "txt"}`,
+      isDir: i % 8 === 0,
+      isSymlink: false,
+      isHidden: false,
+      size: i % 8 === 0 ? 0 : (i + 1) * 256,
+      modified: 1_700_000_000_000 + i,
+      created: 1_700_000_000_000,
+    }));
+    putInstantListing({ path: root, parent: "C:\\", cached: true, entries }, false);
+
+    // 1. 10,000-entry immediate folder partial stats budget (< 35ms).
+    const tPartial = performance.now();
+    const partial = seedFolderStatsFromListing(root, false)!;
+    expect(partial.files).toBe(8_750);
+    expect(performance.now() - tPartial).toBeLessThan(35);
+
+    // 2. Frantic marquee drag churn: 120 growing/shrinking selection sweeps across 2,000 items.
+    const paths = entries.slice(0, 2_000).map((e) => joinPath(root, e.name));
+    seedMultiSummary(paths.slice(0, 100), false);
+    const heapBefore = nodeProc?.memoryUsage?.().heapUsed ?? 0;
+    const tChurn = performance.now();
+    for (let step = 1; step <= 120; step++) {
+      const count = Math.min(paths.length, step * 17);
+      const res = seedMultiSummary(paths.slice(0, count), false)!;
+      expect(res.totalItems).toBe(count);
+    }
+    const churnMs = performance.now() - tChurn;
+    const churnHeapMb = ((nodeProc?.memoryUsage?.().heapUsed ?? 0) - heapBefore) / (1024 * 1024);
+    expect(churnMs).toBeLessThan(260);
+    expect(churnHeapMb).toBeLessThan(32);
+
+    // 3. Batch cache insert + LRU eviction + 4,000-node treemap layout (< 90ms).
+    const tTree = performance.now();
+    putInstantListingsBatch(
+      Array.from({ length: 500 }, (_, i) => ({
+        path: `C:\\Batch\\d${i}`,
+        parent: "C:\\Batch",
+        cached: true,
+        entries: entries.slice(0, 5),
+      })),
+      false,
+    );
+    trimInstantListingCache(250);
+    const treeRoot = {
+      name: "root",
+      path: root,
+      size: 400_000,
+      isDir: true,
+      types: [] as [number, number][],
+      children: Array.from({ length: 400 }, (_, i) => ({
+        name: `f${i}.bin`,
+        path: `${root}\\f${i}.bin`,
+        size: (i + 1) * 5,
+        isDir: false,
+        types: [] as [number, number][],
+        children: [],
+      })),
+    };
+    expect(layoutTree(treeRoot, { x: 0, y: 0, w: 1200, h: 800 }).length).toBeGreaterThan(0);
+    expect(layoutNested(treeRoot, { x: 0, y: 0, w: 1200, h: 800 }).length).toBeGreaterThan(0);
+    expect(performance.now() - tTree).toBeLessThan(90);
+
+    // 4. 150 tabs + 30 Chrome groups rapid group/collapse/move stress (< 60ms).
+    const tabs = Array.from({ length: 150 }, (_, i) => ({
+      id: `tab_${i}`,
+      location: `C:\\Tab\\${i}`,
+      history: [`C:\\Tab\\${i}`],
+      historyIndex: 0,
+      groupId: null,
+      pinned: false,
+      locked: false,
+    }));
+    useStore.setState({ tabs, activeTab: "tab_0", groups: [], selection: [] });
+    const tTabs = performance.now();
+    for (let g = 0; g < 30; g++) {
+      const gid = useStore.getState().newGroupFromTab(`tab_${g * 5}`)!;
+      useStore.getState().moveTab(`tab_${g * 5 + 1}`, g * 5 + 1, gid);
+      useStore.getState().toggleGroupCollapsed(gid);
+      useStore.getState().activate(`tab_${g * 5}`);
+    }
+    expect(performance.now() - tTabs).toBeLessThan(60);
   });
 });
