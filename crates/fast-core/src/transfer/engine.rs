@@ -3039,4 +3039,87 @@ mod tests {
         let names: Vec<_> = fs::read_dir(dst.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["big.bin"]);
     }
+
+    #[test]
+    fn concurrent_overlapping_transfers_finish_without_interference() {
+        let mut jobs = Vec::new();
+        let mut dirs = Vec::new();
+        for j in 0..3 {
+            let src = tempfile::tempdir().unwrap();
+            let dst = tempfile::tempdir().unwrap();
+            for f in 0..10 {
+                fs::write(src.path().join(format!("f_{j}_{f}.txt")), format!("payload-{j}-{f}")).unwrap();
+            }
+            let files: Vec<PathBuf> = (0..10).map(|f| src.path().join(format!("f_{j}_{f}.txt"))).collect();
+            let prog = Arc::new(StdMutex::new(None::<Progress>));
+            let p2 = prog.clone();
+            let sp = spec(files, dst.path(), if j == 2 { Op::Move } else { Op::Copy }, Conflict::Overwrite);
+            let h = start(100 + j as u64, sp, Budget { io_threads: 2, ..Budget::minimal() }, Vec::new(), None, move |p| {
+                *p2.lock().unwrap() = Some(p);
+            });
+            jobs.push((j, h, prog));
+            dirs.push((src, dst));
+        }
+
+        for (j, h, prog) in jobs {
+            h.wait();
+            let final_p = prog.lock().unwrap().clone().unwrap();
+            assert_eq!(final_p.phase, Phase::Done, "job {j} failed: {:?}", final_p.errors);
+            assert_eq!(final_p.files_done, 10);
+        }
+        for (j, (src, dst)) in dirs.iter().enumerate() {
+            for f in 0..10 {
+                assert_eq!(
+                    fs::read_to_string(dst.path().join(format!("f_{j}_{f}.txt"))).unwrap(),
+                    format!("payload-{j}-{f}")
+                );
+            }
+            if j == 2 {
+                assert!(!src.path().join("f_2_0.txt").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn pause_and_resume_large_file_preserves_exact_bytes() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let data: Vec<u8> = (0..(4 * 1024 * 1024)).map(|i| ((i * 31) & 0xFF) as u8).collect();
+        let file = src.path().join("chunked.bin");
+        fs::write(&file, &data).unwrap();
+        let mut sp = spec(vec![file], dst.path(), Op::Copy, Conflict::Overwrite);
+        sp.large_threshold = 4096;
+        let prog = Arc::new(StdMutex::new(None::<Progress>));
+        let p2 = prog.clone();
+        let h = start(200, sp, Budget { io_threads: 2, ..Budget::minimal() }, Vec::new(), None, move |p| {
+            *p2.lock().unwrap() = Some(p);
+        });
+        h.pause();
+        std::thread::sleep(Duration::from_millis(60));
+        h.resume();
+        h.wait();
+        let last = prog.lock().unwrap().clone().unwrap();
+        assert_eq!(last.phase, Phase::Done, "{:?}", last.errors);
+        assert_eq!(fs::read(dst.path().join("chunked.bin")).unwrap(), data);
+    }
+
+    #[test]
+    fn conflict_keep_both_skip_and_overwrite_behave_cleanly() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let src_file = src.path().join("doc.txt");
+        let dst_file = dst.path().join("doc.txt");
+        fs::write(&src_file, "new-content").unwrap();
+        fs::write(&dst_file, "old-content").unwrap();
+
+        let p_skip = run_job(spec(vec![src_file.clone()], dst.path(), Op::Copy, Conflict::Skip));
+        assert_eq!(p_skip.phase, Phase::Done);
+        assert_eq!(fs::read_to_string(&dst_file).unwrap(), "old-content");
+
+        let p_keep = run_job(spec(vec![src_file.clone()], dst.path(), Op::Copy, Conflict::KeepBoth));
+        assert_eq!(p_keep.phase, Phase::Done);
+        assert_eq!(fs::read_to_string(dst.path().join("doc (2).txt")).unwrap(), "new-content");
+
+        let p_over = run_job(spec(vec![src_file], dst.path(), Op::Copy, Conflict::Overwrite));
+        assert_eq!(p_over.phase, Phase::Done);
+        assert_eq!(fs::read_to_string(&dst_file).unwrap(), "new-content");
+    }
 }

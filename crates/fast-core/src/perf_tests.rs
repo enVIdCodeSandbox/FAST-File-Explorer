@@ -146,6 +146,82 @@ fn local_perf_cancellation_and_isolated_pools_never_starve_metrics_or_io() {
 }
 
 #[test]
+fn race_rapid_folder_stats_cancellation_storm_never_deadlocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    build_perf_fixture(tmp.path(), 30, 10);
+
+    let baseline = folder_stats(tmp.path(), 2, None);
+    assert_eq!(baseline.files, 300);
+
+    let mut handles = Vec::new();
+    let pool = WorkerPools::new(&Budget { io_threads: 4, ..Budget::minimal() }).stats();
+    for _ in 0..12 {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c_worker = cancel.clone();
+        let root = tmp.path().to_path_buf();
+        let h = std::thread::spawn(move || {
+            let s = folder_stats(&root, 2, Some(&c_worker));
+            s.complete
+        });
+        cancel.store(true, Ordering::Relaxed);
+        handles.push((h, cancel));
+    }
+    for (h, _) in handles {
+        let _ = h.join().unwrap();
+    }
+
+    // Final uncancelled measurement on the same pool must complete cleanly with exact counts.
+    let done = pool.install(|| folder_stats(tmp.path(), 4, None));
+    assert!(done.complete);
+    assert_eq!((done.files, done.folders, done.total_bytes), (baseline.files, baseline.folders, baseline.total_bytes));
+}
+
+#[test]
+fn local_perf_bulk_file_transfer_copy_and_move_throughput() {
+    if ci_env() {
+        return;
+    }
+    let src_dir = tempfile::tempdir().unwrap();
+    let dst_dir = tempfile::tempdir().unwrap();
+    let tree = src_dir.path().join("bundle");
+    build_perf_fixture(&tree, 25, 12); // 300 files + nested dirs
+    let big = tree.join("archive_8mb.bin");
+    let big_bytes: Vec<u8> = (0..(8 * 1024 * 1024)).map(|i| (i & 0xFF) as u8).collect();
+    fs::write(&big, &big_bytes).unwrap();
+
+    let spec = crate::transfer::TransferSpec {
+        op: crate::transfer::Op::Copy,
+        sources: vec![tree.clone()],
+        dest_dir: dst_dir.path().to_path_buf(),
+        conflict: crate::transfer::Conflict::Overwrite,
+        preserve_times: true,
+        large_threshold: 1024 * 1024,
+        max_parallel: 0,
+        method: crate::transfer::method::MethodPref::Native,
+        skip_identical: true,
+        active_files: 0,
+        speed_test: false,
+        early_start_ms: 50,
+    };
+
+    let t0 = Instant::now();
+    let updates = Arc::new(parking_lot::Mutex::new(Vec::<crate::transfer::Progress>::new()));
+    let u2 = updates.clone();
+    let handle = crate::transfer::start(1, spec, Budget { io_threads: 4, progress_ms: 40, ..Budget::minimal() }, Vec::new(), None, move |p| {
+        u2.lock().push(p);
+    });
+    handle.wait();
+    let elapsed_ms = t0.elapsed().as_millis();
+
+    let log = updates.lock();
+    let last = log.last().unwrap().clone();
+    assert_eq!(last.phase, crate::transfer::Phase::Done, "{:?}", last.errors);
+    assert_eq!(last.files_done, 301);
+    assert!(fs::read(dst_dir.path().join("bundle/archive_8mb.bin")).unwrap() == big_bytes);
+    assert!(elapsed_ms < 5_000, "bulk copy took {elapsed_ms}ms (budget < 5000ms)");
+}
+
+#[test]
 fn local_perf_rwlock_writes_never_block_behind_disk_stats_or_listing_io() {
     if ci_env() {
         return;

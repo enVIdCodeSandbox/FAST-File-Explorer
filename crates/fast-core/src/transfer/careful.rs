@@ -875,4 +875,24 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(2));
         assert_eq!(bounded(Duration::from_secs(5), "test", || Ok(7)).unwrap(), 7);
     }
+
+    #[test]
+    fn concurrent_stalled_calls_recover_independently_within_timeout() {
+        let t = Instant::now();
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    bounded(Duration::from_millis(120), &format!("stall-{i}"), || -> io::Result<()> {
+                        std::thread::sleep(Duration::from_secs(2));
+                        Ok(())
+                    })
+                })
+            })
+            .collect();
+        for h in handles {
+            let err = h.join().unwrap().unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        }
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
 }
