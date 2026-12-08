@@ -9,7 +9,8 @@ import { wheelSteps } from "../util/zoomKeys";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { SelectGroup } from "./SelectGroup";
 import { fileToolsItems } from "./toolsOpen";
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { computeTileMoveMs, type TilePos } from "../util/tileMotion";
 import { changedSince, followFiles, useLive } from "../util/liveFiles";
 import { api, on, type FileEntry, type FolderSize, type Listing } from "../api";
 import {
@@ -883,6 +884,52 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => {
     setViewportRange(firstRow, lastRow);
   }, [firstRow, lastRow]);
+  const fullPath = useCallback((name: string) => joinPath(path, name), [path]);
+  const tilePosStateRef = useRef<{ folder: string; map: Map<string, TilePos & { moveMs: number }> }>({
+    folder: "",
+    map: new Map(),
+  });
+  const tileLayoutItems = useMemo(() => {
+    if (details) return null;
+    const prevFolderSame = tilePosStateRef.current.folder === path;
+    const prevMap = prevFolderSame ? tilePosStateRef.current.map : null;
+    const list: {
+      e: FileEntry;
+      index: number;
+      rowIndex: number;
+      x: number;
+      y: number;
+      moveMs: number;
+    }[] = [];
+    for (const row of visibleRows) {
+      const start = row.index * columnsPerRow;
+      const slice = entries.slice(start, start + columnsPerRow);
+      for (let k = 0; k < slice.length; k++) {
+        const e = slice[k];
+        const x = k * tileW + 8;
+        const y = row.start;
+        const prev = prevMap?.get(e.name);
+        let moveMs = 0;
+        if (prev) {
+          if (prev.x === x && prev.y === y) {
+            moveMs = prev.moveMs;
+          } else {
+            moveMs = computeTileMoveMs(prev, x, y, tileW);
+          }
+        }
+        list.push({ e, index: start + k, rowIndex: row.index, x, y, moveMs });
+      }
+    }
+    return list;
+  }, [details, visibleRows, entries, columnsPerRow, tileW, path]);
+  useLayoutEffect(() => {
+    if (!tileLayoutItems) return;
+    const nextMap = new Map<string, TilePos & { moveMs: number }>();
+    for (const item of tileLayoutItems) {
+      nextMap.set(item.e.name, { x: item.x, y: item.y, moveMs: item.moveMs });
+    }
+    tilePosStateRef.current = { folder: path, map: nextMap };
+  }, [tileLayoutItems, path]);
   useEffect(() => {
     if (!wanted.length || !current) return;
     const t = setTimeout(
@@ -901,7 +948,6 @@ export function FileView({ path }: { path: string }) {
   }, [sortNeedsDisk, filterNeedsDisk, openFilterDisk, sort.key, colFilterIds.join(), colFilterOpen?.id, current]);
 
   // ---- Actions ------------------------------------------------------------
-  const fullPath = useCallback((name: string) => joinPath(path, name), [path]);
   const selectedPaths = () => {
     if (continuousSelect) {
       const all = getAllSelectedPaths(joinPath);
@@ -2029,8 +2075,8 @@ export function FileView({ path }: { path: string }) {
           <div className="empty-state"><strong>{filtered ? "Nothing matches the filter." : "This folder is empty."}</strong>{!filtered && <span>Drop files here, or use New to make something.</span>}</div>
         ) : (
           <div className="file-rows" style={{ height: virtualizer.getTotalSize() }}>
-            {virtualizer.getVirtualItems().map((row) =>
-              details ? (
+            {details
+              ? visibleRows.map((row) =>
                 (() => {
                   const e = entries[row.index];
                   if (mobile)
@@ -2090,28 +2136,27 @@ export function FileView({ path }: { path: string }) {
                     </div>
                   );
                 })()
-              ) : (
-                entries.slice(row.index * columnsPerRow, (row.index + 1) * columnsPerRow).map((e, k) => (
+              )
+              : (tileLayoutItems ?? []).map(({ e, index, rowIndex, x, y, moveMs }) => (
                   <div
                     key={e.name}
                     className="file-tile tile-positioned"
                     data-layout={tileLayout.mode}
                     style={{
-                      translate: `${k * tileW + 8}px ${row.start}px`,
+                      translate: `${x}px ${y}px`,
                       width: tileW,
                       height: tileH - 4,
+                      ["--tile-move-ms" as string]: `${moveMs}ms`,
                     }}
                     title={mobile ? undefined : e.name}
-                    {...itemProps(e, row.index * columnsPerRow + k)}
+                    {...itemProps(e, index)}
                   >
                     {mobile && <span className="m-check" aria-hidden="true"><Icon name="check" size={14} /></span>}
-                    {checks && rowCheck(e, row.index * columnsPerRow + k, true)}
-                    <Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={tileLayout.icon} view={level} rowIndex={row.index} thumbDelayMs={scrollPlan.thumbSettleMs} />
+                    {checks && rowCheck(e, index, true)}
+                    <Thumb path={fullPath(e.name)} name={e.name} isDir={e.isDir} modified={e.modified} size={tileLayout.icon} view={level} rowIndex={rowIndex} thumbDelayMs={scrollPlan.thumbSettleMs} />
                     {nameCell(e)}
                   </div>
-                ))
-              ),
-            )}
+                ))}
           </div>
         )}
         {band && <div className="select-band" data-closing={bandClosing || undefined} style={{ left: band.l, top: band.t, width: band.w, height: band.h }} />}

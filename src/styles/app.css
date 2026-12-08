@@ -752,6 +752,10 @@ body[data-split-dragging="col"] { cursor: row-resize; }
 
 /* Long file names and messages wrap inside notices instead of running off the screen. */
 .notice-block, .notice-detail, .transfer-detail, .transfer-issues, .transfer-issues details { min-width: 0; max-width: 100%; }
+.notice { min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; }
+.notice .grow { min-width: 0; overflow: hidden; }
+.notice .grow > div { overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+.notice > svg, .notice > button, .notice > .muted { flex-shrink: 0; }
 .notice-detail { overflow-x: hidden; }
 .transfer-issues ul { overflow-x: hidden; }
 .transfer-issues li, .transfer-issues .path, .transfer-facts dd, .notice-names li { overflow-wrap: anywhere; word-break: break-word; }

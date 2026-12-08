@@ -16,6 +16,8 @@ const tauriConf = JSON.parse(
 
 const shellCss = readFileSync(new URL("../styles/shell.css", import.meta.url), "utf8");
 const appCss = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
+const fileViewSrc = readFileSync(new URL("./FileView.tsx", import.meta.url), "utf8");
+const settingsPanelsSrc = readFileSync(new URL("./SettingsPanels.tsx", import.meta.url), "utf8");
 
 describe("Inspector, Viewer, TabBar, Selection Band & Shell regression guards", () => {
   it("keeps CSP blob: and data: sources open for PDF, media, image, frame & object previews", () => {
@@ -63,5 +65,19 @@ describe("Inspector, Viewer, TabBar, Selection Band & Shell regression guards", 
     expect(shellCss).not.toContain(
       ":root[data-background] *, :root[data-background] *::before, :root[data-background] *::after { animation-play-state: paused !important;",
     );
+  });
+
+  it("flattens icon tiles across rows for smooth resize reflow, wraps notice text, and keeps crash log actions in-app", () => {
+    expect(fileViewSrc).toContain("tileLayoutItems");
+    expect(fileViewSrc).toContain("computeTileMoveMs");
+    expect(shellCss).toContain("--tile-move-ms");
+
+    expect(appCss).toContain(".notice .grow > div { overflow-wrap: anywhere;");
+    expect(shellCss).toContain("grid-template-columns: minmax(0, 1fr)");
+
+    expect(settingsPanelsSrc).toContain("openCrashFolderInApp");
+    expect(settingsPanelsSrc).toContain("InAppSaveCrashModal");
+    expect(settingsPanelsSrc).toContain("crashLogDelete");
+    expect(settingsPanelsSrc).not.toContain("api.crashOpenFolder()");
   });
 });
