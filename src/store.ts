@@ -5,6 +5,7 @@ import { isMobileOs, openOutside } from "./util/native";
 import { evictInstantListing, hydrateBootListing, putInstantListing, trimInstantListingCache } from "./util/instantListingCache";
 import { create } from "zustand";
 import { emit } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   api,
   onJobClaimed,
@@ -998,7 +999,13 @@ export const useStore = create<State>((set, get) => ({
     if (i < 0) return;
     rememberClosed(tabs[i], i);
     let next = tabs.filter((t) => t.id !== id);
-    if (!next.length) next = [makeTab(settings?.general.startPage === "thisPc" ? THIS_PC : HOME)];
+    if (!next.length) {
+      if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+        void getCurrentWindow().close();
+        return;
+      }
+      next = [makeTab(settings?.general.startPage === "thisPc" ? THIS_PC : HOME)];
+    }
     set({
       tabs: next,
       activeTab: activeTab === id ? next[Math.min(i, next.length - 1)].id : activeTab,
