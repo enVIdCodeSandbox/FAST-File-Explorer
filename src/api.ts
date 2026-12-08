@@ -1188,6 +1188,8 @@ export const api = {
   crashOpenFolder: () => invoke<void>("crash_open_folder"),
   saveTextFile: (name: string, variants: { label: string; ext: string; contents: string }[]) => invoke<string | null>("save_text_file", { name, variants }),
   crashLogSave: (name: string) => invoke<string | null>("crash_log_save", { name }),
+  crashLogSaveTo: (name: string, destPath: string) => invoke<string>("crash_log_save_to", { name, destPath }),
+  crashLogDelete: (name: string) => invoke<CrashLog[]>("crash_log_delete", { name }),
   crashPrevious: () => invoke<string | null>("crash_previous"),
   transferResolve: (id: number, answer: "skip" | "replace" | "keepBoth", all: boolean) =>
     invoke<void>("transfer_resolve", { id, answer, all }),

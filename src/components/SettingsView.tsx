@@ -10,6 +10,7 @@ import { About } from "./About";
 import { Docs } from "./Docs";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type IndexMemoryEstimate } from "../api";
+import { getSettingsCache, prefetchSettingsData, setSettingsCache } from "../util/settingsCache";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCount, formatSize } from "../util/format";
 import { IconsPanel } from "./IconPicker";
@@ -32,10 +33,13 @@ import { MetricsSettingsSection } from "./Metrics";
 import { FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, StoragePanel, ThemeGallery, ThumbBgDirsPanel } from "./SettingsPanels";
 
 function CacheEverythingWarning({ enabled }: { enabled: boolean }) {
-  const [est, setEst] = useState<IndexMemoryEstimate | null>(null);
+  const [est, setEst] = useState<IndexMemoryEstimate | null>(() => getSettingsCache().indexMemoryEstimate);
   useEffect(() => {
     let alive = true;
-    void api.indexMemoryEstimate().then((r) => alive && setEst(r)).catch(() => {});
+    void api.indexMemoryEstimate().then((r) => {
+      setSettingsCache({ indexMemoryEstimate: r });
+      if (alive) setEst(r);
+    }).catch(() => {});
     return () => {
       alive = false;
     };
@@ -361,6 +365,9 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
   const [mobilePage, setMobilePage] = useState<"index" | "detail">(() =>
     initialQuery.current || (SECTIONS as readonly string[]).includes(initialSection.current) ? "detail" : "index",
   );
+  useEffect(() => {
+    void prefetchSettingsData({ os });
+  }, [os]);
   useEffect(() => {
     if (useStore.getState().settingsSection) useStore.setState({ settingsSection: "" });
   }, []);

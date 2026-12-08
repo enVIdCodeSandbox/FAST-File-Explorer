@@ -4,6 +4,9 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Fragment, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, type AccessProfileSummary, type CopyMethod, type DirectoryStorageProfile, type MethodsReport, type DefaultFmStatus, type ForgetReport, type Asset, type AssetKind, type CacheEntry, type CustomAction, type UserCommand, type HistoryInfo, type CrashLog } from "../api";
+import { dropThumbCache } from "./Thumb";
+import { getSettingsCache, invalidateSettingsCache, setSettingsCache } from "../util/settingsCache";
+import { baseName, isRemote, joinPath, parentPath } from "../util/path";
 import { KEYS_OFF, KEY_COMMANDS, KEY_GROUPS, MOUSE_BINDABLE, PICKER_KEYS, clashesOf, comboFrom, comboOf, commandById, keyFor, mouseComboOf, offList, piecesOf, type KeyCommand, type Pieces } from "../settings/keys";
 import { adv } from "../settings/advanced";
 import { ask, useStore } from "../store";
@@ -363,13 +366,16 @@ const OTHER_OPERATIONS: { label: string; kind?: string; method: string }[] = [
 
 /** Which way every kind of job is being done, what can be used, and how each has done. */
 export function TransferMethodsPanel() {
-  const [report, setReport] = useState<MethodsReport | null>(null);
+  const [report, setReport] = useState<MethodsReport | null>(() => getSettingsCache().transferMethods);
   const transfers = useStore((s) => s.transfers);
   const deletes = useStore((s) => s.deletes);
   const last = useStore((s) => s.lastMethods);
   const chosen = useStore((s) => s.settings?.transfer.method ?? "auto");
   useEffect(() => {
-    void api.transferMethods().then(setReport).catch(() => {});
+    void api.transferMethods().then((r) => {
+      setSettingsCache({ transferMethods: r });
+      setReport(r);
+    }).catch(() => {});
   }, [Object.keys(transfers).length, Object.keys(deletes).length]);
   const live = Object.values(transfers).filter((p) => p.phase === "running" || p.phase === "paused" || p.phase === "scanning");
   const others = Object.values(deletes).filter((p) => p.phase === "running" || p.phase === "scanning");
@@ -889,29 +895,209 @@ const StorageFooterTotalCell = memo(function StorageFooterTotalCell({
   return <td>{formatSize(totals[col])}</td>;
 });
 
+/** Compact in-app destination & filename modal so saving crash logs stays completely inside FAST File Explorer. */
+function InAppSaveCrashModal({
+  name,
+  initialFolder,
+  crashFolder,
+  onClose,
+  onSaved,
+}: {
+  name: string;
+  initialFolder: string;
+  crashFolder: string;
+  onClose: () => void;
+  onSaved: (destPath: string, folder: string) => void;
+}) {
+  const sep = useStore((s) => s.info?.separator ?? "\\");
+  const { showToast } = useStore.getState();
+  const [folder, setFolder] = useState(initialFolder || crashFolder || "");
+  const [fileName, setFileName] = useState(name);
+  const [known, setKnown] = useState<{ label: string; path: string }[]>([]);
+  const [subDirs, setSubDirs] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void api.knownFolders().then((list) => {
+      if (!alive) return;
+      setKnown(list);
+      if (!folder && list[0]?.path) setFolder(list[0].path);
+    }).catch(() => {});
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const dir = folder.trim();
+    if (!dir) {
+      setSubDirs([]);
+      return;
+    }
+    let alive = true;
+    void api.listDir(dir).then((res) => {
+      if (!alive) return;
+      setSubDirs(
+        res.entries
+          .filter((e) => e.isDir)
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .slice(0, 40)
+          .map((e) => e.name),
+      );
+    }).catch(() => {
+      if (alive) setSubDirs([]);
+    });
+    return () => { alive = false; };
+  }, [folder]);
+
+  const up = parentPath(folder);
+  const fullTarget = folder.trim() && fileName.trim() ? joinPath(folder.trim(), fileName.trim()) : "";
+  const confirmSave = async () => {
+    if (!fullTarget || busy) return;
+    setBusy(true);
+    try {
+      const saved = await api.crashLogSaveTo(name, fullTarget);
+      onSaved(saved, parentPath(saved) ?? folder.trim());
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <div
+        className="dialog crash-save-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Save crash log"
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            onClose();
+          } else if (e.key === "Enter" && (e.target as HTMLElement)?.tagName !== "BUTTON") {
+            e.preventDefault();
+            void confirmSave();
+          }
+        }}
+      >
+        <div className="crash-save-head">
+          <h3>Save crash log</h3>
+          <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        <div className="crash-save-quick">
+          {crashFolder && (
+            <button type="button" className="secondary" data-active={folder === crashFolder || undefined} onClick={() => setFolder(crashFolder)}>
+              Crash logs
+            </button>
+          )}
+          {known.slice(0, 5).map((k) => (
+            <button key={k.path} type="button" className="secondary" data-active={folder === k.path || undefined} onClick={() => setFolder(k.path)}>
+              {k.label}
+            </button>
+          ))}
+        </div>
+        <label className="crash-save-field">
+          <span className="muted">Save in folder</span>
+          <div className="crash-save-folder-row">
+            <input
+              type="text"
+              className="text-input"
+              aria-label="Save in folder"
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+            />
+            {up && (
+              <button type="button" className="secondary" onClick={() => setFolder(up)} title={`Up to ${baseName(up) || up}`}>
+                Up
+              </button>
+            )}
+          </div>
+        </label>
+        {subDirs.length > 0 && (
+          <div className="crash-save-subdirs" aria-label="Subfolders">
+            {subDirs.map((sub) => (
+              <button
+                key={sub}
+                type="button"
+                className="crash-save-dir-btn"
+                onClick={() => setFolder(folder.endsWith(sep) ? `${folder}${sub}` : joinPath(folder, sub))}
+              >
+                {sub}
+              </button>
+            ))}
+          </div>
+        )}
+        <label className="crash-save-field">
+          <span className="muted">File name</span>
+          <input
+            type="text"
+            className="text-input"
+            aria-label="File name"
+            value={fileName}
+            onChange={(e) => setFileName(e.target.value)}
+          />
+        </label>
+        <div className="button-row crash-save-actions">
+          <span className="grow" />
+          <button type="button" className="secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="primary" disabled={!fullTarget || busy} onClick={() => void confirmSave()}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StoragePanel() {
+  const initialCaches = getSettingsCache().cacheUsage;
   const storeRef = useRef<StorageActivityStore | null>(null);
-  if (!storeRef.current) storeRef.current = new StorageActivityStore();
+  if (!storeRef.current) {
+    storeRef.current = new StorageActivityStore();
+    if (initialCaches) storeRef.current.setAll(initialCaches);
+  }
   const activityStore = storeRef.current;
 
   const rowIds = useSyncExternalStore(activityStore.subscribeList, activityStore.getRowMetaList);
-  const [loaded, setLoaded] = useState(false);
-  const [history, setHistory] = useState<HistoryInfo | null>(null);
+  const [loaded, setLoaded] = useState(() => !!initialCaches);
+  const [history, setHistory] = useState<HistoryInfo | null>(() => getSettingsCache().historyInfo);
   const [pendingClear, setPendingClear] = useState<CacheEntry | "all" | null>(null);
   const [clearingBusy, setClearingBusy] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileRefresh, setProfileRefresh] = useState(0);
-  const { showToast } = useStore.getState();
+  const { showToast, navigate } = useStore.getState();
+
+  const [crashes, setCrashes] = useState<CrashLog[]>(() => getSettingsCache().crashLogs ?? []);
+  const [crashDir, setCrashDir] = useState(() => getSettingsCache().crashFolder ?? "");
+  const [shown, setShown] = useState<Record<string, string>>({});
+  const [saveModalFor, setSaveModalFor] = useState<string | null>(null);
+  const [deletingLog, setDeletingLog] = useState<string | null>(null);
+  const [reviewCrash, setReviewCrash] = useState<string | null>(null);
 
   const reload = useCallback(() => {
     void api
       .cacheUsage()
       .then((list) => {
+        setSettingsCache({ cacheUsage: list });
         activityStore.setAll(list);
         setLoaded(true);
       })
       .catch((e) => showToast(String(e)));
-    void api.historyInfo().then(setHistory).catch(() => {});
+    void api.historyInfo().then((h) => {
+      setSettingsCache({ historyInfo: h });
+      setHistory(h);
+    }).catch(() => {});
+    void api.crashLogs().then((logs) => {
+      setSettingsCache({ crashLogs: logs });
+      setCrashes(logs);
+    }).catch(() => {});
     setProfileRefresh((n) => n + 1);
   }, [activityStore, showToast]);
 
@@ -965,6 +1151,8 @@ export function StoragePanel() {
     setClearingBusy(true);
     try {
       await api.clearCache(id);
+      if (id === "thumbnails" || id === "all") dropThumbCache();
+      invalidateSettingsCache(["cacheUsage", "crashLogs", "historyInfo"]);
       setPendingClear(null);
       showToast("Cleared.");
       reload();
@@ -975,11 +1163,11 @@ export function StoragePanel() {
     }
   }, [pendingClear, reload, showToast]);
 
-  const [crashes, setCrashes] = useState<CrashLog[]>([]);
-  const [crashDir, setCrashDir] = useState("");
-  const [shown, setShown] = useState<Record<string, string>>({});
   useEffect(() => {
-    void api.crashFolder().then(setCrashDir).catch(() => {});
+    void api.crashFolder().then((dir) => {
+      setSettingsCache({ crashFolder: dir });
+      setCrashDir(dir);
+    }).catch(() => {});
     // Opened from the crash notice: show that report right away.
     const want = useStore.getState().crashView;
     if (want) {
@@ -993,14 +1181,33 @@ export function StoragePanel() {
     setShown((s) => ({ ...s, [name]: text }));
   };
   useEffect(() => {
-    if (loaded) void api.crashLogs().then(setCrashes).catch(() => {});
+    if (loaded) {
+      void api.crashLogs().then((logs) => {
+        setSettingsCache({ crashLogs: logs });
+        setCrashes(logs);
+      }).catch(() => {});
+    }
   }, [loaded]);
   const copyLog = async (name: string) => {
-    const text = await api.crashLogRead(name).catch((e) => {
+    const text = shown[name] ?? (await api.crashLogRead(name).catch((e) => {
       showToast(String(e));
       return "";
-    });
+    }));
     if (text) await navigator.clipboard.writeText(text).then(() => showToast("Crash report copied. Paste it where you need it."));
+  };
+  const openCrashFolderInApp = async () => {
+    try {
+      const dir = crashDir || (await api.crashFolder());
+      if (!dir) return;
+      if (useStore.getState().isSecondary) {
+        await api.reattach("settings", { navigate: dir });
+      } else {
+        navigate(dir);
+        useStore.setState({ settingsOpen: false });
+      }
+    } catch (e) {
+      showToast(String(e));
+    }
   };
   const saveLog = async (name: string) => {
     try {
@@ -1011,15 +1218,30 @@ export function StoragePanel() {
         showToast(`Saved to ${nativeRes.path}`);
         return;
       }
-      const saved = await api.crashLogSave(name).catch(() => null);
-      if (saved) {
-        showToast(`Saved to ${saved}`);
-      }
+      setSaveModalFor(name);
     } catch (e) {
       showToast(String(e instanceof Error ? e.message : e));
     }
   };
-  const [reviewCrash, setReviewCrash] = useState<string | null>(null);
+  const deleteLog = async (name: string) => {
+    if (deletingLog) return;
+    setDeletingLog(name);
+    try {
+      const remaining = await api.crashLogDelete(name);
+      setCrashes(remaining);
+      setSettingsCache({ crashLogs: remaining });
+      setShown(({ [name]: _gone, ...rest }) => rest);
+      if (reviewCrash === name) setReviewCrash(null);
+      showToast("Crash log deleted.");
+      reload();
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      setDeletingLog(null);
+    }
+  };
+  const activeTabLoc = useStore((s) => s.tabs.find((t) => t.id === s.activeTab)?.location ?? "");
+  const initialSaveDir = activeTabLoc && !isRemote(activeTabLoc) && /^[a-zA-Z]:|^\/|^\\\\/.test(activeTabLoc) ? activeTabLoc : crashDir;
 
   if (!loaded) return <p className="muted">Measuring…</p>;
   return (
@@ -1096,47 +1318,96 @@ export function StoragePanel() {
           Saved in <code>{crashDir}</code>
         </p>
         <div className="button-row">
-          <button className="secondary" onClick={() => void api.crashOpenFolder().catch((e) => showToast(String(e)))}>
+          <button type="button" className="secondary" onClick={() => void openCrashFolderInApp()}>
             Open crash log folder
           </button>
         </div>
         {crashes.length === 0 && <p className="muted">No crash logs. Nothing has stopped unexpectedly.</p>}
         {crashes.length > 0 && (
           <>
-          <p className="muted">Each one lists the computer, what the app was doing and the last things you did. View one here, or copy it and paste it where it can be looked at. Clear them with the Clear button on the Crash logs row above.</p>
+          <p className="muted">Each one lists the computer, what the app was doing and the last things you did. View one here, save a copy, copy it, or delete old logs.</p>
           <ul>
-            {crashes.map((c) => (
-              <li key={c.name}>
-                <span>
-                  {new Date(c.modified * 1000).toLocaleString()} · {formatSize(c.bytes)}
-                  {c.sent ? " · sent" : ""}
-                </span>
-                <button className="secondary" onClick={() => void toggleLog(c.name)}>
-                  {c.name in shown ? "Hide" : "View"}
-                </button>
-                <button className="secondary" onClick={() => void copyLog(c.name)}>
-                  Copy
-                </button>
-                <button className="secondary" onClick={() => void saveLog(c.name)}>
-                  Save as text file
-                </button>
-                {!c.sent && (
-                  <button className="secondary" onClick={() => setReviewCrash(c.name)}>
-                    Send to the developer…
-                  </button>
+            {crashes.map((c) => {
+              const isOpen = c.name in shown;
+              return (
+              <li key={c.name} data-open={isOpen || undefined}>
+                <div className="crash-row-head">
+                  <span className="crash-row-meta">
+                    {new Date(c.modified * 1000).toLocaleString()} · {formatSize(c.bytes)}
+                    {c.sent ? " · sent" : ""}
+                  </span>
+                  <div className="crash-row-actions">
+                    <button type="button" className="secondary" onClick={() => void toggleLog(c.name)}>
+                      {isOpen ? "Close" : "View"}
+                    </button>
+                    <button type="button" className="secondary" onClick={() => void copyLog(c.name)}>
+                      Copy
+                    </button>
+                    <button type="button" className="secondary" onClick={() => void saveLog(c.name)}>
+                      Save as text file
+                    </button>
+                    {!c.sent && (
+                      <button type="button" className="secondary" onClick={() => setReviewCrash(c.name)}>
+                        Send to the developer…
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="secondary crash-delete-btn"
+                      disabled={deletingLog === c.name}
+                      onClick={() => void deleteLog(c.name)}
+                    >
+                      {deletingLog === c.name ? "Deleting…" : "Delete"}
+                    </button>
+                  </div>
+                </div>
+                {isOpen && (
+                  <div className="crash-viewer">
+                    <div className="crash-viewer-bar">
+                      <code className="crash-viewer-name">{c.name}</code>
+                      <button type="button" className="secondary" onClick={() => void copyLog(c.name)}>
+                        Copy
+                      </button>
+                      <button type="button" className="secondary" onClick={() => void saveLog(c.name)}>
+                        Save as text file
+                      </button>
+                      <button type="button" className="secondary crash-delete-btn" disabled={deletingLog === c.name} onClick={() => void deleteLog(c.name)}>
+                        Delete
+                      </button>
+                      <button type="button" className="secondary" onClick={() => void toggleLog(c.name)}>
+                        Close
+                      </button>
+                    </div>
+                    <pre className="crash-text">{shown[c.name]}</pre>
+                  </div>
                 )}
-                {c.name in shown && <pre className="crash-text">{shown[c.name]}</pre>}
               </li>
-            ))}
+              );
+            })}
           </ul>
           </>
         )}
       </div>
+      {saveModalFor && (
+        <InAppSaveCrashModal
+          name={saveModalFor}
+          initialFolder={initialSaveDir}
+          crashFolder={crashDir}
+          onClose={() => setSaveModalFor(null)}
+          onSaved={(savedPath) => {
+            setSaveModalFor(null);
+            showToast(`Saved to ${savedPath}`);
+          }}
+        />
+      )}
       {reviewCrash && (
         <BugReportModal
           name={reviewCrash}
           onClose={() => setReviewCrash(null)}
-          onSent={() => void api.crashLogs().then(setCrashes).catch(() => {})}
+          onSent={() => void api.crashLogs().then((logs) => {
+            setSettingsCache({ crashLogs: logs });
+            setCrashes(logs);
+          }).catch(() => {})}
         />
       )}
       <div className="button-row">
@@ -1771,11 +2042,14 @@ const SYSTEM_FM: Record<string, string> = { windows: "File Explorer", macos: "Fi
 export function DefaultFileManagerPanel() {
   const os = useStore((s) => s.info?.os) ?? "";
   const { showToast } = useStore.getState();
-  const [status, setStatus] = useState<DefaultFmStatus | null>(null);
+  const [status, setStatus] = useState<DefaultFmStatus | null>(() => getSettingsCache().defaultFmStatus);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!isMobileOs(os)) void api.defaultFmStatus().then(setStatus).catch(() => setStatus(null));
+    if (!isMobileOs(os)) void api.defaultFmStatus().then((st) => {
+      setSettingsCache({ defaultFmStatus: st });
+      setStatus(st);
+    }).catch(() => setStatus(null));
   }, [os]);
 
   // Phones have no single switch: the system asks which app to use, and remembers "Always".

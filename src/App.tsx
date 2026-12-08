@@ -359,8 +359,15 @@ function AppInner() {
         if (kind === "terminal") {
           const sid = (payload as { sid?: string } | undefined)?.sid;
           if (sid) void useTerminal.getState().adopt(sid);
-        } else if (kind === "settings") useStore.setState({ settingsOpen: true });
-        else if (kind === "transfers") useStore.setState({ transfersOpen: true });
+        } else if (kind === "settings") {
+          const nav = (payload as { navigate?: string } | undefined)?.navigate;
+          if (nav) {
+            useStore.getState().navigate(nav);
+            useStore.setState({ settingsOpen: false });
+          } else {
+            useStore.setState({ settingsOpen: true });
+          }
+        } else if (kind === "transfers") useStore.setState({ transfersOpen: true });
       }),
       on("open-setup", () => useStore.getState().openSetup()),
       // A tab was dragged here from another window: slot it in under the pointer.

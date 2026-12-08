@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type ActivityActive, type ActivityEvent } from "../api";
 import { useStore } from "../store";
 import { saveTextFileToDevice } from "../util/native";
+import { getSettingsCache, setSettingsCache } from "../util/settingsCache";
 import { Select } from "./CustomSelect";
 
 export type LogFilter = "all" | "problems" | "hung";
@@ -36,13 +37,14 @@ export function age(ms: number): string {
 const SHOWN_MAX = 5000;
 
 export function ActivityLogPanel() {
-  const [events, setEvents] = useState<ActivityEvent[]>([]);
-  const [active, setActive] = useState<ActivityActive[]>([]);
-  const [folder, setFolder] = useState("");
+  const initialSnap = getSettingsCache().activityLogSnap;
+  const [events, setEvents] = useState<ActivityEvent[]>(() => initialSnap?.events.slice(-SHOWN_MAX) ?? []);
+  const [active, setActive] = useState<ActivityActive[]>(() => initialSnap?.active ?? []);
+  const [folder, setFolder] = useState(() => initialSnap?.folder ?? "");
   const [filter, setFilter] = useState<LogFilter>("all");
   const [text, setText] = useState("");
   const [paused, setPaused] = useState(false);
-  const last = useRef(0);
+  const last = useRef(initialSnap?.lastSeq ?? 0);
   const box = useRef<HTMLDivElement>(null);
   const { showToast } = useStore.getState();
 
@@ -60,6 +62,7 @@ export function ActivityLogPanel() {
         last.current = snap.lastSeq;
         setActive(snap.active);
         setFolder(snap.folder);
+        setSettingsCache({ activityLogSnap: snap });
         if (snap.events.length) setEvents((old) => [...old, ...snap.events].slice(-SHOWN_MAX));
       } catch {
         /* the app is closing */

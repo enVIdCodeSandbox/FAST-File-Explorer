@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, type BatteryInfo, type FullReport, type Lifespan, type PhysicalDisk } from "../api";
+import { getSettingsCache, setSettingsCache } from "../util/settingsCache";
 import { DEVELOPER, PROJECT } from "../about";
 import { useStore } from "../store";
 import { Icon } from "./Icons";
@@ -225,7 +226,7 @@ export function About() {
   const index = useStore((s) => s.indexStatus);
   const drives = useStore((s) => s.drives);
   const { showToast } = useStore.getState();
-  const [report, setReport] = useState<FullReport | null>(null);
+  const [report, setReport] = useState<FullReport | null>(() => getSettingsCache().systemReport);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -234,7 +235,10 @@ export function About() {
     setError(null);
     api
       .systemReport(refresh)
-      .then(setReport)
+      .then((r) => {
+        setSettingsCache({ systemReport: r });
+        setReport(r);
+      })
       .catch((e) => setError(String(e)))
       .finally(() => setBusy(false));
   }, []);

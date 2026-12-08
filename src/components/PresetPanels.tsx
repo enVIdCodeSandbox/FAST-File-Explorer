@@ -23,6 +23,7 @@ import { deviceMaker, isMobileNow, useMobile } from "../util/device";
 import { batteryWarningForPreset, useBatteryStatus } from "../util/battery";
 import { PerfSlider } from "./PerfSlider";
 import { ask, promptText, useStore } from "../store";
+import { getSettingsCache, setSettingsCache } from "../util/settingsCache";
 import { formatSize } from "../util/format";
 import { Icon } from "./Icons";
 import { dropThumbCache } from "./Thumb";
@@ -353,9 +354,15 @@ export function ResourcesPanel() {
   const settings = useStore((s) => s.settings)!;
   const intensity = useStore((s) => s.budget?.intensity ?? 50);
   const { updateSettings, showToast } = useStore.getState();
-  const [now, setNow] = useState<ResourceUsage | null>(null);
-  const [cpu, setCpu] = useState<number[]>([]);
-  const [mem, setMem] = useState<number[]>([]);
+  const [now, setNow] = useState<ResourceUsage | null>(() => getSettingsCache().resourceUsage);
+  const [cpu, setCpu] = useState<number[]>(() => {
+    const cached = getSettingsCache().resourceUsage;
+    return cached ? [cached.cpuPercent] : [];
+  });
+  const [mem, setMem] = useState<number[]>(() => {
+    const cached = getSettingsCache().resourceUsage;
+    return cached ? [cached.memoryBytes] : [];
+  });
   const [io, setIo] = useState({ read: 0, write: 0 });
   const last = useRef<{ r: number; w: number; t: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -365,6 +372,7 @@ export function ResourcesPanel() {
     const tick = async () => {
       const u = await api.resourceUsage().catch(() => null);
       if (!alive || !u) return;
+      setSettingsCache({ resourceUsage: u });
       const t = performance.now();
       if (last.current) {
         const dt = Math.max(0.2, (t - last.current.t) / 1000);
