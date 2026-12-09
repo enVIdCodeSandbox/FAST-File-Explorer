@@ -156,6 +156,7 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
   let fileCount = 0;
   let folderCount = 0;
   let symlinkCount = 0;
+  let hiddenCount = 0;
   let zeroByteCount = 0;
   let nestedFiles = 0;
   let nestedFolders = 0;
@@ -218,6 +219,7 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
     if (matched === 1) commonParent = parent;
     else if (commonParent !== parent) commonParent = null;
     if (e.isSymlink) symlinkCount++;
+    if (e.isHidden) hiddenCount++;
 
     if (e.isDir) {
       folderCount++;
@@ -291,7 +293,7 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
     fileCount,
     folderCount,
     symlinkCount,
-    hiddenCount: 0,
+    hiddenCount,
     readonlyCount: 0,
     zeroByteCount,
     nestedFiles,
