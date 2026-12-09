@@ -127,4 +127,27 @@ describe("DetailsPane live partial stats & synchronous multi-selection seeding",
     expect(detailsPaneSrc).toContain("statsInFlightFor.current === targetKey");
     expect(detailsPaneSrc).toContain("Still reading folder");
   });
+
+  it("seeds hiddenCount from cached entries and keeps MultiSummary stable while refreshing", () => {
+    const root = "C:\\HiddenMix";
+    putInstantListing(
+      {
+        path: root,
+        parent: "C:\\",
+        cached: true,
+        entries: [
+          { ...makeEntry("secret.txt", 512), isHidden: true },
+          makeEntry("visible.txt", 1024),
+        ],
+      },
+      true,
+    );
+    const stats = seedMultiSummary([joinPath(root, "secret.txt"), joinPath(root, "visible.txt")], true)!;
+    expect(stats.hiddenCount).toBe(1);
+    expect(detailsPaneSrc).toContain("if (!hasRemote && multiState.data) return multiState.data;");
+    const catPos = detailsPaneSrc.indexOf("<strong>Space by category</strong>");
+    const attrPos = detailsPaneSrc.indexOf("<strong>Attributes</strong>");
+    expect(catPos).toBeGreaterThan(0);
+    expect(attrPos).toBeGreaterThan(catPos);
+  });
 });
