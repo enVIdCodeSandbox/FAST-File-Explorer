@@ -657,19 +657,6 @@ function MultiSummary({ paths }: { paths: string[] }) {
           </div>
         )}
 
-        {(multi.hiddenCount > 0 || multi.readonlyCount > 0 || multi.attributes.length > 0) && (
-          <div className="details-section">
-            <strong>Attributes</strong>
-            <dl className="details-list">
-              <Row label="Hidden" value={multi.hiddenCount ? `${formatCount(multi.hiddenCount)} of ${formatCount(multi.totalItems)}` : undefined} />
-              <Row label="Read-only" value={multi.readonlyCount ? `${formatCount(multi.readonlyCount)} of ${formatCount(multi.totalItems)}` : undefined} />
-              {multi.attributes.slice(0, 6).map((a) => (
-                <Row key={a.name} label={a.name} value={`${formatCount(a.count)} item${a.count === 1 ? "" : "s"}`} />
-              ))}
-            </dl>
-          </div>
-        )}
-
         {growing.length > 0 && (
           <div className="details-section" data-live>
             <strong>Being written now ({growing.length})</strong>
@@ -709,6 +696,19 @@ function MultiSummary({ paths }: { paths: string[] }) {
                 <span className="type-size">{formatSize(t.bytes)}</span>
               </div>
             ))}
+          </div>
+        )}
+
+        {(multi.hiddenCount > 0 || multi.readonlyCount > 0 || multi.attributes.length > 0) && (
+          <div className="details-section">
+            <strong>Attributes</strong>
+            <dl className="details-list">
+              <Row label="Hidden" value={multi.hiddenCount ? `${formatCount(multi.hiddenCount)} of ${formatCount(multi.totalItems)}` : undefined} />
+              <Row label="Read-only" value={multi.readonlyCount ? `${formatCount(multi.readonlyCount)} of ${formatCount(multi.totalItems)}` : undefined} />
+              {multi.attributes.slice(0, 6).map((a) => (
+                <Row key={a.name} label={a.name} value={`${formatCount(a.count)} item${a.count === 1 ? "" : "s"}`} />
+              ))}
+            </dl>
           </div>
         )}
 
