@@ -135,7 +135,7 @@ export default async function HomePage() {
           }}
         />
 
-        <div className="relative z-10 mx-auto max-w-[1280px] px-5 pt-16 pb-18 sm:pt-24 sm:pb-24 md:px-8">
+        <div className="relative z-10 mx-auto max-w-[1280px] px-5 pt-20 pb-20 sm:pt-32 sm:pb-24 md:px-8">
           <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
             <div className="fast-fade-up mb-5 inline-flex items-center gap-2.5 rounded-full border border-line bg-bg-raised/90 px-3.5 py-1.5 backdrop-blur-sm transition-colors duration-200 hover:border-line-strong">
               <span className="h-2 w-2 rounded-full bg-accent fast-pulse-dot" aria-hidden="true" />
@@ -159,7 +159,7 @@ export default async function HomePage() {
             <div className="fast-fade-up-3 mt-8 flex flex-col items-center gap-3.5 sm:flex-row">
               <Link
                 href="/downloads"
-                className="inline-flex h-11 items-center justify-center gap-2.5 rounded-lg bg-invert-bg px-6 text-sm font-semibold text-invert-fg shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:opacity-95 hover:shadow-md active:translate-y-0 active:scale-[0.98]"
+                className="fast-download-btn inline-flex h-11 items-center justify-center gap-2.5 rounded-lg bg-invert-bg px-6 text-sm font-semibold text-invert-fg shadow-sm hover:-translate-y-0.5 hover:opacity-95 hover:shadow-md active:translate-y-0 active:scale-[0.98]"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
                 <span>Download FAST File Explorer</span>
@@ -176,7 +176,7 @@ export default async function HomePage() {
           </div>
 
           {/* Interactive Replica of the Real FAST File Explorer UI */}
-          <div className="fast-fade-up-4 mt-20 sm:mt-28 lg:mt-32">
+          <div className="fast-fade-up-4 mt-36 sm:mt-48 lg:mt-56">
             <ExplorerShowcase />
           </div>
 

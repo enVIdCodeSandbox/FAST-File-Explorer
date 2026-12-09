@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, Download, ExternalLink, FileText, Laptop, Monitor, Search, Smartphone, Terminal } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Download, ExternalLink, FileText, Laptop, Monitor, Search, Smartphone, Terminal } from "lucide-react";
 import {
   missingDesktopTargets,
   type NormalizedRelease,
@@ -61,6 +61,15 @@ export function PastReleasesSection({
   const [releases, setReleases] = useState<NormalizedRelease[]>(initialReleases);
   const [query, setQuery] = useState("");
   const [openIds, setOpenIds] = useState<Record<number, boolean>>({});
+  const [downloadingId, setDownloadingId] = useState<number | null>(null);
+
+  const handlePastDownload = (asset: ReleaseAsset) => {
+    triggerDirectDownload(asset);
+    setDownloadingId(asset.id);
+    setTimeout(() => {
+      setDownloadingId((curr) => (curr === asset.id ? null : curr));
+    }, 1800);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -170,7 +179,7 @@ export function PastReleasesSection({
 
               {/* Only rendered in the DOM when clicked/expanded */}
               {isOpen && (
-                <div className="border-t border-line bg-bg-sunken/40 px-5 py-4">
+                <div className="fast-slide-down border-t border-line bg-bg-sunken/40 px-5 py-4">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                     <span className="font-mono text-xs text-muted">
                       Published {rel.publishedAt.slice(0, 10)} • {rel.assets.length} builds
@@ -208,10 +217,11 @@ export function PastReleasesSection({
                   )}
 
                   <div className="space-y-3">
-                    {groupAssetsByOs(rel.assets).map((grp) => (
+                    {groupAssetsByOs(rel.assets).map((grp, grpIdx) => (
                       <div
                         key={grp.id}
-                        className={`rounded-lg border p-3 ${
+                        style={{ animationDelay: `${grpIdx * 35}ms` }}
+                        className={`fast-stagger-item rounded-lg border p-3 ${
                           grp.experimental
                             ? "border-amber-500/35 bg-amber-500/5"
                             : "border-line bg-bg/50"
@@ -233,26 +243,35 @@ export function PastReleasesSection({
                           )}
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          {grp.assets.map((asset) => (
-                            <button
-                              key={asset.id}
-                              type="button"
-                              onClick={() => triggerDirectDownload(asset)}
-                              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono text-[11px] text-ink transition-colors ${
-                                grp.experimental
-                                  ? "border-amber-500/35 bg-bg hover:border-amber-400 hover:bg-amber-500/10"
-                                  : "border-line bg-bg hover:border-accent hover:bg-accent-soft"
-                              }`}
-                              title={`Download ${asset.name} (${asset.sizeFormatted})`}
-                            >
-                              <Download
-                                className={`h-3 w-3 ${grp.experimental ? "text-amber-300" : "text-accent-ink"}`}
-                                aria-hidden="true"
-                              />
-                              <span>{asset.packageType}</span>
-                              <span className="text-faint">{asset.sizeFormatted}</span>
-                            </button>
-                          ))}
+                          {grp.assets.map((asset) => {
+                            const isDownloading = downloadingId === asset.id;
+                            return (
+                              <button
+                                key={asset.id}
+                                type="button"
+                                onClick={() => handlePastDownload(asset)}
+                                className={`fast-download-btn inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono text-[11px] text-ink ${
+                                  isDownloading ? "is-downloading" : ""
+                                } ${
+                                  grp.experimental
+                                    ? "border-amber-500/35 bg-bg hover:border-amber-400 hover:bg-amber-500/10"
+                                    : "border-line bg-bg hover:border-accent hover:bg-accent-soft"
+                                }`}
+                                title={`Download ${asset.name} (${asset.sizeFormatted})`}
+                              >
+                                {isDownloading ? (
+                                  <Check className="fast-check-pop h-3 w-3 text-accent-ink" aria-hidden="true" />
+                                ) : (
+                                  <Download
+                                    className={`h-3 w-3 ${grp.experimental ? "text-amber-300" : "text-accent-ink"}`}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span>{asset.packageType}</span>
+                                <span className="text-faint">{asset.sizeFormatted}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     ))}

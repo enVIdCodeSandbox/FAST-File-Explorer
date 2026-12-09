@@ -120,10 +120,12 @@ export function DirectDownloadButton({
         <button
           type="button"
           onClick={() => handleDownload(primaryAsset)}
-          className="inline-flex h-11 flex-1 items-center justify-center gap-2.5 bg-invert-bg px-5 text-sm font-semibold text-invert-fg transition-opacity hover:opacity-90"
+          className={`fast-download-btn inline-flex h-11 flex-1 items-center justify-center gap-2.5 bg-invert-bg px-5 text-sm font-semibold text-invert-fg hover:opacity-95 ${
+            startedAsset === primaryAsset.name ? "is-downloading" : ""
+          }`}
         >
           {startedAsset === primaryAsset.name ? (
-            <Check className="h-4 w-4" aria-hidden="true" />
+            <Check className="fast-check-pop h-4 w-4" aria-hidden="true" />
           ) : (
             <Download className="h-4 w-4" aria-hidden="true" />
           )}
@@ -176,7 +178,7 @@ export function DirectDownloadButton({
       )}
 
       {menuOpen && (
-        <div className="absolute top-full left-0 z-50 mt-2 w-full min-w-[320px] max-w-md overflow-hidden rounded-xl border border-line-strong bg-bg-raised shadow-2xl">
+        <div className="fast-dropdown-pop absolute top-full left-0 z-50 mt-2 w-full min-w-[320px] max-w-md overflow-hidden rounded-xl border border-line-strong bg-bg-raised shadow-2xl">
           <div className="flex items-center justify-between border-b border-line bg-bg-sunken px-3.5 py-2.5">
             <span className="hud-label text-muted">
               Select package ({displayRelease.tagName})
@@ -186,17 +188,18 @@ export function DirectDownloadButton({
             </span>
           </div>
           <div className="max-h-72 divide-y divide-line overflow-y-auto">
-            {displayRelease.assets.map((asset) => {
+            {displayRelease.assets.map((asset, idx) => {
               const isSelected = asset.name === primaryAsset.name;
               return (
                 <button
                   key={asset.id}
                   type="button"
+                  style={{ animationDelay: `${Math.min(idx * 20, 180)}ms` }}
                   onClick={() => {
                     setSelectedAssetName(asset.name);
                     handleDownload(asset);
                   }}
-                  className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-accent-soft ${
+                  className={`fast-stagger-item fast-download-btn flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-accent-soft ${
                     isSelected ? "bg-accent-soft/60" : ""
                   }`}
                 >

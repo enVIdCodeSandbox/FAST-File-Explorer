@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Check, Copy, RotateCcw, Folder, FileText, HardDrive } from "lucide-react";
 import { BUILTIN_THEMES } from "@/lib/docs-data";
+import { AnimatedSelect } from "./AnimatedSelect";
 
 export function StylingPlayground() {
   const [selectedTheme, setSelectedTheme] = useState("win11-dark");
@@ -114,18 +115,17 @@ ${
             <label htmlFor="theme-base-select" className="hud-label block text-faint">
               Load Built-in Theme Base
             </label>
-            <select
+            <AnimatedSelect
               id="theme-base-select"
+              ariaLabel="Load Built-in Theme Base"
               value={selectedTheme}
-              onChange={(e) => applyThemePreset(e.target.value)}
-              className="mt-1.5 w-full border border-line-strong bg-bg-raised px-3 py-2 font-mono text-xs text-ink outline-none"
-            >
-              {BUILTIN_THEMES.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.id})
-                </option>
-              ))}
-            </select>
+              options={BUILTIN_THEMES.map((t) => ({
+                value: t.id,
+                label: `${t.name} (${t.id})`,
+              }))}
+              onChange={(val) => applyThemePreset(val)}
+              buttonClassName="mt-1.5 w-full rounded-md border border-line-strong bg-bg-raised px-3 py-2 font-mono text-xs text-ink outline-none hover:border-accent"
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-3">

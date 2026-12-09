@@ -30,6 +30,7 @@ import {
 } from "@/lib/deviceDetect";
 import { fetchReleasesClient } from "@/lib/releases-client";
 import { triggerDirectDownload } from "./DirectDownloadButton";
+import { AnimatedSelect } from "./AnimatedSelect";
 
 interface DetectedDevice {
   platform: PlatformId;
@@ -410,11 +411,13 @@ export function ReleaseMatrix({
               <button
                 type="button"
                 onClick={() => handleAssetDownload(recommendedAsset)}
-                className="inline-flex h-12 items-center justify-center gap-2.5 rounded-lg bg-invert-bg px-6 text-sm font-semibold text-invert-fg shadow-sm transition-opacity hover:opacity-90"
+                className={`fast-download-btn inline-flex h-12 items-center justify-center gap-2.5 rounded-lg bg-invert-bg px-6 text-sm font-semibold text-invert-fg shadow-sm hover:opacity-95 ${
+                  activeDownload === recommendedAsset.name ? "is-downloading" : ""
+                }`}
               >
                 {activeDownload === recommendedAsset.name ? (
                   <>
-                    <Check className="h-4 w-4" />
+                    <Check className="fast-check-pop h-4 w-4" />
                     <span>Starting Download…</span>
                   </>
                 ) : (
@@ -448,21 +451,19 @@ export function ReleaseMatrix({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <select
-              aria-label="Select release version"
+            <AnimatedSelect
+              ariaLabel="Select release version"
               value={activeRelease?.tagName ?? ""}
-              onChange={(e) => {
-                const v = e.target.value;
+              options={releases.map((r, i) => ({
+                value: r.tagName,
+                label: `${r.tagName} ${i === 0 ? "(Latest)" : ""} — ${r.publishedRelative}`,
+              }))}
+              onChange={(v) => {
                 setSelectedTag(latestRelease && v === latestRelease.tagName ? "" : v);
               }}
-              className="rounded-lg border border-line-strong bg-bg px-3 py-1.5 font-mono text-xs font-semibold text-ink-strong outline-none focus:border-accent"
-            >
-              {releases.map((r, i) => (
-                <option key={r.id} value={r.tagName}>
-                  {r.tagName} {i === 0 ? "(Latest)" : ""} — {r.publishedRelative}
-                </option>
-              ))}
-            </select>
+              buttonClassName="rounded-lg border border-line-strong bg-bg px-3 py-1.5 font-mono text-xs font-semibold text-ink-strong outline-none hover:border-accent"
+              menuClassName="min-w-[260px] right-0 left-auto"
+            />
             <button
               type="button"
               onClick={handleRefresh}
@@ -481,54 +482,45 @@ export function ReleaseMatrix({
             <label htmlFor="os-select" className="hud-label block text-faint">
               1. Operating System
             </label>
-            <select
+            <AnimatedSelect
               id="os-select"
+              ariaLabel="1. Operating System"
               value={pickerOs}
-              onChange={(e) => handleOsChange(e.target.value as PlatformId)}
-              className="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none focus:border-accent"
-            >
-              {OS_OPTIONS.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+              options={OS_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
+              onChange={(val) => handleOsChange(val as PlatformId)}
+              buttonClassName="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none hover:border-accent"
+            />
           </div>
 
           <div className="md:col-span-3">
             <label htmlFor="arch-select" className="hud-label block text-faint">
               2. Processor / Chip
             </label>
-            <select
+            <AnimatedSelect
               id="arch-select"
+              ariaLabel="2. Processor / Chip"
               value={pickerArch}
-              onChange={(e) => handleArchChange(e.target.value as ArchId)}
-              className="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none focus:border-accent"
-            >
-              {archOptionsFor(pickerOs).map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.label}
-                </option>
-              ))}
-            </select>
+              options={archOptionsFor(pickerOs).map((a) => ({ value: a.id, label: a.label }))}
+              onChange={(val) => handleArchChange(val as ArchId)}
+              buttonClassName="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none hover:border-accent"
+            />
           </div>
 
           <div className="md:col-span-3">
             <label htmlFor="pkg-select" className="hud-label block text-faint">
               3. Installer Type
             </label>
-            <select
+            <AnimatedSelect
               id="pkg-select"
+              ariaLabel="3. Installer Type"
               value={pickerSelectedAsset?.name || ""}
-              onChange={(e) => setPickerAssetName(e.target.value)}
-              className="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none focus:border-accent"
-            >
-              {pickerMatchingAssets.map((a) => (
-                <option key={a.id} value={a.name}>
-                  {a.packageType} ({a.sizeFormatted})
-                </option>
-              ))}
-            </select>
+              options={pickerMatchingAssets.map((a) => ({
+                value: a.name,
+                label: `${a.packageType} (${a.sizeFormatted})`,
+              }))}
+              onChange={(val) => setPickerAssetName(val)}
+              buttonClassName="mt-1.5 h-10 w-full rounded-lg border border-line-strong bg-bg px-3 text-sm font-medium text-ink-strong outline-none hover:border-accent"
+            />
           </div>
 
           <div className="md:col-span-3">
@@ -536,11 +528,13 @@ export function ReleaseMatrix({
               type="button"
               disabled={!pickerSelectedAsset}
               onClick={() => handleAssetDownload(pickerSelectedAsset)}
-              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-invert-bg px-4 text-sm font-semibold text-invert-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+              className={`fast-download-btn inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-invert-bg px-4 text-sm font-semibold text-invert-fg hover:opacity-95 disabled:opacity-50 ${
+                pickerSelectedAsset && activeDownload === pickerSelectedAsset.name ? "is-downloading" : ""
+              }`}
             >
               {pickerSelectedAsset && activeDownload === pickerSelectedAsset.name ? (
                 <>
-                  <Check className="h-4 w-4" />
+                  <Check className="fast-check-pop h-4 w-4" />
                   <span>Starting…</span>
                 </>
               ) : (
@@ -659,13 +653,19 @@ export function ReleaseMatrix({
                   key={`${winResolution.release?.id ?? activeRelease.id}-${a.id}`}
                   type="button"
                   onClick={() => handleAssetDownload(a)}
-                  className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  className={`fast-download-btn inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                    activeDownload === a.name ? "is-downloading" : ""
+                  } ${
                     !winResolution.isFallback && a.arch === "x64" && a.name.endsWith(".exe")
                       ? "border-transparent bg-invert-bg text-invert-fg hover:opacity-90"
                       : "border-line-strong bg-bg text-ink hover:border-accent hover:bg-accent-soft"
                   }`}
                 >
-                  <Download className="h-3.5 w-3.5" />
+                  {activeDownload === a.name ? (
+                    <Check className="fast-check-pop h-3.5 w-3.5" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
                   <span>
                     Windows {a.arch === "arm64" ? "ARM64" : "x86-64"}{" "}
                     ({a.name.endsWith(".msi") ? ".msi" : ".exe"})
@@ -734,13 +734,19 @@ export function ReleaseMatrix({
                     key={`${macResolution.release?.id ?? activeRelease.id}-${a.id}`}
                     type="button"
                     onClick={() => handleAssetDownload(a)}
-                    className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    className={`fast-download-btn inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                      activeDownload === a.name ? "is-downloading" : ""
+                    } ${
                       isPrimary
                         ? "border-transparent bg-invert-bg text-invert-fg hover:opacity-90"
                         : "border-line-strong bg-bg text-ink hover:border-accent hover:bg-accent-soft"
                     }`}
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    {activeDownload === a.name ? (
+                      <Check className="fast-check-pop h-3.5 w-3.5" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
                     <span>
                       {a.packageType}
                       {macResolution.isFallback && macResolution.release
@@ -758,9 +764,15 @@ export function ReleaseMatrix({
                     key={`fallback-arm-${macArmFallback.release?.id}-${a.id}`}
                     type="button"
                     onClick={() => handleAssetDownload(a)}
-                    className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-bg px-3.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400 hover:bg-amber-500/10"
+                    className={`fast-download-btn inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-bg px-3.5 py-2 text-xs font-semibold text-amber-200 hover:border-amber-400 hover:bg-amber-500/10 ${
+                      activeDownload === a.name ? "is-downloading" : ""
+                    }`}
                   >
-                    <Download className="h-3.5 w-3.5 text-amber-300" />
+                    {activeDownload === a.name ? (
+                      <Check className="fast-check-pop h-3.5 w-3.5 text-amber-300" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5 text-amber-300" />
+                    )}
                     <span>
                       {a.packageType} · {macArmFallback.release?.tagName} (Not Latest)
                     </span>
@@ -774,9 +786,15 @@ export function ReleaseMatrix({
                     key={`fallback-x64-${macX64Fallback.release?.id}-${a.id}`}
                     type="button"
                     onClick={() => handleAssetDownload(a)}
-                    className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-bg px-3.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400 hover:bg-amber-500/10"
+                    className={`fast-download-btn inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-bg px-3.5 py-2 text-xs font-semibold text-amber-200 hover:border-amber-400 hover:bg-amber-500/10 ${
+                      activeDownload === a.name ? "is-downloading" : ""
+                    }`}
                   >
-                    <Download className="h-3.5 w-3.5 text-amber-300" />
+                    {activeDownload === a.name ? (
+                      <Check className="fast-check-pop h-3.5 w-3.5 text-amber-300" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5 text-amber-300" />
+                    )}
                     <span>
                       {a.packageType} · {macX64Fallback.release?.tagName} (Not Latest)
                     </span>
@@ -824,13 +842,19 @@ export function ReleaseMatrix({
                     key={`${linuxResolution.release?.id ?? activeRelease.id}-${a.id}`}
                     type="button"
                     onClick={() => handleAssetDownload(a)}
-                    className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                    className={`fast-download-btn inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold ${
+                      activeDownload === a.name ? "is-downloading" : ""
+                    } ${
                       !linuxResolution.isFallback && a.arch === "x64" && a.name.endsWith(".AppImage")
                         ? "border-transparent bg-invert-bg text-invert-fg hover:opacity-90"
                         : "border-line-strong bg-bg text-ink hover:border-accent hover:bg-accent-soft"
                     }`}
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    {activeDownload === a.name ? (
+                      <Check className="fast-check-pop h-3.5 w-3.5" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
                     <span>
                       Linux {a.arch === "arm64" ? "ARM64" : "x86-64"} ({ext})
                       {linuxResolution.isFallback && linuxResolution.release
@@ -900,9 +924,15 @@ export function ReleaseMatrix({
                 key={`android-${androidFallback.release?.id}-${a.id}`}
                 type="button"
                 onClick={() => handleAssetDownload(a)}
-                className="inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-bg px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-amber-400 hover:bg-amber-500/10"
+                className={`fast-download-btn inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-bg px-3.5 py-2 text-xs font-semibold text-ink hover:border-amber-400 hover:bg-amber-500/10 ${
+                  activeDownload === a.name ? "is-downloading" : ""
+                }`}
               >
-                <Download className="h-3.5 w-3.5 text-amber-300" />
+                {activeDownload === a.name ? (
+                  <Check className="fast-check-pop h-3.5 w-3.5 text-amber-300" />
+                ) : (
+                  <Download className="h-3.5 w-3.5 text-amber-300" />
+                )}
                 <span>
                   Android (.apk) · Experimental
                   {androidFallback.isFallback && androidFallback.release
@@ -917,9 +947,15 @@ export function ReleaseMatrix({
                 key={`ios-${iosFallback.release?.id}-${a.id}`}
                 type="button"
                 onClick={() => handleAssetDownload(a)}
-                className="inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-bg px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:border-amber-400 hover:bg-amber-500/10"
+                className={`fast-download-btn inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-bg px-3.5 py-2 text-xs font-semibold text-ink hover:border-amber-400 hover:bg-amber-500/10 ${
+                  activeDownload === a.name ? "is-downloading" : ""
+                }`}
               >
-                <Download className="h-3.5 w-3.5 text-amber-300" />
+                {activeDownload === a.name ? (
+                  <Check className="fast-check-pop h-3.5 w-3.5 text-amber-300" />
+                ) : (
+                  <Download className="h-3.5 w-3.5 text-amber-300" />
+                )}
                 <span>
                   iOS Unsigned (.ipa) · Experimental
                   {iosFallback.isFallback && iosFallback.release
@@ -950,11 +986,12 @@ export function ReleaseMatrix({
         </button>
 
         {showAllChecksums && (
-          <div className="divide-y divide-line">
-            {activeRelease.assets.map((asset) => (
+          <div className="fast-slide-down divide-y divide-line">
+            {activeRelease.assets.map((asset, idx) => (
               <div
                 key={asset.id}
-                className="flex flex-col justify-between gap-3 px-5 py-3.5 sm:flex-row sm:items-center"
+                style={{ animationDelay: `${Math.min(idx * 18, 160)}ms` }}
+                className="fast-stagger-item flex flex-col justify-between gap-3 px-5 py-3.5 sm:flex-row sm:items-center"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -998,10 +1035,16 @@ export function ReleaseMatrix({
                   <button
                     type="button"
                     onClick={() => handleAssetDownload(asset)}
-                    className="inline-flex items-center gap-1.5 rounded bg-invert-bg px-3 py-1 font-mono text-[11px] font-semibold text-invert-fg hover:opacity-90"
+                    className={`fast-download-btn inline-flex items-center gap-1.5 rounded bg-invert-bg px-3 py-1 font-mono text-[11px] font-semibold text-invert-fg hover:opacity-90 ${
+                      activeDownload === asset.name ? "is-downloading" : ""
+                    }`}
                   >
-                    <Download className="h-3 w-3" />
-                    <span>Download</span>
+                    {activeDownload === asset.name ? (
+                      <Check className="fast-check-pop h-3 w-3" />
+                    ) : (
+                      <Download className="h-3 w-3" />
+                    )}
+                    <span>{activeDownload === asset.name ? "Starting…" : "Download"}</span>
                   </button>
                 </div>
               </div>

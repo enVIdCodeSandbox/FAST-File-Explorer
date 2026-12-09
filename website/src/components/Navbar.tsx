@@ -134,10 +134,14 @@ export function Navbar({ latestTag }: { latestTag?: string }) {
           className="fast-slide-down border-t border-line bg-bg-raised px-5 py-3 lg:hidden"
         >
           <ul className="grid grid-cols-2 gap-1.5">
-            {NAV_LINKS.map((item) => {
+            {NAV_LINKS.map((item, idx) => {
               const active = isActive(item.href);
               return (
-                <li key={item.href}>
+                <li
+                  key={item.href}
+                  style={{ animationDelay: `${idx * 25}ms` }}
+                  className="fast-stagger-item"
+                >
                   <Link
                     href={item.href}
                     onClick={() => setMobileOpen(false)}

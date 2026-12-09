@@ -3,6 +3,7 @@ import "./globals.css";
 import "../styles/main.scss";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
+import { PageTransition } from "@/components/PageTransition";
 import { fetchReleases } from "@/lib/releases";
 import { assetPath, SITE, absoluteUrl } from "@/lib/site";
 
@@ -123,8 +124,8 @@ export default async function RootLayout({
       </head>
       <body className="flex min-h-screen flex-col bg-bg text-ink antialiased">
         <Navbar latestTag={latest?.tagName} />
-        <main id="main" className="fast-page-enter flex-1">
-          {children}
+        <main id="main" className="flex flex-1 flex-col">
+          <PageTransition>{children}</PageTransition>
         </main>
         <Footer latestTag={latest?.tagName} />
       </body>
