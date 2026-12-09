@@ -437,8 +437,9 @@ function MultiSummary({ paths }: { paths: string[] }) {
   const hasRemote = paths.some((p) => isRemote(p) || isArchiveLoc(p));
   const multi = useMemo(() => {
     if (multiState.key === key && multiState.data) return multiState.data;
+    if (!hasRemote && multiState.data) return multiState.data;
     return seedMultiSummary(paths, showHidden);
-  }, [multiState, key, paths, showHidden]);
+  }, [multiState, key, hasRemote, paths, showHidden]);
 
   useEffect(() => {
     setForceLive(false);
