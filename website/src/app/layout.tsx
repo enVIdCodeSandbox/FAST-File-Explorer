@@ -123,7 +123,7 @@ export default async function RootLayout({
       </head>
       <body className="flex min-h-screen flex-col bg-bg text-ink antialiased">
         <Navbar latestTag={latest?.tagName} />
-        <main id="main" className="flex-1">
+        <main id="main" className="fast-page-enter flex-1">
           {children}
         </main>
         <Footer latestTag={latest?.tagName} />

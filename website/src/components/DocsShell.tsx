@@ -44,7 +44,7 @@ export function DocsShell({
             <Link
               key={track.href}
               href={track.href}
-              className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-[0.98] ${
                 active
                   ? "bg-accent-soft text-accent-ink"
                   : "text-muted hover:bg-bg hover:text-ink-strong"
@@ -83,7 +83,7 @@ export function DocsShell({
                       <li key={sec.id}>
                         <a
                           href={`#${sec.id}`}
-                          className="group flex items-baseline gap-2 rounded-md px-2.5 py-1.5 text-xs text-muted transition-colors hover:bg-accent-soft hover:text-ink-strong"
+                          className="group flex items-baseline gap-2 rounded-md px-2.5 py-1.5 text-xs text-muted transition-all duration-150 hover:translate-x-0.5 hover:bg-accent-soft hover:text-ink-strong"
                         >
                           <span className="font-mono text-[10px] text-faint">
                             {String(idx + 1).padStart(2, "0")}

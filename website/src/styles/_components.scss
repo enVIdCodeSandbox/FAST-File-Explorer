@@ -30,18 +30,121 @@ body {
   @include m.hud-label;
 }
 
+@keyframes fast-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fast-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fast-slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fast-grid-drift {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 28px 28px;
+  }
+}
+
+@keyframes fast-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 var(--accent-soft);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.fast-page-enter {
+  animation: fast-fade-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fast-fade-up {
+  animation: fast-fade-up 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fast-fade-up-1 {
+  animation: fast-fade-up 480ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+}
+
+.fast-fade-up-2 {
+  animation: fast-fade-up 520ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+
+.fast-fade-up-3 {
+  animation: fast-fade-up 540ms cubic-bezier(0.22, 1, 0.36, 1) 210ms both;
+}
+
+.fast-fade-up-4 {
+  animation: fast-fade-up 600ms cubic-bezier(0.22, 1, 0.36, 1) 280ms both;
+}
+
+.fast-slide-down {
+  animation: fast-slide-down 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fast-pulse-dot {
+  animation: fast-pulse-ring 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
 .blueprint-dots {
   background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
   background-size: 28px 28px;
+  animation: fast-grid-drift 28s linear infinite;
 }
 
 .fast-card {
   @include m.glass-panel;
-  transition: border-color 180ms ease, transform 180ms ease, background-color 180ms ease;
+  transition:
+    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease;
 
   &:hover {
     border-color: var(--line-strong);
   }
+}
+
+a.fast-card,
+button.fast-card,
+div.fast-card:not(article):not(aside .fast-card) {
+  &:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 28px -14px rgba(0, 0, 0, 0.38), 0 0 0 1px var(--accent-soft);
+  }
+}
+
+a.fast-card:active,
+button.fast-card:active {
+  transform: translateY(0) scale(0.995);
 }
 
 .fast-pill {
@@ -56,6 +159,16 @@ body {
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
+  transition:
+    border-color 180ms ease,
+    color 180ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease;
+
+  &:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
 }
 
 .fast-btn {
@@ -70,10 +183,21 @@ body {
   padding: 0.65rem 1.25rem;
   font-size: 0.875rem;
   font-weight: 600;
-  transition: opacity 150ms ease, transform 150ms ease;
+  transition:
+    opacity 180ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease,
+    background-color 180ms ease,
+    border-color 180ms ease;
 
   &:hover {
-    opacity: 0.9;
+    opacity: 0.94;
+    transform: translateY(-1px);
+    box-shadow: 0 8px 20px -10px var(--accent);
+  }
+
+  &:active {
+    transform: translateY(0) scale(0.98);
   }
 
   &--outline {
@@ -81,6 +205,17 @@ body {
     background-color: var(--bg-raised);
     color: var(--ink);
     @include m.invert-action;
+
+    &:hover {
+      box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.3);
+    }
+  }
+}
+
+a,
+button {
+  &:active:not(:disabled) {
+    transition-duration: 90ms;
   }
 }
 
@@ -155,5 +290,34 @@ body {
     font-family: var(--font-mono);
     font-size: 0.75rem;
     color: var(--ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .fast-page-enter,
+  .fast-fade-up,
+  .fast-fade-up-1,
+  .fast-fade-up-2,
+  .fast-fade-up-3,
+  .fast-fade-up-4,
+  .fast-slide-down,
+  .fast-pulse-dot,
+  .blueprint-dots {
+    animation: none !important;
+  }
+
+  .fast-card,
+  .fast-btn,
+  .fast-pill {
+    transition: none !important;
+
+    &:hover,
+    &:active {
+      transform: none !important;
+    }
   }
 }

@@ -94,10 +94,10 @@ export function Footer({ latestTag }: { latestTag?: string }) {
                   href={SITE.githubUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-muted transition-colors hover:text-ink-strong"
+                  className="group inline-flex items-center gap-1 text-muted transition-colors hover:text-ink-strong"
                 >
                   <span>GitHub Repository</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </a>
               </li>
               <li>
@@ -105,10 +105,10 @@ export function Footer({ latestTag }: { latestTag?: string }) {
                   href={SITE.authorUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-muted transition-colors hover:text-ink-strong"
+                  className="group inline-flex items-center gap-1 text-muted transition-colors hover:text-ink-strong"
                 >
                   <span>{SITE.authorName}</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </a>
               </li>
               <li>
@@ -116,10 +116,10 @@ export function Footer({ latestTag }: { latestTag?: string }) {
                   href={SITE.authorGithub}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-muted transition-colors hover:text-ink-strong"
+                  className="group inline-flex items-center gap-1 text-muted transition-colors hover:text-ink-strong"
                 >
                   <span>Author GitHub</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </a>
               </li>
               <li>
@@ -127,10 +127,10 @@ export function Footer({ latestTag }: { latestTag?: string }) {
                   href={SITE.licenseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-muted transition-colors hover:text-ink-strong"
+                  className="group inline-flex items-center gap-1 text-muted transition-colors hover:text-ink-strong"
                 >
                   <span>License (GPL-3.0)</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </a>
               </li>
             </ul>

@@ -135,31 +135,31 @@ export default async function HomePage() {
           }}
         />
 
-        <div className="relative z-10 mx-auto max-w-[1280px] px-5 pt-14 pb-16 sm:pt-20 sm:pb-20 md:px-8">
+        <div className="relative z-10 mx-auto max-w-[1280px] px-5 pt-16 pb-18 sm:pt-24 sm:pb-24 md:px-8">
           <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
-            <div className="mb-5 inline-flex items-center gap-2.5 rounded-full border border-line bg-bg-raised/90 px-3.5 py-1.5 backdrop-blur-sm">
-              <span className="h-2 w-2 rounded-full bg-accent" aria-hidden="true" />
+            <div className="fast-fade-up mb-5 inline-flex items-center gap-2.5 rounded-full border border-line bg-bg-raised/90 px-3.5 py-1.5 backdrop-blur-sm transition-colors duration-200 hover:border-line-strong">
+              <span className="h-2 w-2 rounded-full bg-accent fast-pulse-dot" aria-hidden="true" />
               <span className="text-xs font-medium text-muted">
                 Free &amp; Open Source • Windows, macOS, Linux &amp; Mobile
               </span>
               <LiveVersionBadge fallbackTag={latest?.tagName ?? null} />
             </div>
 
-            <h1 className="font-display text-4xl font-extrabold tracking-tight text-ink-strong sm:text-6xl md:text-[62px] md:leading-[1.06]">
+            <h1 className="fast-fade-up-1 font-display text-4xl font-extrabold tracking-tight text-ink-strong sm:text-6xl md:text-[62px] md:leading-[1.06]">
               <span className="text-accent-ink">FAST</span> File Explorer
             </h1>
 
-            <p className="mt-5 max-w-2xl text-base leading-relaxed text-muted sm:text-lg">
+            <p className="fast-fade-up-2 mt-5 max-w-2xl text-base leading-relaxed text-muted sm:text-lg">
               A clean, responsive file manager built for everyday speed. Open huge folders
               instantly, pause and resume file copies, browse archives and phones without extra
               tools, and style every part of the window to your liking.
             </p>
 
             {/* Primary CTA leading to Downloads + User Guide */}
-            <div className="mt-8 flex flex-col items-center gap-3.5 sm:flex-row">
+            <div className="fast-fade-up-3 mt-8 flex flex-col items-center gap-3.5 sm:flex-row">
               <Link
                 href="/downloads"
-                className="inline-flex h-11 items-center justify-center gap-2.5 rounded-lg bg-invert-bg px-6 text-sm font-semibold text-invert-fg shadow-sm transition-opacity hover:opacity-90"
+                className="inline-flex h-11 items-center justify-center gap-2.5 rounded-lg bg-invert-bg px-6 text-sm font-semibold text-invert-fg shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:opacity-95 hover:shadow-md active:translate-y-0 active:scale-[0.98]"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
                 <span>Download FAST File Explorer</span>
@@ -167,7 +167,7 @@ export default async function HomePage() {
 
               <Link
                 href="/docs/user"
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-line-strong bg-bg-raised px-5 text-sm font-semibold text-ink transition-colors hover:border-accent hover:bg-accent-soft"
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-line-strong bg-bg-raised px-5 text-sm font-semibold text-ink transition-all duration-200 hover:-translate-y-0.5 hover:border-accent hover:bg-accent-soft active:translate-y-0 active:scale-[0.98]"
               >
                 <BookOpen className="h-4 w-4 text-accent-ink" aria-hidden="true" />
                 <span>Read User Guide</span>
@@ -176,7 +176,7 @@ export default async function HomePage() {
           </div>
 
           {/* Interactive Replica of the Real FAST File Explorer UI */}
-          <div className="mt-12">
+          <div className="fast-fade-up-4 mt-20 sm:mt-28 lg:mt-32">
             <ExplorerShowcase />
           </div>
 
@@ -323,10 +323,10 @@ export default async function HomePage() {
                   <div className="mt-auto pt-7">
                     <Link
                       href={track.href}
-                      className="inline-flex items-center gap-2 rounded-lg bg-invert-bg px-4 py-2 text-xs font-semibold text-invert-fg transition-opacity hover:opacity-90"
+                      className="group inline-flex items-center gap-2 rounded-lg bg-invert-bg px-4 py-2 text-xs font-semibold text-invert-fg transition-all duration-200 hover:-translate-y-0.5 hover:opacity-95 active:translate-y-0 active:scale-[0.98]"
                     >
                       <span>{track.cta}</span>
-                      <ArrowUpRight className="h-3.5 w-3.5" />
+                      <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                     </Link>
                   </div>
                 </div>
