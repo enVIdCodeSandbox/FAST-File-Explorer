@@ -457,15 +457,17 @@ mod windows_imp {
             if GetAce(dacl, i, &mut ptr) == 0 || ptr.is_null() {
                 continue;
             }
-            let header = &*(ptr as *const ACE_HEADER);
+            let header = std::ptr::read_unaligned(ptr as *const ACE_HEADER);
             let (kind, mut mask, sid) = match header.AceType {
                 ACCESS_ALLOWED_ACE_TYPE => {
-                    let ace = &*(ptr as *const ACCESS_ALLOWED_ACE);
-                    ("allow", ace.Mask, &ace.SidStart as *const u32 as PSID)
+                    let ace = std::ptr::read_unaligned(ptr as *const ACCESS_ALLOWED_ACE);
+                    let sid_ptr = (ptr as *const u8).add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart)) as PSID;
+                    ("allow", ace.Mask, sid_ptr)
                 }
                 ACCESS_DENIED_ACE_TYPE => {
-                    let ace = &*(ptr as *const ACCESS_DENIED_ACE);
-                    ("deny", ace.Mask, &ace.SidStart as *const u32 as PSID)
+                    let ace = std::ptr::read_unaligned(ptr as *const ACCESS_DENIED_ACE);
+                    let sid_ptr = (ptr as *const u8).add(std::mem::offset_of!(ACCESS_DENIED_ACE, SidStart)) as PSID;
+                    ("deny", ace.Mask, sid_ptr)
                 }
                 _ => continue,
             };

@@ -235,10 +235,10 @@ fn unix_interface_for_active_route() -> ConnectionKind {
                 if !ifa.ifa_addr.is_null() {
                     let family = unsafe { (*ifa.ifa_addr).sa_family as i32 };
                     let ip = if family == libc::AF_INET {
-                        let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                        let sin = unsafe { std::ptr::read_unaligned(ifa.ifa_addr as *const libc::sockaddr_in) };
                         Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr))))
                     } else if family == libc::AF_INET6 {
-                        let sin6 = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
+                        let sin6 = unsafe { std::ptr::read_unaligned(ifa.ifa_addr as *const libc::sockaddr_in6) };
                         Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)))
                     } else {
                         None

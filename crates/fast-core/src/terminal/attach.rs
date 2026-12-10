@@ -89,18 +89,22 @@ mod sys {
     };
 
     pub struct Raw {
-        input: isize,
-        output: isize,
+        input: Option<std::fs::File>,
+        output: Option<std::fs::File>,
         saved_in: u32,
         saved_out: u32,
     }
 
     impl Drop for Raw {
         fn drop(&mut self) {
-            // SAFETY: the handles belong to files kept alive by `Tty` and the reader.
+            // SAFETY: `self.input` and `self.output` are owned duplicated handles kept alive until drop.
             unsafe {
-                SetConsoleMode(self.input as _, self.saved_in);
-                SetConsoleMode(self.output as _, self.saved_out);
+                if let Some(ref f) = self.input {
+                    SetConsoleMode(f.as_raw_handle() as _, self.saved_in);
+                }
+                if let Some(ref f) = self.output {
+                    SetConsoleMode(f.as_raw_handle() as _, self.saved_out);
+                }
             }
         }
     }
@@ -147,7 +151,12 @@ mod sys {
             GetConsoleMode(output.as_raw_handle() as _, &mut mo);
             SetConsoleMode(input.as_raw_handle() as _, (mi & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT);
             SetConsoleMode(output.as_raw_handle() as _, mo | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-            Raw { input: input.as_raw_handle() as isize, output: output.as_raw_handle() as isize, saved_in: mi, saved_out: mo }
+            Raw {
+                input: input.try_clone().ok(),
+                output: output.try_clone().ok(),
+                saved_in: mi,
+                saved_out: mo,
+            }
         };
         (raw, Tty { out: output }, Box::new(input))
     }

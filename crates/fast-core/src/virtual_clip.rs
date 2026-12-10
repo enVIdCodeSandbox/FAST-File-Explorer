@@ -132,17 +132,17 @@ mod imp {
         let mut out = Vec::new();
         if !base.is_null() {
             let size = GlobalSize(h);
-            let count = std::ptr::read_unaligned(base as *const u32) as usize;
             let stride = std::mem::size_of::<FILEDESCRIPTORW>();
             let first = std::mem::offset_of!(FILEGROUPDESCRIPTORW, fgd);
-            for i in 0..count {
-                if first + (i + 1) * stride > size {
-                    break;
+            if size >= std::mem::size_of::<u32>() && stride > 0 && size >= first {
+                let count = std::ptr::read_unaligned(base as *const u32) as usize;
+                let max_count = (size - first) / stride;
+                for i in 0..count.min(max_count) {
+                    let d = std::ptr::read_unaligned(base.add(first + i * stride) as *const FILEDESCRIPTORW);
+                    let name = d.cFileName;
+                    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+                    out.push((String::from_utf16_lossy(&name[..len]), d.dwFileAttributes));
                 }
-                let d = std::ptr::read_unaligned(base.add(first + i * stride) as *const FILEDESCRIPTORW);
-                let name = d.cFileName;
-                let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-                out.push((String::from_utf16_lossy(&name[..len]), d.dwFileAttributes));
             }
             let _ = GlobalUnlock(h);
         }
