@@ -411,7 +411,7 @@ function AppInner() {
         else if (adv<string>(useStore.getState().settings, "windows.afterMerge") === "close") void win.close();
       }),
       // Files dragged in from other programs.
-      listenForExternalDrops().then((off) => () => off()),
+      listenForExternalDrops(),
       // Settings changed in another window: follow it.
       on("settings-changed", (next) => {
         const cur = useStore.getState().settings;

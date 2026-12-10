@@ -42,6 +42,7 @@ export function useBatteryStatus(): BatteryStatus {
     nav
       .getBattery()
       .then((b) => {
+        if (gone) return;
         battery = b;
         update();
         b.addEventListener("chargingchange", update);
@@ -70,6 +71,7 @@ export function useThriftyBattery(enabled: boolean): boolean {
     nav
       .getBattery()
       .then((b) => {
+        if (gone) return;
         battery = b;
         update();
         b.addEventListener("chargingchange", update);

@@ -323,9 +323,16 @@ export function TerminalPanel({ dock }: { dock: string }) {
   }, []);
   // A shell ended or was added elsewhere.
   useEffect(() => {
+    let active = true;
     let off: (() => void) | undefined;
-    void on("term-sessions", () => void useTerminal.getState().refresh()).then((u) => (off = u));
-    return () => off?.();
+    void on("term-sessions", () => void useTerminal.getState().refresh()).then((u) => {
+      if (active) off = u;
+      else u();
+    });
+    return () => {
+      active = false;
+      off?.();
+    };
   }, []);
 
   const t = useTerminal.getState();

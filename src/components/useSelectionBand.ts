@@ -32,11 +32,15 @@ export function useSelectionBand(o: Options) {
   const bandRef = useRef<HTMLDivElement | null>(null);
   const rectRef = useRef<{ l: number; t: number; w: number; h: number } | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const stopActiveRef = useRef<(() => void) | null>(null);
   // The drag outlives renders, so it reads the latest layout and items from here.
   const live = useRef(o);
   live.current = o;
 
-  useEffect(() => () => clearTimeout(closeTimer.current), []);
+  useEffect(() => () => {
+    clearTimeout(closeTimer.current);
+    stopActiveRef.current?.();
+  }, []);
 
   useLayoutEffect(() => {
     if (!bandVisible) return;
@@ -176,9 +180,11 @@ export function useSelectionBand(o: Options) {
       dirty = true;
     };
     const stop = (restore: boolean) => {
+      if (stopActiveRef.current === abortOnUnmount) stopActiveRef.current = null;
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       window.removeEventListener("keydown", key, true);
+      window.removeEventListener("blur", blur);
       el.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(raf);
       if (!restore && dirty) {
@@ -200,7 +206,17 @@ export function useSelectionBand(o: Options) {
       }
       if (restore) live.current.commit(before);
     };
+    const abortOnUnmount = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("blur", blur);
+      el.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(raf);
+      stopActiveRef.current = null;
+    };
     const up = () => stop(false);
+    const blur = () => stop(false);
     const key = (k: KeyboardEvent) => {
       if (k.key === "Escape") {
         k.preventDefault();
@@ -208,9 +224,12 @@ export function useSelectionBand(o: Options) {
         stop(true);
       }
     };
+    stopActiveRef.current?.();
+    stopActiveRef.current = abortOnUnmount;
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
     window.addEventListener("keydown", key, true);
+    window.addEventListener("blur", blur);
     el.addEventListener("scroll", onScroll, { passive: true });
     raf = requestAnimationFrame(tick);
   };

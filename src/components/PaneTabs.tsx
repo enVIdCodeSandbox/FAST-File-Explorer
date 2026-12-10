@@ -3,7 +3,7 @@
 // new pane there), or onto the tab bar of the window to open it there. Ctrl+T, Ctrl+W and Ctrl+Tab act on them while
 // the pane has the focus.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSplit, activatePaneTab, closeOtherPaneTabs, closePane, closePaneTab, dropOnPanes, endHover, hoverPanes, moveTab, openPaneTab, reorderPaneTab } from "../split/state";
 import { baseName } from "../util/path";
 import { ContextMenu, type MenuState } from "./ContextMenu";
@@ -17,6 +17,8 @@ export function PaneTabs({ slot }: { slot: number }) {
   const strip = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [drag, setDrag] = useState<{ id: string; x: number; y: number; w: number; index: number; where: "strip" | "main" | "panes" | "none"; over: boolean } | null>(null);
+  const stopDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDragRef.current?.(), []);
   useLayoutFlip(strip, `${pane?.tabs.map((t) => t.id).join(",") ?? ""}|${drag?.where === "strip" ? `${drag.id}:${drag.index}` : ""}`, 105);
   if (!pane) return null;
 
@@ -57,8 +59,11 @@ export function PaneTabs({ slot }: { slot: number }) {
       setDrag({ id, x: ev.clientX, y: ev.clientY, w, index: at.index, where: kind, over });
     };
     const finish = (commit: boolean, ev?: PointerEvent) => {
+      if (stopDragRef.current === cancelOnCleanup) stopDragRef.current = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
       window.removeEventListener("keydown", key, true);
       setDrag(null);
       if (!started || !commit || !ev) return endHover();
@@ -71,10 +76,16 @@ export function PaneTabs({ slot }: { slot: number }) {
         moveTab({ slot, tabId: id }, { target: 0, side: "merge" });
       } else dropOnPanes({ slot, tabId: id });
     };
+    const cancelOnCleanup = () => finish(false);
     const up = (ev: PointerEvent) => finish(true, ev);
+    const cancel = () => finish(false);
     const key = (ev: KeyboardEvent) => ev.key === "Escape" && finish(false);
+    stopDragRef.current?.();
+    stopDragRef.current = cancelOnCleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
     window.addEventListener("keydown", key, true);
   };
 

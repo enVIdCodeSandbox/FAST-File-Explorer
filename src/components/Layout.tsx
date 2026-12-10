@@ -203,6 +203,8 @@ export function Shell({ render, content }: ShellProps) {
   const sidebarCollapsed = useStore((s) => !!s.settings?.appearance.sidebarCollapsed);
   const [drag, setDrag] = useState<{ id: PanelId; x: number; y: number; zone: Dock } | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const stopGrabRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopGrabRef.current?.(), []);
 
   const visible = (id: PanelId) => render(id, layout[id].dock) != null;
 
@@ -219,15 +221,25 @@ export function Shell({ render, content }: ShellProps) {
       latest = { id, x: m.clientX, y: m.clientY, zone: info.docks.includes(zone) ? zone : "float" };
       setDrag(latest);
     };
-    const up = () => {
+    const stop = (commit: boolean) => {
+      if (stopGrabRef.current === cancel) stopGrabRef.current = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
       setDrag(null);
+      if (!commit) return;
       if (latest.zone === "float") setLayout(moveTo(layout, id, "float", { x: latest.x - rect.left - offset.x, y: latest.y - rect.top - offset.y }));
       else if (latest.zone !== layout[id].dock) setLayout(moveTo(layout, id, latest.zone));
     };
+    const up = () => stop(true);
+    const cancel = () => stop(false);
+    stopGrabRef.current?.();
+    stopGrabRef.current = cancel;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
   };
 
   const frame = (id: PanelId) => {

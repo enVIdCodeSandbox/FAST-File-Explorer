@@ -40,8 +40,12 @@ async function flush() {
           return;
         }
         const n = (asked.get(path) ?? 0) + 1;
-        asked.set(path, n);
-        if (n < TRIES) setTimeout(() => request(path, sig), RETRY_MS);
+        if (n < TRIES) {
+          asked.set(path, n);
+          setTimeout(() => request(path, sig), RETRY_MS);
+        } else {
+          asked.delete(path);
+        }
       });
     }
   } finally {

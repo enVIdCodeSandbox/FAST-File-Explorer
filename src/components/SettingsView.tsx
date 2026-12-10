@@ -401,6 +401,8 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
   const close = () => (detached ? void getCurrentWindow().close() : useStore.setState({ settingsOpen: false }));
 
   // Drag the panel by its title. Where it was left is kept for next time.
+  const stopDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDragRef.current?.(), []);
   const startDrag = (e: React.PointerEvent) => {
     if (detached || e.button !== 0 || !panel.current) return;
     const start = { px: e.clientX, py: e.clientY, x: pos.x, y: pos.y };
@@ -409,11 +411,18 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
     const move = (ev: PointerEvent) =>
       useStore.setState({ settingsPos: clampOffset(start.x + (ev.clientX - start.px) / z, start.y + (ev.clientY - start.py) / z, box.width / z, box.height / z, z) });
     const up = () => {
+      if (stopDragRef.current === up) stopDragRef.current = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", up);
     };
+    stopDragRef.current?.();
+    stopDragRef.current = up;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
     e.preventDefault();
   };
   const detach = () => {
