@@ -162,13 +162,19 @@ mod imp {
     }
 
     fn percent_decode(s: &str) -> String {
+        let hex = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        };
         let b = s.as_bytes();
         let mut out = Vec::with_capacity(b.len());
         let mut i = 0;
         while i < b.len() {
             if b[i] == b'%' && i + 2 < b.len() {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    out.push(v);
+                if let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                    out.push((hi << 4) | lo);
                     i += 3;
                     continue;
                 }
@@ -177,6 +183,18 @@ mod imp {
             i += 1;
         }
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[cfg(test)]
+    mod dnd_tests {
+        use super::percent_decode;
+
+        #[test]
+        fn percent_decode_handles_stray_percent_before_multibyte_utf8() {
+            assert_eq!(percent_decode("%C3%A9"), "é");
+            assert_eq!(percent_decode("foo%🦀bar"), "foo%🦀bar");
+            assert_eq!(percent_decode("%ZZ%20ok"), "%ZZ ok");
+        }
     }
 
     /// The path the drag library will hand to the shell: it makes every path absolute and "real" first, which
@@ -211,32 +229,77 @@ mod imp {
         true
     }
 
+    static DRAG_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    struct DragGuard;
+    impl DragGuard {
+        fn try_acquire() -> Option<Self> {
+            use std::sync::atomic::Ordering;
+            DRAG_ACTIVE
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .ok()
+                .map(|_| Self)
+        }
+    }
+    impl Drop for DragGuard {
+        fn drop(&mut self) {
+            DRAG_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(windows)]
+    fn mouse_button_down() -> bool {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetAsyncKeyState(vkey: i32) -> i16;
+        }
+        unsafe { (GetAsyncKeyState(0x01) < 0) || (GetAsyncKeyState(0x02) < 0) }
+    }
+
     /// Windows, for items on a network location: offer the system only the list of paths. The system's own data
     /// object looks the items up (a folder's whole contents, over the network) on the window's thread, which froze the
     /// app for as long as the share took to answer. The program receiving the drop reads the files itself.
     #[cfg(windows)]
     pub fn drag_paths_only(window: &tauri::WebviewWindow, paths: Vec<String>) -> CmdResult<()> {
+        let Some(guard) = DragGuard::try_acquire() else {
+            return Ok(());
+        };
         let files: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).filter(|p| p.is_absolute()).collect();
         if files.is_empty() {
             return Err("Nothing to drag".into());
+        }
+        if !mouse_button_down() {
+            return Ok(());
         }
         fast_core::crashlog::note(&format!("drag out (list of paths only): {} item(s), first {}", files.len(), files[0].display()));
         fast_core::crashlog::flush();
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         window
             .run_on_main_thread(move || {
+                let _guard = guard;
+                if !mouse_button_down() {
+                    let _ = tx.send(Ok(()));
+                    return;
+                }
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || fast_core::netdrag::drag_paths(files).map(|_| ())));
                 let _ = tx.send(outcome.unwrap_or_else(|_| Err("The system could not start the drag".to_string())));
             })
             .map_err(|e| e.to_string())?;
-        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(Ok(()))
+        rx.recv().unwrap_or(Ok(()))
     }
 
     pub fn drag_out(window: &tauri::WebviewWindow, paths: Vec<String>) -> CmdResult<()> {
+        let Some(guard) = DragGuard::try_acquire() else {
+            return Ok(());
+        };
         use std::path::PathBuf;
         let files: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute() && p.exists()).collect();
         if files.is_empty() {
             return Err("Nothing to drag".into());
+        }
+        #[cfg(windows)]
+        if !mouse_button_down() {
+            return Ok(());
         }
         fast_core::crashlog::note(&format!("drag out: {} item(s), first {}", files.len(), files[0].display()));
         #[cfg(windows)]
@@ -257,6 +320,12 @@ mod imp {
         let win = window.clone();
         window
             .run_on_main_thread(move || {
+                let _guard = guard;
+                #[cfg(windows)]
+                if !mouse_button_down() {
+                    let _ = tx.send(Ok(()));
+                    return;
+                }
                 // A panic here would take the whole window down; report it as an error instead.
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                     #[cfg(target_os = "macos")]
@@ -280,7 +349,7 @@ mod imp {
                 let _ = tx.send(outcome.unwrap_or_else(|_| Err("The system could not start the drag for this file".to_string())));
             })
             .map_err(|e| e.to_string())?;
-        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(Ok(()))
+        rx.recv().unwrap_or(Ok(()))
     }
 
     #[cfg(target_os = "macos")]
@@ -336,7 +405,10 @@ mod imp {
                     _operation: NSDragOperation,
                 ) {
                     ACTIVE_SOURCE.with(|slot| {
-                        *slot.borrow_mut() = None;
+                        let mut slot = slot.borrow_mut();
+                        if slot.as_ref().is_some_and(|cur| std::ptr::eq(&**cur, self)) {
+                            *slot = None;
+                        }
                     });
                 }
             }
@@ -515,9 +587,13 @@ pub async fn drag_out(window: tauri::WebviewWindow, state: State<'_, Shared>, pa
     let _ = &state;
     #[cfg(windows)]
     if paths.iter().any(|p| network::is_network(std::path::Path::new(p))) && !state.settings.read().advanced.get("drag.network").and_then(|v| v.as_str()).is_some_and(|m| m != "direct") {
-        return imp::drag_paths_only(&window, paths);
+        return tauri::async_runtime::spawn_blocking(move || imp::drag_paths_only(&window, paths))
+            .await
+            .map_err(|e| e.to_string())?;
     }
-    imp::drag_out(&window, paths)
+    tauri::async_runtime::spawn_blocking(move || imp::drag_out(&window, paths))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Files on a network location, and copying them to this computer for a drag.
