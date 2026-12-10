@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDoublePressTracker } from "./doublePress";
+import { createDoublePressTracker, resolveFolderOpenClicks } from "./doublePress";
 
 const plain = (detail: number) => ({ button: 0, ctrlKey: false, shiftKey: false, metaKey: false, detail });
 
@@ -36,5 +36,26 @@ describe("createDoublePressTracker", () => {
     expect(dp.onMouseDown({ button: 2, ctrlKey: false, shiftKey: false, metaKey: false, detail: 2 }, "dir\0A", 180)).toBe(false);
     // Synthetic dblclick (without prior mouse-down press) still activates once.
     expect(dp.shouldRunDoubleClick("dir\0A", 200)).toBe(true);
+  });
+
+  it("supports 3-click activation when requiredClicks is 3", () => {
+    const dp = createDoublePressTracker();
+    expect(dp.onMouseDown(plain(1), "dir\0Triple", 3, 100)).toBe(false);
+    expect(dp.onMouseDown(plain(2), "dir\0Triple", 3, 220)).toBe(false);
+    expect(dp.onMouseDown(plain(3), "dir\0Triple", 3, 340)).toBe(true);
+
+    // Switching rows resets the 3-click streak.
+    expect(dp.onMouseDown(plain(1), "dir\0A", 3, 500)).toBe(false);
+    expect(dp.onMouseDown(plain(2), "dir\0A", 3, 600)).toBe(false);
+    expect(dp.onMouseDown(plain(3), "dir\0B", 3, 700)).toBe(false);
+  });
+
+  it("resolves folder open click counts with explicit 1/2/3 override and legacy fallback", () => {
+    expect(resolveFolderOpenClicks("2", false, false, false)).toBe(2);
+    expect(resolveFolderOpenClicks("1", false, false, true)).toBe(1);
+    expect(resolveFolderOpenClicks("3", false, false, true)).toBe(3);
+    expect(resolveFolderOpenClicks("2", true, false, false)).toBe(1);
+    expect(resolveFolderOpenClicks("2", true, false, true)).toBe(2);
+    expect(resolveFolderOpenClicks("3", false, true, true)).toBe(1);
   });
 });
