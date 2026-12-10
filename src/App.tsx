@@ -455,9 +455,19 @@ function AppInner() {
 
   useEffect(() => {
     let pendingSeq: { combo: string; at: number } | null = null;
+    const isBrowserAccelerator = (e: KeyboardEvent) => {
+      if (/^F(?:[1-9]|1[0-2])$/.test(e.key)) return true;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
+      const k = e.key.toLowerCase();
+      if (e.shiftKey) return k === "i" || k === "j" || k === "g" || k === "c" || k === "r";
+      return k === "g" || k === "p" || k === "s" || k === "u" || k === "j" || k === "d" || k === "o" || k === "r" || k === "f";
+    };
+    const onCapture = (e: KeyboardEvent) => {
+      if (isBrowserAccelerator(e)) e.preventDefault();
+    };
     const onKey = (e: KeyboardEvent) => {
       const s = useStore.getState();
-      if (s.dialog) return;
+      if (s.dialog || document.querySelector('[role="dialog"]')) return;
       // While a shortcut is being recorded in Settings or the Command Palette, leave the keys alone.
       if ((e.target as HTMLElement | null)?.closest?.("[data-capture-key]")) return;
       const typing = !!(e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]");
@@ -527,6 +537,7 @@ function AppInner() {
       barWheelCarry = r.carry;
       if (r.steps) applyBarZoom(bar, r.steps);
     };
+    window.addEventListener("keydown", onCapture, true);
     window.addEventListener("keydown", onKey);
     window.addEventListener("pointermove", onPointer, { passive: true });
     window.addEventListener("pointerdown", onPointer, { passive: true });
@@ -536,6 +547,7 @@ function AppInner() {
     window.addEventListener("mouseup", onMouse, true);
     window.addEventListener("auxclick", stopNative, true);
     return () => {
+      window.removeEventListener("keydown", onCapture, true);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointermove", onPointer);
       window.removeEventListener("pointerdown", onPointer);

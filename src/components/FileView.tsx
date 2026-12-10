@@ -1464,7 +1464,10 @@ export function FileView({ path }: { path: string }) {
         virtualizer.scrollToIndex(Math.floor(i / columnsPerRow));
       }
     } else handled = false;
-    if (handled) e.preventDefault();
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
 
   const typeInto = (key: string) => {

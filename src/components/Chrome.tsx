@@ -800,12 +800,15 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (useStore.getState().dialog || document.querySelector('[role="dialog"]')) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("[data-capture-key], .term-body, .xterm")) return;
       const cmd = commandsFor(useStore.getState().settings, e).find((id) => commandById(id)?.scope === "nav") ?? null;
-      const typing = (e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]");
+      const typing = target?.closest?.("input, textarea, select, [contenteditable]");
       // Two copies can be on screen (header and path bar): each answers only for what it shows.
       const toAddress = cmd === "focusAddress" || cmd === "focusAddressAlt" || cmd === "focusAddressF4";
       if (toAddress) {
-        if (!has("address")) return;
+        if (!has("address") || (typing && e.key === "F4")) return;
       } else if (!has("nav") && !has("search")) return;
       const chordOn = adv<boolean>(useStore.getState().settings, "search.chord");
       const focusBox = (m: SearchMode | null) => {
@@ -832,8 +835,9 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
       }
       if (cmd === "focusSearch") focusBox("level");
       else if (cmd === "searchGlobal") focusBox("global");
-      else if (e.key === "F3") focusBox(null);
-      else if (toAddress) {
+      else if (e.key === "F3" && !e.ctrlKey && !e.metaKey && !e.altKey && !typing && !target?.closest?.(".file-scroller, .second-pane, .miller")) {
+        focusBox(null);
+      } else if (toAddress) {
         e.preventDefault();
         setEditing(true);
       } else if (cmd === "back" && !(typing && !e.altKey && !e.ctrlKey && !e.metaKey)) {
@@ -1069,6 +1073,9 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
             setBoxFocused(true);
           }}
           onKeyDown={(e) => {
+            if (/^F\d{1,2}$/.test(e.key) || ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "g")) {
+              e.preventDefault();
+            }
             if (e.key === "Escape") {
               setBoxFocused(false);
               if (loc.kind === "search" || query) leaveSearch();
