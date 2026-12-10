@@ -479,6 +479,8 @@ pub fn run() {
             commands::activity_export,
             commands::activity_note,
             commands::transfer_adjust,
+            commands::get_data_limits_status,
+            commands::reset_data_limit_window,
             update::update_check,
             update::update_status,
             update::update_download,

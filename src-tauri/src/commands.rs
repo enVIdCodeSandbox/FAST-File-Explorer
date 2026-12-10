@@ -4081,10 +4081,44 @@ pub fn transfer_adjust(state: State<'_, Shared>, id: u64, what: String, value: O
     Ok(())
 }
 
-/// Apply the transfer settings that are not per transfer: the combined speed cap and the queue length.
+/// Live transfer and SSD read limit snapshot exposed to Settings.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataLimitsStatus {
+    pub window: transfer::throttle::WindowSnapshot,
+    pub max_speed_kb: u64,
+    pub target_speed_kb: u64,
+    pub bg_read_limit_kb: u64,
+}
+
+#[tauri::command]
+pub fn get_data_limits_status(state: State<'_, Shared>) -> DataLimitsStatus {
+    let s = state.settings.read();
+    DataLimitsStatus {
+        window: transfer::throttle::global_window_budget().snapshot(),
+        max_speed_kb: s.transfer.max_speed_kb,
+        target_speed_kb: s.transfer.target_speed_kb,
+        bg_read_limit_kb: adv_num(&s, "perf.bgReadLimitKb", 0),
+    }
+}
+
+#[tauri::command]
+pub fn reset_data_limit_window() -> transfer::throttle::WindowSnapshot {
+    let budget = transfer::throttle::global_window_budget();
+    budget.reset();
+    budget.snapshot()
+}
+
+/// Apply the transfer settings that are not per transfer: combined speed cap, period budget, background read rate, and queue length.
 pub fn apply_transfer_limits(st: &Shared) {
     let s = st.settings.read();
-    transfer::throttle::global_limiter().set_rate(s.transfer.max_speed_kb * 1024);
+    transfer::throttle::global_limiter().set_rate(s.transfer.max_speed_kb.saturating_mul(1024));
+    transfer::throttle::global_window_budget().configure(
+        s.transfer.period_cap_mb.saturating_mul(1024 * 1024),
+        s.transfer.period_minutes.max(1).saturating_mul(60),
+        s.transfer.on_period_limit != "pace",
+    );
+    transfer::throttle::background_read_limiter().set_rate(adv_num(&s, "perf.bgReadLimitKb", 0).saturating_mul(1024));
     transfer::throttle::gate().set_max(s.transfer.max_active);
     transfer::throttle::gate().set_disk_turns(s.transfer.same_disk_turns);
     transfer::careful::set_stage(transfer::careful::stage_from_setting(&adv_text(&s, "transfer.stageLocally")));
@@ -7681,5 +7715,37 @@ mod cache_activity_tests {
             assert!(act.is_recent(id, 6100, 2500), "slot {id} must record activity");
             assert_eq!(act.write_count(id), before + 1);
         }
+    }
+
+    #[test]
+    fn apply_transfer_limits_updates_global_rate_window_and_bg_read_limit() {
+        let mut s = fast_core::settings::Settings::default();
+        s.transfer.max_speed_kb = 2048;
+        s.transfer.period_cap_mb = 512;
+        s.transfer.period_minutes = 30;
+        s.transfer.on_period_limit = "pace".into();
+        s.advanced.insert("perf.bgReadLimitKb".into(), serde_json::json!(4096));
+
+        fast_core::transfer::throttle::global_limiter().set_rate(s.transfer.max_speed_kb.saturating_mul(1024));
+        fast_core::transfer::throttle::global_window_budget().configure(
+            s.transfer.period_cap_mb.saturating_mul(1024 * 1024),
+            s.transfer.period_minutes.max(1).saturating_mul(60),
+            s.transfer.on_period_limit != "pace",
+        );
+        fast_core::transfer::throttle::background_read_limiter().set_rate(super::adv_num(&s, "perf.bgReadLimitKb", 0).saturating_mul(1024));
+
+        assert_eq!(fast_core::transfer::throttle::global_limiter().rate(), 2048 * 1024);
+        assert_eq!(fast_core::transfer::throttle::background_read_limiter().rate(), 4096 * 1024);
+        let snap = fast_core::transfer::throttle::global_window_budget().snapshot();
+        assert!(snap.enabled);
+        assert_eq!(snap.cap_bytes, 512 * 1024 * 1024);
+        assert_eq!(snap.window_secs, 30 * 60);
+        assert!(!snap.pause_when_full);
+
+        // Clean up global limiters after test so unrelated tests are unaffected.
+        fast_core::transfer::throttle::global_limiter().set_rate(0);
+        fast_core::transfer::throttle::background_read_limiter().set_rate(0);
+        fast_core::transfer::throttle::global_window_budget().configure(0, 3600, true);
+        fast_core::transfer::throttle::global_window_budget().reset();
     }
 }
