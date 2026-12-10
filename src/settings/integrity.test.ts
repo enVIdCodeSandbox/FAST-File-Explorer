@@ -49,5 +49,8 @@ describe("global settings and keyboard schema integrity", () => {
     expect(PERF_PRESETS[0].patch["advanced.perf.bgReadLimitKb"]).toBe(2048);
     expect(PERF_PRESETS.at(-1)!.patch["advanced.perf.bgReadLimitKb"]).toBe(0);
     expect(adv<number>(null, "perf.bgReadLimitKb")).toBe(0);
+
+    const sizeUnits = SETTINGS.find((s) => s.key === "advanced.files.sizeUnits");
+    expect(sizeUnits?.section).toBe("General");
   });
 });
