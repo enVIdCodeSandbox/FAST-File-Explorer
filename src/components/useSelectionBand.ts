@@ -4,7 +4,7 @@
 // when the pointer is near or past its top or bottom edge). Ctrl toggles what the box touches and
 // Shift adds it, both relative to what was chosen before the press; Escape puts that back.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type React from "react";
 import { adv } from "../settings/advanced";
 import { useStore } from "../store";
@@ -27,14 +27,35 @@ interface Options {
 }
 
 export function useSelectionBand(o: Options) {
-  const [band, setBand] = useState<{ l: number; t: number; w: number; h: number } | null>(null);
+  const [bandVisible, setBandVisible] = useState(false);
   const [bandClosing, setBandClosing] = useState(false);
+  const bandRef = useRef<HTMLDivElement | null>(null);
+  const rectRef = useRef<{ l: number; t: number; w: number; h: number } | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // The drag outlives renders, so it reads the latest layout and items from here.
   const live = useRef(o);
   live.current = o;
 
   useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  useLayoutEffect(() => {
+    if (!bandVisible) return;
+    const b = bandRef.current;
+    const r = rectRef.current;
+    if (!b || !r) return;
+    b.style.translate = `${r.l}px ${r.t}px`;
+    b.style.width = `${r.w}px`;
+    b.style.height = `${r.h}px`;
+  }, [bandVisible]);
+
+  const applyRect = (l: number, t: number, w: number, h: number) => {
+    rectRef.current = { l, t, w, h };
+    const b = bandRef.current;
+    if (!b) return;
+    b.style.translate = `${l}px ${t}px`;
+    b.style.width = `${w}px`;
+    b.style.height = `${h}px`;
+  };
 
   const startBand = (ev: React.MouseEvent) => {
     const el = o.scroller.current;
@@ -65,25 +86,43 @@ export function useSelectionBand(o: Options) {
       o.onClearAll?.();
       o.commit(new Set());
     }
+    const minStartY = o.geometry.details ? el.scrollTop + o.geometry.headerHeight : 0;
     const startX = (ev.clientX - rect.left) / z + el.scrollLeft;
-    const startY = (ev.clientY - rect.top) / z + el.scrollTop;
+    const startY = Math.max(minStartY, (ev.clientY - rect.top) / z + el.scrollTop);
     let pointer = { x: ev.clientX, y: ev.clientY };
     let moved = false;
+    let visible = false;
+    let dirty = false;
+    let lastL = -1;
+    let lastT = -1;
+    let lastR = -1;
+    let lastB = -1;
     let raf = 0;
     let shown = new Set<string>(ctrl || add ? before : []);
-    const clamp = (v: number, hi: number) => Math.max(0, Math.min(v, hi));
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, hi));
 
     const update = () => {
       const r0 = el.getBoundingClientRect();
-      const x = clamp((pointer.x - r0.left) / z + el.scrollLeft, Math.max(el.scrollWidth, el.clientWidth));
-      const y = clamp((pointer.y - r0.top) / z + el.scrollTop, Math.max(el.scrollHeight, el.clientHeight));
+      const g = live.current.geometry;
+      const minY = g.details ? el.scrollTop + g.headerHeight : 0;
+      const x = clamp((pointer.x - r0.left) / z + el.scrollLeft, 0, Math.max(el.scrollWidth, el.clientWidth));
+      const y = clamp((pointer.y - r0.top) / z + el.scrollTop, minY, Math.max(el.scrollHeight, el.clientHeight));
       const l = Math.min(startX, x), r = Math.max(startX, x), t = Math.min(startY, y), b = Math.max(startY, y);
       if (!moved && Math.hypot(pointer.x - ev.clientX, pointer.y - ev.clientY) < 4) return;
+      if (moved && l === lastL && t === lastT && r === lastR && b === lastB) return;
+      lastL = l;
+      lastT = t;
+      lastR = r;
+      lastB = b;
       moved = true;
-      clearTimeout(closeTimer.current);
-      setBandClosing(false);
-      setBand({ l, t, w: r - l, h: b - t });
-      const hits = touchedIndexes(live.current.geometry, l, t, r, b);
+      if (!visible) {
+        visible = true;
+        clearTimeout(closeTimer.current);
+        setBandClosing(false);
+        setBandVisible(true);
+      }
+      applyRect(l, t, r - l, b - t);
+      const hits = touchedIndexes(g, l, t, r, b);
       const keys = live.current.keys;
       const touched = new Set(hits.map((i) => keys[i]));
       let next: Set<string>;
@@ -114,33 +153,50 @@ export function useSelectionBand(o: Options) {
       const top = r0.top + live.current.geometry.headerHeight * z;
       const dy = (pointer.y < top + zone * z ? -(top + zone * z - pointer.y) : pointer.y > r0.bottom - zone * z ? pointer.y - (r0.bottom - zone * z) : 0) / z;
       const dx = (pointer.x < r0.left + zone * z ? -(r0.left + zone * z - pointer.x) : pointer.x > r0.right - zone * z ? pointer.x - (r0.right - zone * z) : 0) / z;
+      let scrolled = false;
       if (autoScroll && moved && (dy || dx)) {
+        const prevTop = el.scrollTop;
+        const prevLeft = el.scrollLeft;
         el.scrollTop += Math.sign(dy) * Math.min(fastest, 4 + Math.abs(dy) / 2);
         el.scrollLeft += Math.sign(dx) * Math.min(fastest, 4 + Math.abs(dx) / 2);
+        scrolled = el.scrollTop !== prevTop || el.scrollLeft !== prevLeft;
       }
-      update();
+      if (dirty || scrolled) {
+        dirty = false;
+        update();
+      }
       raf = requestAnimationFrame(tick);
     };
 
     const move = (m: MouseEvent) => {
       pointer = { x: m.clientX, y: m.clientY };
-      update();
+      dirty = true;
+    };
+    const onScroll = () => {
+      dirty = true;
     };
     const stop = (restore: boolean) => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       window.removeEventListener("keydown", key, true);
+      el.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(raf);
+      if (!restore && dirty) {
+        dirty = false;
+        update();
+      }
       if (moved) {
         setBandClosing(true);
         clearTimeout(closeTimer.current);
         closeTimer.current = setTimeout(() => {
-          setBand(null);
+          setBandVisible(false);
           setBandClosing(false);
+          rectRef.current = null;
         }, 52);
       } else {
         setBandClosing(false);
-        setBand(null);
+        setBandVisible(false);
+        rectRef.current = null;
       }
       if (restore) live.current.commit(before);
     };
@@ -155,8 +211,9 @@ export function useSelectionBand(o: Options) {
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
     window.addEventListener("keydown", key, true);
+    el.addEventListener("scroll", onScroll, { passive: true });
     raf = requestAnimationFrame(tick);
   };
 
-  return { band, bandClosing, startBand };
+  return { bandVisible, bandClosing, bandRef, startBand };
 }

@@ -692,10 +692,11 @@ export function FileView({ path }: { path: string }) {
     });
   }, [globalSelection, path]);
 
+  const bandActiveRef = useRef(false);
   useEffect(() => {
     const sync = () =>
       setSelection(continuousSelect ? getAllSelectedPaths(joinPath) : [...selected].map((n) => joinPath(path, n)));
-    if (selected.size > 64) {
+    if (bandActiveRef.current || selected.size > 64) {
       startTransition(sync);
     } else {
       sync();
@@ -1273,7 +1274,7 @@ export function FileView({ path }: { path: string }) {
   };
 
   // ---- Selection box (see useSelectionBand) ---------------------------------------
-  const { band, bandClosing, startBand } = useSelectionBand({
+  const { bandVisible, bandClosing, bandRef, startBand } = useSelectionBand({
     scroller,
     geometry: { count: entries.length, details, rowHeight, headerHeight, rowsWidth, columnsPerRow, tileW, tileH },
     keys: useMemo(() => entries.map((e) => e.name), [entries]),
@@ -1286,6 +1287,7 @@ export function FileView({ path }: { path: string }) {
       anchor.current = i;
     },
   });
+  bandActiveRef.current = bandVisible;
 
   /** Set when a plain press landed on an already-selected item (narrows in standard mode, untoggles in continuous mode on release). */
   const collapseOnClick = useRef<number | null>(null);
@@ -2028,7 +2030,7 @@ export function FileView({ path }: { path: string }) {
           <div
             ref={headerRef}
             className="file-header"
-            style={{ width: rowsWidth + 14 }}
+            style={{ width: rowsWidth + 14, minWidth: "100%" }}
             onMouseDown={(e) => e.stopPropagation()}
             onContextMenu={(ev) => {
               ev.preventDefault();
@@ -2159,7 +2161,7 @@ export function FileView({ path }: { path: string }) {
                 ))}
           </div>
         )}
-        {band && <div className="select-band" data-closing={bandClosing || undefined} style={{ left: band.l, top: band.t, width: band.w, height: band.h }} />}
+        {bandVisible && <div ref={bandRef} className="select-band" data-closing={bandClosing || undefined} />}
       </div>
       {mobile && selecting && (
         <>

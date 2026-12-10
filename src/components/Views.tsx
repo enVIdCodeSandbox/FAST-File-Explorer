@@ -669,7 +669,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
   });
 
   // Drag over empty space to select what the box touches (see useSelectionBand).
-  const { band, startBand } = useSelectionBand({
+  const { bandVisible, bandClosing, bandRef, startBand } = useSelectionBand({
     scroller,
     geometry: { count: hits.length, details: true, rowHeight, headerHeight: ultraCompact ? 24 : 28, rowsWidth: 1e9, columnsPerRow: 1, tileW: 0, tileH: 0 },
     keys: useMemo(() => hits.map((h) => h.path), [hits]),
@@ -1074,7 +1074,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
             </div>
           </>
         )}
-        {band && <div className="select-band" style={{ left: band.l, top: band.t, width: band.w, height: band.h }} />}
+        {bandVisible && <div ref={bandRef} className="select-band" data-closing={bandClosing || undefined} />}
       </div>
       {selected.size > 0 && (
         <div className="search-selection">
