@@ -346,25 +346,33 @@ export function MillerColumns({ path }: { path: string }) {
   const onKeyDown = async (ev: React.KeyboardEvent) => {
     const here = cols[focusCol];
     if (!here) return;
-    const list = (await api.listDir(here).catch(() => null))?.entries.filter((x) => useStore.getState().settings?.general.showHidden || !x.isHidden).sort(byName) ?? [];
-    const i = list.findIndex((x) => x.name === chosen[here]);
     const cmds = commandsFor(useStore.getState().settings, ev.nativeEvent);
     const is = (id: string) => cmds.includes(id);
-    if (is("cursorDown") && list.length) pick(focusCol, list[Math.min(list.length - 1, i + 1)]);
-    else if (is("cursorUp") && list.length) pick(focusCol, list[Math.max(0, i - 1)]);
-    else if (is("cursorRight")) {
+    if (!["cursorDown", "cursorUp", "cursorRight", "cursorLeft", "open", "view"].some(is)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (is("cursorLeft")) {
+      if (focusCol > 0) setFocusCol(focusCol - 1);
+      return;
+    }
+    if (is("cursorRight")) {
       const next = cols[focusCol + 1];
       if (next) {
         setFocusCol(focusCol + 1);
         const first = (await api.listDir(next).catch(() => null))?.entries.filter((x) => useStore.getState().settings?.general.showHidden || !x.isHidden).sort(byName)[0];
         if (first && !chosen[next]) pick(focusCol + 1, first);
       }
-    } else if (is("cursorLeft") && focusCol > 0) setFocusCol(focusCol - 1);
+      return;
+    }
+    if (is("view")) {
+      if (file) useStore.getState().openViewer(joinPath(here, file.name), { siblings: [joinPath(here, file.name)] });
+      return;
+    }
+    const list = (await api.listDir(here).catch(() => null))?.entries.filter((x) => useStore.getState().settings?.general.showHidden || !x.isHidden).sort(byName) ?? [];
+    const i = list.findIndex((x) => x.name === chosen[here]);
+    if (is("cursorDown") && list.length) pick(focusCol, list[Math.min(list.length - 1, i + 1)]);
+    else if (is("cursorUp") && list.length) pick(focusCol, list[Math.max(0, i - 1)]);
     else if (is("open") && list[i]) open(focusCol, list[i]);
-    else if (is("view") && file) useStore.getState().openViewer(joinPath(here, file.name), { siblings: [joinPath(here, file.name)] });
-    else return;
-    ev.preventDefault();
-    ev.stopPropagation();
   };
 
   const filePath = file ? joinPath(cols[Math.min(cols.length - 1, focusCol)], file.name) : null;

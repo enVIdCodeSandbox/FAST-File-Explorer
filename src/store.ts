@@ -1053,14 +1053,14 @@ export const useStore = create<State>((set, get) => ({
   },
 
   detachTab: async (id, x, y) => {
-    const { tabs } = get();
-    const tab = tabs.find((t) => t.id === id);
+    const initial = get().tabs;
+    const tab = initial.find((t) => t.id === id);
     if (!tab) return;
     try {
       // Dropped on another window's tab bar: it moves there, like in a browser.
       // A window left with no tabs closes itself.
-      if (x !== undefined && y !== undefined && (await api.dropTab(tab.location, x, y, tabs.length < 2))) {
-        if (tabs.length > 1) {
+      if (x !== undefined && y !== undefined && (await api.dropTab(tab.location, x, y, initial.length < 2))) {
+        if (get().tabs.length > 1) {
           // It moved to another window; it was not closed.
           skipRemembering = true;
           get().closeTab(id);
@@ -1068,11 +1068,13 @@ export const useStore = create<State>((set, get) => ({
         }
         return;
       }
-      if (tabs.length < 2) return;
+      if (get().tabs.length < 2) return;
       await api.openWindow(tab.location, x, y);
-      skipRemembering = true;
-      get().closeTab(id);
-      skipRemembering = false;
+      if (get().tabs.length > 1) {
+        skipRemembering = true;
+        get().closeTab(id);
+        skipRemembering = false;
+      }
     } catch (e) {
       get().showToast(String(e));
     }
