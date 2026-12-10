@@ -1709,19 +1709,44 @@ pub fn sweep_staging(root: &std::path::Path, prefix: &str, older_than: Option<st
 /// The previous staging is removed.
 #[tauri::command]
 pub async fn archive_stage(state: State<'_, Shared>, sources: Vec<String>) -> CmdResult<Vec<String>> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
     let st = state.inner().clone();
     blocking(move || {
         let root = st.paths.remote_tmp.clone();
         sweep_staging(&root, "clip-", Some(std::time::Duration::from_secs(6 * 3600)));
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let stage = root.join(format!("clip-{stamp}"));
-        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stage = root.join(format!("clip-{stamp}-{seq}"));
+        let cancel = AtomicBool::new(false);
         let mut out = Vec::new();
         for (i, s) in sources.iter().enumerate() {
             let l = archive_loc(&st, s)?;
+            let inner = l.inner.trim_end_matches('/');
+            if inner.is_empty() {
+                return Err("Cannot drag out an entire archive root without selecting items.".into());
+            }
             let into = stage.join(i.to_string());
-            fast_core::browse::extract_items(&l.archive, &[l.inner.clone()], &into, &cancel, &mut |_, _, _| {}).map_err(err)?;
-            out.push(into.join(l.inner.rsplit('/').next().unwrap_or("")).to_string_lossy().into_owned());
+            fast_core::browse::extract_items(&l.archive, &[inner.to_string()], &into, &cancel, &mut |_, _, _| {}).map_err(err)?;
+            let leaf = inner.rsplit('/').next().unwrap_or("");
+            let expected = into.join(leaf);
+            let staged = if expected.exists() {
+                expected
+            } else {
+                // If extraction sanitized the entry name, pick the single extracted top-level entry.
+                std::fs::read_dir(&into)
+                    .ok()
+                    .and_then(|mut it| it.next())
+                    .and_then(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.exists())
+                    .ok_or_else(|| format!("Staged archive item not found for {inner}"))?
+            };
+            out.push(staged.to_string_lossy().into_owned());
         }
         Ok(out)
     })
