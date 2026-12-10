@@ -3747,11 +3747,14 @@ pub async fn archive_start(app: AppHandle, state: State<'_, Shared>, action: Str
     if action != "compress" && action != "extract" {
         return Err(format!("unknown archive action {action}"));
     }
+    if paths.is_empty() {
+        return Err(if action == "compress" { "Nothing to compress." } else { "Nothing to extract." }.into());
+    }
     let st = state.inner().clone();
     let id = st.next_id.fetch_add(1, Ordering::Relaxed);
     let cancel = Arc::new(AtomicBool::new(false));
     st.deletes.lock().insert(id, cancel.clone());
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name(format!("archive-{id}"))
         .spawn(move || {
             let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
@@ -3838,7 +3841,10 @@ pub async fn archive_start(app: AppHandle, state: State<'_, Shared>, action: Str
             }
             fs_changed(&app, &st, touched);
         })
-        .map_err(err)?;
+    {
+        state.deletes.lock().remove(&id);
+        return Err(err(e));
+    }
     Ok(id)
 }
 
@@ -4052,11 +4058,18 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
         handle.set_speed_limit(s.transfer.target_speed_kb * 1024);
         handle.set_time_limit(s.transfer.max_minutes * 60, s.transfer.on_time_limit == "stop");
     }
-    let mut transfers = st.transfers.lock();
-    transfers.insert(id, handle.clone());
-    // A tiny job can finish before the handle is stored; do not leak it.
-    if handle.is_finished() {
-        transfers.remove(&id);
+    let finished = {
+        let mut transfers = st.transfers.lock();
+        transfers.insert(id, handle.clone());
+        // A tiny job can finish before the handle is stored; do not leak it.
+        if handle.is_finished() {
+            transfers.remove(&id);
+            true
+        } else {
+            false
+        }
+    };
+    if finished {
         release_job(&st, id);
     }
     Ok(id)
@@ -4295,7 +4308,7 @@ pub async fn delete_start(
     let cancel = Arc::new(AtomicBool::new(false));
     st.deletes.lock().insert(id, cancel.clone());
     let threads = st.budget.read().io_threads;
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name(format!("delete-{id}"))
         .spawn(move || {
             let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
@@ -4317,7 +4330,10 @@ pub async fn delete_start(
             invalidate_subtrees(&st, &paths);
             fs_changed(&app, &st, ops::parents(&paths));
         })
-        .map_err(err)?;
+    {
+        state.deletes.lock().remove(&id);
+        return Err(err(e));
+    }
     Ok(id)
 }
 

@@ -245,10 +245,14 @@ impl Hub {
         self.emit_changed();
         let hub = self.clone();
         let reason = reason.to_string();
-        std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name(format!("task-{id}"))
             .spawn(move || hub.execute(task, reason, elevated, cancel, slept))
-            .map_err(|e| e.to_string())?;
+        {
+            self.running.lock().remove(id);
+            self.emit_changed();
+            return Err(e.to_string());
+        }
         Ok(())
     }
 

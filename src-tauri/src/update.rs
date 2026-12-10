@@ -578,30 +578,35 @@ fn start_download(app: &AppHandle, st: &Shared, latest: Latest) -> CmdResult<u64
     st.deletes.lock().insert(id, cancel.clone());
     let job = Job { app: app.clone(), id, started: Instant::now(), cancel, name: "FAST File Explorer update".into() };
     job.emit(DeletePhase::Scanning, 0, latest.size, "Starting", None);
-    let st: Shared = app.state::<Shared>().inner().clone();
-    std::thread::Builder::new()
+    let st_spawn = app.state::<Shared>().inner().clone();
+    if let Err(e) = std::thread::Builder::new()
         .name("update-download".into())
         .spawn({
             let app = app.clone();
             move || {
-                match download_and_unpack(&job, &st, &latest) {
+                match download_and_unpack(&job, &st_spawn, &latest) {
                     Ok(ready) => {
-                        remember(&st, |m| m.ready = Some(ready));
+                        remember(&st_spawn, |m| m.ready = Some(ready));
                         job.emit(DeletePhase::Done, latest.size, latest.size, "", None);
-                        let _ = app.emit("update-ready", info(&st, "available", Some(latest), String::new()));
+                        let _ = app.emit("update-ready", info(&st_spawn, "available", Some(latest), String::new()));
                     }
                     Err(e) if e == "cancelled" => job.emit(DeletePhase::Cancelled, 0, 0, "", None),
                     Err(e) => {
-                        let _ = std::fs::remove_dir_all(st.paths.update_dir.join(latest.key()));
+                        let _ = std::fs::remove_dir_all(st_spawn.paths.update_dir.join(latest.key()));
                         job.emit(DeletePhase::Failed, 0, 0, "", Some(&e));
                     }
                 }
-                st.deletes.lock().remove(&job.id);
-                crate::commands::release_job(&st, job.id);
+                st_spawn.deletes.lock().remove(&job.id);
+                crate::commands::release_job(&st_spawn, job.id);
                 BUSY.store(false, Ordering::SeqCst);
             }
         })
-        .map_err(|e| e.to_string())?;
+    {
+        st.deletes.lock().remove(&id);
+        crate::commands::release_job(&st, id);
+        BUSY.store(false, Ordering::SeqCst);
+        return Err(e.to_string());
+    }
     Ok(id)
 }
 

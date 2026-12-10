@@ -250,7 +250,12 @@ fn ssh_spawn(app: &AppHandle, st: &Shared, cwd: &str, cols: u16, rows: u16, titl
             return Err(e.to_string());
         }
     };
-    entry.lock().term = Some(term);
+    {
+        let mut s = entry.lock();
+        if s.info.alive {
+            s.term = Some(term);
+        }
+    }
     let _ = app.emit("term-sessions", ());
     Ok(sid)
 }
@@ -272,7 +277,7 @@ pub async fn term_list(app: AppHandle, state: State<'_, Shared>) -> CmdResult<Ve
 pub async fn term_spawn(app: AppHandle, state: State<'_, Shared>, cwd: String, cols: u16, rows: u16, title: Option<String>, elevated: bool) -> CmdResult<String> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if cwd.len() >= 6 && cwd[..6].eq_ignore_ascii_case("ssh://") {
+        if cwd.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("ssh://")) {
             return ssh_spawn(&app, &st, &cwd, cols, rows, title);
         }
         let configured = st.settings.read().advanced.get("terminal.shell").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
