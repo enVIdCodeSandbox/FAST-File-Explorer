@@ -180,6 +180,20 @@ pub fn report(kind: &str, message: &str, location: Option<&str>) -> Option<PathB
     write_report(&dir, &text)
 }
 
+/// Non-blocking variant for crash/exception handlers: never waits on `STATE` if the crashing thread holds it.
+#[cfg(windows)]
+fn report_unlocked(kind: &str, message: &str, location: Option<&str>) -> Option<PathBuf> {
+    if let Some(s) = STATE.get().and_then(|m| m.try_lock()) {
+        let (dir, trail, ctx, started, version, webview) = (s.dir.clone(), s.trail.iter().cloned().collect::<Vec<_>>(), s.context.clone(), s.started, s.version.clone(), s.webview.clone());
+        drop(s);
+        let text = build(kind, message, location, started, &version, &webview, &ctx, trail);
+        return write_report(&dir, &text);
+    }
+    let dir = DIR.get()?;
+    let text = build(kind, message, location, now_ms() as u64, "unknown", "unknown", "", Vec::new());
+    write_report(dir, &text)
+}
+
 /// Makes panics write a report (and still print as usual).
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
@@ -511,7 +525,7 @@ mod win {
         let n = GetModuleFileNameW(h, buf.as_mut_ptr(), 260) as usize;
         let path = String::from_utf16_lossy(&buf[..n.min(260)]);
         let name = path.rsplit('\\').next().unwrap_or("?");
-        format!("{name}+0x{:X}", addr as usize - h as usize)
+        format!("{name}+0x{:X}", (addr as usize).saturating_sub(h as usize))
     }
 
     pub unsafe fn describe(p: *const Pointers) -> (u32, String) {
@@ -556,7 +570,7 @@ pub fn install_native_handler() {
     unsafe extern "system" fn last_chance(p: *const Pointers) -> i32 {
         let (code, what) = describe(p);
         note_unlocked(&format!("NATIVE CRASH: {what}"));
-        report("Native crash", &format!("{what}\nThe program failed inside the system or a library (not in Rust code that can be caught). The last events below show what it was doing."), None);
+        report_unlocked("Native crash", &format!("{what}\nThe program failed inside the system or a library (not in Rust code that can be caught). The last events below show what it was doing."), None);
         if let Some(d) = DIR.get() {
             let _ = std::fs::remove_file(d.join("running.marker"));
         }
