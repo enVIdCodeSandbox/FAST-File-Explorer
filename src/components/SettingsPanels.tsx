@@ -263,7 +263,7 @@ export function LayoutEditor() {
   const chips = (d: Dock) =>
     panelsAt(layout, d).map((id) => (
       <span key={id} className="layout-chip">
-        {PANELS.find((p) => p.id === id)!.label}
+        {PANELS.find((p) => p.id === id)?.label ?? id}
       </span>
     ));
   return (
@@ -289,8 +289,8 @@ export function LayoutEditor() {
         <div className="ld-bottom">{chips("bottom")}</div>
       </div>
       <p className="muted">
-        Pop-out: {panelsAt(layout, "popout").map((id) => PANELS.find((p) => p.id === id)!.label).join(", ") || "none"} · Hidden:{" "}
-        {panelsAt(layout, "hidden").map((id) => PANELS.find((p) => p.id === id)!.label).join(", ") || "none"}
+        Pop-out: {panelsAt(layout, "popout").map((id) => PANELS.find((p) => p.id === id)?.label ?? id).join(", ") || "none"} · Hidden:{" "}
+        {panelsAt(layout, "hidden").map((id) => PANELS.find((p) => p.id === id)?.label ?? id).join(", ") || "none"}
       </p>
 
       <table className="layout-table">
@@ -1193,7 +1193,7 @@ export function StoragePanel() {
       showToast(String(e));
       return "";
     }));
-    if (text) await navigator.clipboard.writeText(text).then(() => showToast("Crash report copied. Paste it where you need it."));
+    if (text) await navigator.clipboard.writeText(text).then(() => showToast("Crash report copied. Paste it where you need it."), (e) => showToast(String(e)));
   };
   const openCrashFolderInApp = async () => {
     try {
@@ -1980,7 +1980,7 @@ export function MaintenancePanel() {
   return (
     <div className="maintenance">
       <div className="button-row">
-        <button className="secondary" onClick={() => void navigator.clipboard.writeText(JSON.stringify(settings, null, 2)).then(() => showToast("Settings copied."))}>
+        <button className="secondary" onClick={() => void navigator.clipboard.writeText(JSON.stringify(settings, null, 2)).then(() => showToast("Settings copied."), (e) => showToast(String(e)))}>
           Copy all settings
         </button>
         <button className="secondary" onClick={() => setRaw(raw == null ? JSON.stringify(settings, null, 2) : null)}>

@@ -1285,15 +1285,15 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
   const share = (e: React.MouseEvent) =>
     below(e, [
       { id: "shareLink", label: "Temporary download link…", icon: "share", run: () => useStore.setState({ shareFor: selection }) },
-      { id: "copyPath", label: "Copy as path", icon: "copy", separatorBefore: true, run: () => void navigator.clipboard.writeText(selection.join("\n")).then(() => showToast("Path copied.")) },
-      { id: "copyName", label: "Copy name", run: () => void navigator.clipboard.writeText(selection.map(baseName).join("\n")).then(() => showToast("Name copied.")) },
+      { id: "copyPath", label: "Copy as path", icon: "copy", separatorBefore: true, run: () => void navigator.clipboard.writeText(selection.join("\n")).then(() => showToast("Path copied."), (e) => showToast(String(e))) },
+      { id: "copyName", label: "Copy name", run: () => void navigator.clipboard.writeText(selection.map(baseName).join("\n")).then(() => showToast("Name copied."), (e) => showToast(String(e))) },
       {
         id: "copyLink",
         label: "Copy file link",
         run: () =>
           void navigator.clipboard
             .writeText(selection.map((p) => `file:///${p.replace(/\\/g, "/").replace(/^\//, "")}`.replace(/ /g, "%20")).join("\n"))
-            .then(() => showToast("Link copied.")),
+            .then(() => showToast("Link copied."), (e) => showToast(String(e))),
       },
     ]);
 
@@ -1340,7 +1340,7 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
     const pinTarget = singleSel ?? folder;
     const pinned = !!pinTarget && pins.some((p) => p.path === pinTarget);
     const copyPathsText = (paths: string[], msg: string) =>
-      void navigator.clipboard.writeText(paths.join("\n")).then(() => showToast(msg));
+      void navigator.clipboard.writeText(paths.join("\n")).then(() => showToast(msg), (e) => showToast(String(e)));
     const ribbonBtn = (id: string, label: string, icon: string, run: (e: React.MouseEvent) => void, opts?: { disabled?: boolean; caret?: boolean; on?: boolean; keyId?: string; hint?: string; title?: string }) => (
       <button
         key={id}
@@ -1872,17 +1872,31 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
     const startX = e.clientX;
     const startW = collapsed ? COLLAPSED_WIDTH : appearance.sidebarWidth;
     const target = e.currentTarget;
-    target.setPointerCapture(e.pointerId);
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore synthetic targets */
+    }
     document.documentElement.setAttribute("data-resizing", "");
     let latest = startW;
+    let done = false;
     const move = (ev: PointerEvent) => {
       latest = startW + (ev.clientX - startX) / leftScale;
       setDragWidth(Math.max(COLLAPSED_WIDTH, Math.min(MAX_WIDTH, latest)));
     };
     const up = () => {
+      if (done) return;
+      done = true;
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);
+      target.removeEventListener("lostpointercapture", up);
+      window.removeEventListener("blur", up);
+      try {
+        if (target.hasPointerCapture?.(e.pointerId)) target.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
       document.documentElement.removeAttribute("data-resizing");
       setDragWidth(null);
       // Dragged nearly shut: fold down to icons. Otherwise remember the width.
@@ -1892,6 +1906,8 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
     target.addEventListener("pointermove", move as EventListener);
     target.addEventListener("pointerup", up);
     target.addEventListener("pointercancel", up);
+    target.addEventListener("lostpointercapture", up);
+    window.addEventListener("blur", up);
   };
 
   const item = (

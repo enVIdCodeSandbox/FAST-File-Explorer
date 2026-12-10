@@ -339,73 +339,76 @@ export function FileView({ path }: { path: string }) {
     const notice = createNotice(show);
     void (async () => {
       if (ticket !== undefined) {
-        // Listen before asking, so the first batch cannot be missed.
-        let seen: FileEntry[] = [];
-        const un = await on("dir-chunk", (c) => {
-          if (!alive || c.ticket !== ticket) return;
-          if (c.restart) {
-            seen = [...c.entries];
-          } else if (c.entries.length > 0) {
-            seen.push(...c.entries);
-          }
-          const fromSystem = c.total > 0;
-          const total = fromSystem ? c.total : visit && visit.count > c.done ? visit.count : 0;
-          let foldersDone = 0;
-          let filesDone = 0;
-          for (const e of seen) {
-            if (e.isDir) foldersDone++;
-            else filesDone++;
-          }
-          if (c.entries.length === 0) {
-            if (!over && total > 0) {
+        try {
+          // Listen before asking, so the first batch cannot be missed.
+          let seen: FileEntry[] = [];
+          const un = await on("dir-chunk", (c) => {
+            if (!alive || c.ticket !== ticket) return;
+            if (c.restart) {
+              seen = [...c.entries];
+            } else if (c.entries.length > 0) {
+              seen.push(...c.entries);
+            }
+            const fromSystem = c.total > 0;
+            const total = fromSystem ? c.total : visit && visit.count > c.done ? visit.count : 0;
+            let foldersDone = 0;
+            let filesDone = 0;
+            for (const e of seen) {
+              if (e.isDir) foldersDone++;
+              else filesDone++;
+            }
+            if (c.entries.length === 0) {
+              if (!over && total > 0) {
+                setLoading(true);
+                useStore.setState({
+                  loadingDir: {
+                    path,
+                    done: c.done,
+                    foldersDone,
+                    filesDone,
+                    total,
+                    totalFrom: fromSystem ? "system" : "last-visit",
+                    lastMs: visit?.ms,
+                    startedAt,
+                  },
+                });
+              }
+              return;
+            }
+            // Batches are drawn at a steady pace, the latest one standing for those skipped, so a fast device cannot
+            // keep a slow computer busy redrawing.
+            pacer.push(() => {
+              if (!alive || over) return;
+              const t = performance.now();
+              let fCount = 0;
+              let fileCount = 0;
+              for (const e of seen) {
+                if (e.isDir) fCount++;
+                else fileCount++;
+              }
+              partialStreamRef.current = true;
+              setListing({ path, parent: parentPath(path), entries: [...seen], cached: false });
               setLoading(true);
               useStore.setState({
                 loadingDir: {
                   path,
                   done: c.done,
-                  foldersDone,
-                  filesDone,
+                  foldersDone: fCount,
+                  filesDone: fileCount,
                   total,
-                  totalFrom: fromSystem ? "system" : "last-visit",
+                  totalFrom: total ? (fromSystem ? "system" : "last-visit") : undefined,
                   lastMs: visit?.ms,
                   startedAt,
                 },
               });
-            }
+              requestAnimationFrame(() => pacer.drew(performance.now() - t));
+            });
+          });
+          if (!alive) {
+            un();
             return;
           }
-          // Batches are drawn at a steady pace, the latest one standing for those skipped, so a fast device cannot
-          // keep a slow computer busy redrawing.
-          pacer.push(() => {
-            if (!alive || over) return;
-            const t = performance.now();
-            let fCount = 0;
-            let fileCount = 0;
-            for (const e of seen) {
-              if (e.isDir) fCount++;
-              else fileCount++;
-            }
-            partialStreamRef.current = true;
-            setListing({ path, parent: parentPath(path), entries: [...seen], cached: false });
-            setLoading(true);
-            useStore.setState({
-              loadingDir: {
-                path,
-                done: c.done,
-                foldersDone: fCount,
-                filesDone: fileCount,
-                total,
-                totalFrom: total ? (fromSystem ? "system" : "last-visit") : undefined,
-                lastMs: visit?.ms,
-                startedAt,
-              },
-            });
-            requestAnimationFrame(() => pacer.drew(performance.now() - t));
-          });
-        });
-        if (!alive) return un();
-        off = un;
-        try {
+          off = un;
           const l = await api.listDir(path, ticket, forceRefresh);
           if (l.streamed) {
             await new Promise((r) => setTimeout(r, 16));
@@ -425,6 +428,8 @@ export function FileView({ path }: { path: string }) {
           if (looksLikeDisconnectErrorText(msg)) useStore.getState().refreshDrives();
           if (alive) setError(msg);
         } finally {
+          off?.();
+          off = undefined;
           if (alive) finish();
         }
         return;
@@ -1153,15 +1158,15 @@ export function FileView({ path }: { path: string }) {
             separatorBefore: shell.length === 0 && custom.length === 0,
             run: () => togglePin(fullPath(single.name), !single.isDir),
           },
-          { id: "copyPath", label: "Copy as path", icon: "copy", run: () => void navigator.clipboard.writeText(paths.join("\n")) },
+          { id: "copyPath", label: "Copy as path", icon: "copy", run: () => void navigator.clipboard.writeText(paths.join("\n")).catch((e) => showToast(String(e))) },
           {
             id: "share",
             label: "Share",
             icon: "share",
             children: [
               { id: "share-link", label: "Temporary download link…", icon: "share", run: () => useStore.setState({ shareFor: paths }) },
-              { id: "share-path", separatorBefore: true, label: "Copy as path", run: () => void navigator.clipboard.writeText(paths.join("\n")) },
-              { id: "share-name", label: "Copy name", run: () => void navigator.clipboard.writeText(paths.map((p) => p.split(/[\\/]/).pop()).join("\n")) },
+              { id: "share-path", separatorBefore: true, label: "Copy as path", run: () => void navigator.clipboard.writeText(paths.join("\n")).catch((e) => showToast(String(e))) },
+              { id: "share-name", label: "Copy name", run: () => void navigator.clipboard.writeText(paths.map((p) => p.split(/[\\/]/).pop()).join("\n")).catch((e) => showToast(String(e))) },
             ],
           },
           sendTo.length > 0 && { id: "sendTo", label: "Send to", icon: "forward", children: sendTo },
@@ -1228,7 +1233,7 @@ export function FileView({ path }: { path: string }) {
           },
           { id: "chooseDetails", label: "Choose details…", run: () => useStore.setState({ chooseDetailsOpen: true }) },
           { id: "refresh", label: "Refresh", shortcut: keyFor(settings, "refresh"), icon: "refresh", separatorBefore: true, run: refresh },
-          { id: "copyPath", label: "Copy folder path", icon: "copy", run: () => void navigator.clipboard.writeText(path) },
+          { id: "copyPath", label: "Copy folder path", icon: "copy", run: () => void navigator.clipboard.writeText(path).catch((e) => showToast(String(e))) },
           { id: "pin", label: pinned ? "Unpin this folder" : "Pin this folder", icon: "pin", run: () => togglePin(path) },
           !isRemote(path) && { id: "terminal", label: terminalLabel(false), icon: "terminal", separatorBefore: true, run: () => void terminal(path, "here") },
           !isRemote(path) && { id: "terminalAdmin", label: terminalLabel(true), run: () => void terminal(path, "admin") },
@@ -1748,20 +1753,34 @@ export function FileView({ path }: { path: string }) {
     ev.preventDefault();
     ev.stopPropagation();
     const target = ev.currentTarget;
-    target.setPointerCapture(ev.pointerId);
+    try {
+      target.setPointerCapture(ev.pointerId);
+    } catch {
+      /* ignore synthetic targets */
+    }
     document.documentElement.setAttribute("data-resizing", "");
     const startX = ev.clientX;
     // Start from the width the column has now (Name may be narrower than it is set to).
     const start = colWidth(def.id);
     let latest = start;
+    let done = false;
     const move = (m: PointerEvent) => {
       latest = Math.max(def.min, Math.min(COLUMN_MAX_WIDTH, Math.round(start + (m.clientX - startX))));
       setLiveWidths({ [def.id]: latest });
     };
     const up = () => {
+      if (done) return;
+      done = true;
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);
+      target.removeEventListener("lostpointercapture", up);
+      window.removeEventListener("blur", up);
+      try {
+        if (target.hasPointerCapture?.(ev.pointerId)) target.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
       document.documentElement.removeAttribute("data-resizing");
       setLiveWidths({});
       setWidths({ [def.id]: latest });
@@ -1769,6 +1788,8 @@ export function FileView({ path }: { path: string }) {
     target.addEventListener("pointermove", move as EventListener);
     target.addEventListener("pointerup", up);
     target.addEventListener("pointercancel", up);
+    target.addEventListener("lostpointercapture", up);
+    window.addEventListener("blur", up);
   };
 
   /** The width a column needs to show everything in it (the longest value or the heading). */

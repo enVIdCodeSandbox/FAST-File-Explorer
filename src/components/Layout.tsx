@@ -92,7 +92,11 @@ function Frame({ id, layout, setLayout, children, onGrab }: FrameProps) {
     const el = ref.current;
     if (!el) return;
     const target = e.currentTarget;
-    target.setPointerCapture(e.pointerId);
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore synthetic targets */
+    }
     document.documentElement.setAttribute("data-resizing", "");
     const start = sideDock ? el.offsetWidth : el.offsetHeight;
     const at = sideDock ? e.clientX : e.clientY;
@@ -102,14 +106,24 @@ function Frame({ id, layout, setLayout, children, onGrab }: FrameProps) {
     const room = (el.closest(".shell") as HTMLElement | null)?.getBoundingClientRect();
     const roomAlong = (sideDock ? room?.width ?? 1200 : room?.height ?? 800) / z;
     let latest = start;
+    let done = false;
     const move = (m: PointerEvent) => {
       latest = clampPanelSize(id, state.dock, start + sign * (((sideDock ? m.clientX : m.clientY) - at) / z), roomAlong);
       setDragSize(latest);
     };
     const up = () => {
+      if (done) return;
+      done = true;
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);
+      target.removeEventListener("lostpointercapture", up);
+      window.removeEventListener("blur", up);
+      try {
+        if (target.hasPointerCapture?.(e.pointerId)) target.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
       document.documentElement.removeAttribute("data-resizing");
       setDragSize(null);
       setLayout(patchPanel(layout, id, { size: latest }));
@@ -117,6 +131,8 @@ function Frame({ id, layout, setLayout, children, onGrab }: FrameProps) {
     target.addEventListener("pointermove", move as EventListener);
     target.addEventListener("pointerup", up);
     target.addEventListener("pointercancel", up);
+    target.addEventListener("lostpointercapture", up);
+    window.addEventListener("blur", up);
   };
 
   const showGrip = edit || floating;
