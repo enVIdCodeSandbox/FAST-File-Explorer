@@ -402,7 +402,7 @@ export function TerminalPanel({ dock }: { dock: string }) {
         title="Drag the title bar to dock the terminal somewhere else, or out of the window to open it on its own"
         onPointerDown={(e) =>
           beginTerminalDrag(e, {
-            docks: PANELS.find((p) => p.id === "terminal")!.docks,
+            docks: PANELS.find((p) => p.id === "terminal")?.docks ?? ["bottom", "right", "float", "popout", "hidden"],
             layout,
             setLayout,
             current: dock as Dock,
@@ -413,6 +413,7 @@ export function TerminalPanel({ dock }: { dock: string }) {
         <div className="term-tabs" role="tablist" aria-label="Terminals">
           {tabs.map((tab) => {
             const p = tab.panes.find((x) => x.id === tab.active) ?? tab.panes[0];
+            if (!p) return null;
             return (
               <div
                 key={tab.id}

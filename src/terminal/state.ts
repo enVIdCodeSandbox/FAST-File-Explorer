@@ -39,12 +39,26 @@ interface Saved {
 
 const KEY = "fast.terminal";
 
+export function parseSaved(text: string | null): Saved {
+  try {
+    const raw = JSON.parse(text ?? "null") as Saved | null;
+    if (raw && Array.isArray(raw.tabs)) {
+      const tabs = raw.tabs.filter(
+        (t) => t && typeof t.id === "string" && Array.isArray(t.panes) && t.panes.length > 0,
+      );
+      return { open: !!raw.open, active: typeof raw.active === "string" ? raw.active : null, tabs };
+    }
+  } catch {
+    /* nothing saved, or invalid JSON */
+  }
+  return { open: false, active: null, tabs: [] };
+}
+
 function loadSaved(): Saved {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? "null") as Saved | null;
-    if (raw && Array.isArray(raw.tabs)) return { open: !!raw.open, active: raw.active ?? null, tabs: raw.tabs };
+    return parseSaved(localStorage.getItem(KEY));
   } catch {
-    /* nothing saved, or storage unavailable */
+    /* storage unavailable */
   }
   return { open: false, active: null, tabs: [] };
 }
@@ -206,7 +220,7 @@ const saved0 = loadSaved();
 
 export const useTerminal = create<TerminalState>((set, get) => ({
   open: saved0.open,
-  tabs: saved0.tabs.map((t) => ({ id: t.id, active: t.active, panes: t.panes.map((p) => ({ ...p, exited: null })) })),
+  tabs: saved0.tabs.map((t) => ({ id: t.id, active: t.active, panes: (t.panes ?? []).map((p) => ({ ...p, exited: null })) })),
   active: saved0.active,
   ready: false,
   info: null,
