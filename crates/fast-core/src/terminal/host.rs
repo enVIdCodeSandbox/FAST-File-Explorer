@@ -25,7 +25,7 @@ const ORPHAN_LIMIT: Duration = Duration::from_secs(12 * 3600);
 struct Session {
     info: SessionInfo,
     ring: VecDeque<u8>,
-    writer: Option<Box<dyn Write + Send>>,
+    writer: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
     master: Option<Box<dyn MasterPty + Send>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     osc_carry: Vec<u8>,
@@ -151,7 +151,7 @@ fn spawn_session(shared: &Shared, req: &Request) -> Result<String, String> {
                     bytes: 0,
                 },
                 ring: VecDeque::new(),
-                writer: Some(writer),
+                writer: Some(Arc::new(Mutex::new(writer))),
                 master: Some(pair.master),
                 killer: Some(killer),
                 osc_carry: Vec::new(),
@@ -276,9 +276,13 @@ fn handle(shared: &Shared, conn: u64, id: u64, req: Request) -> Result<Outcome, 
         Request::List => some(serde_json::to_value(list(&shared.lock())).unwrap_or_default()),
         Request::Input { sid, data } => {
             let bytes = B64.decode(data).map_err(|e| e.to_string())?;
-            let mut st = shared.lock();
-            let s = st.sessions.get_mut(&sid).ok_or("no such session")?;
-            if let Some(w) = s.writer.as_mut() {
+            let writer = {
+                let st = shared.lock();
+                let s = st.sessions.get(&sid).ok_or("no such session")?;
+                s.writer.clone()
+            };
+            if let Some(w) = writer {
+                let mut w = w.lock();
                 w.write_all(&bytes).and_then(|_| w.flush()).map_err(|e| e.to_string())?;
             }
             none()
@@ -437,7 +441,7 @@ pub fn serve_until(dir: &Path, finish: Arc<dyn Fn() + Send + Sync>) -> i32 {
     let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     let info = HostInfo { port, token: token.clone(), pid: std::process::id(), version: VERSION };
     let path = info_path(dir);
-    let tmp = path.with_extension("tmp");
+    let tmp = dir.join(format!("terminal-host.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, serde_json::to_vec(&info).unwrap_or_default()).is_err() {
         return 1;
     }

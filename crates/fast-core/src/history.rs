@@ -237,12 +237,21 @@ impl History {
     }
 
     pub fn write_save_bytes(file: &Path, bytes: &[u8]) -> Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| CoreError::io(dir, e))?;
         }
-        let tmp = file.with_extension("tmp");
-        std::fs::write(&tmp, bytes).map_err(|e| CoreError::io(&tmp, e))?;
-        std::fs::rename(&tmp, file).map_err(|e| CoreError::io(file, e))
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("history");
+        let tmp = file.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()));
+        let res = std::fs::write(&tmp, bytes)
+            .map_err(|e| CoreError::io(&tmp, e))
+            .and_then(|_| std::fs::rename(&tmp, file).map_err(|e| CoreError::io(file, e)));
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res
     }
 
     pub fn save(&self, file: &Path) -> Result<()> {

@@ -715,11 +715,20 @@ pub fn save_snapshot(dir: &Path, root: &Path, a: &Analysis, taken_at: i64) -> Re
             })
             .collect(),
     };
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let bytes = bincode::serialize(&snap).map_err(|e| CoreError::Invalid(e.to_string()))?;
     let file = snapshot_file(dir, root);
-    let tmp = file.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(|e| CoreError::io(&tmp, e))?;
-    fs::rename(&tmp, &file).map_err(|e| CoreError::io(&file, e))
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("usage");
+    let tmp = file.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()));
+    let res = fs::write(&tmp, bytes)
+        .map_err(|e| CoreError::io(&tmp, e))
+        .and_then(|_| fs::rename(&tmp, &file).map_err(|e| CoreError::io(&file, e)));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// Load the last snapshot of `root` and when it was taken (Unix seconds).
