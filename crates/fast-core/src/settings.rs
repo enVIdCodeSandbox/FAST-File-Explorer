@@ -390,6 +390,12 @@ pub struct Transfer {
     pub max_minutes: u64,
     /// "stop" or "pause" when a transfer reaches its time limit.
     pub on_time_limit: String,
+    /// Maximum data moved over `period_minutes` in MB (0 = unlimited).
+    pub period_cap_mb: u64,
+    /// Rolling window duration in minutes for `period_cap_mb`.
+    pub period_minutes: u64,
+    /// "pause" or "pace" when `period_cap_mb` is reached.
+    pub on_period_limit: String,
     /// "low", "normal" or "high": the order of the queue, and low yields to other programs.
     pub default_priority: String,
     /// How many transfers work at once; the rest wait their turn. 0 = all of them.
@@ -414,6 +420,9 @@ impl Default for Transfer {
             target_speed_kb: 0,
             max_minutes: 0,
             on_time_limit: "pause".into(),
+            period_cap_mb: 0,
+            period_minutes: 60,
+            on_period_limit: "pause".into(),
             default_priority: "normal".into(),
             max_active: 0,
             same_disk_turns: true,
