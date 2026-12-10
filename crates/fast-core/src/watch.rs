@@ -119,17 +119,29 @@ mod imp {
         /// the app then simply does not refresh them by itself.
         pub fn set_dirs(&self, wanted: Vec<PathBuf>) {
             let wanted: HashSet<PathBuf> = wanted.into_iter().take(MAX_DIRS).collect();
+            let (to_unwatch, to_watch): (Vec<PathBuf>, Vec<PathBuf>) = {
+                let watched = self.watched.lock();
+                (watched.difference(&wanted).cloned().collect(), wanted.difference(&watched).cloned().collect())
+            };
             let mut os = self.os.lock();
             let Some(os) = os.as_mut() else { return };
-            let mut watched = self.watched.lock();
-            for gone in watched.difference(&wanted).cloned().collect::<Vec<_>>() {
+            let mut unwatched = Vec::new();
+            for gone in to_unwatch {
                 let _ = os.unwatch(&gone);
+                unwatched.push(gone);
+            }
+            let mut added = Vec::new();
+            for new in to_watch {
+                if os.watch(&new, RecursiveMode::NonRecursive).is_ok() {
+                    added.push(new);
+                }
+            }
+            let mut watched = self.watched.lock();
+            for gone in unwatched {
                 watched.remove(&gone);
             }
-            for new in wanted.difference(&watched.clone()) {
-                if os.watch(new, RecursiveMode::NonRecursive).is_ok() {
-                    watched.insert(new.clone());
-                }
+            for new in added {
+                watched.insert(new);
             }
         }
 
