@@ -1266,6 +1266,12 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
       },
       { id: "hidden", label: "Hidden items", checked: settings.general.showHidden, run: () => updateSettings((s) => void (s.general.showHidden = !s.general.showHidden)) },
       { id: "ext", label: "File name extensions", checked: settings.general.showExtensions, run: () => updateSettings((s) => void (s.general.showExtensions = !s.general.showExtensions)) },
+      {
+        id: "checkboxes",
+        label: "Item check boxes",
+        checked: adv<boolean>(settings, "files.checkboxes"),
+        run: () => updateSettings((s) => void (s.advanced["files.checkboxes"] = !adv<boolean>(s, "files.checkboxes"))),
+      },
       { id: "sidebar", label: "Navigation pane", checked: !settings.appearance.sidebarCollapsed, run: () => updateSettings((s) => void (s.appearance.sidebarCollapsed = !s.appearance.sidebarCollapsed)) },
     ]);
 
