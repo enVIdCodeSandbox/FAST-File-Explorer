@@ -3827,6 +3827,7 @@ pub async fn archive_start(app: AppHandle, state: State<'_, Shared>, action: Str
             };
             let _ = app.emit("delete-progress", final_progress);
             st.deletes.lock().remove(&id);
+            release_job(&st, id);
             let mut touched: Vec<PathBuf> = paths.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
             if let Some(made) = made {
                 // The new zip's folder, or the folder that was unpacked into and the one holding it.
@@ -4037,6 +4038,7 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
         }
         if finished {
             st2.transfers.lock().remove(&p.id);
+            release_job(&st2, p.id);
             remember_transfer(&st2, &p);
             invalidate_subtrees(&st2, &move_sources);
             fs_changed(&app, &st2, touched.clone());
@@ -4055,6 +4057,7 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
     // A tiny job can finish before the handle is stored; do not leak it.
     if handle.is_finished() {
         transfers.remove(&id);
+        release_job(&st, id);
     }
     Ok(id)
 }
@@ -4157,6 +4160,7 @@ pub fn transfer_force_stop(state: State<'_, Shared>, id: u64) -> CmdResult<()> {
     if let Some(h) = state.transfers.lock().remove(&id) {
         h.abandon();
     }
+    release_job(&state, id);
     Ok(())
 }
 
@@ -4218,6 +4222,7 @@ pub async fn elevated_start(app: AppHandle, state: State<'_, Shared>, mut job: J
                 registry.elevated.lock().insert(id, cancel_file);
             });
             st.elevated.lock().remove(&id);
+            release_job(&st, id);
             let finished = match outcome {
                 Err(e) => JobFinished { id, declined: false, ok: false, error: Some(e.to_string()), path: None },
                 Ok(o) if o.declined() => JobFinished { id, declined: true, ok: false, error: None, path: None },
@@ -4274,6 +4279,7 @@ pub async fn delete_start(
                 }
             }
             st.deletes.lock().remove(&id);
+            release_job(&st, id);
             invalidate_subtrees(&st, &paths);
             fs_changed(&app, &st, ops::parents(&paths));
         })
@@ -4461,6 +4467,7 @@ pub fn rename_by_copy(app: AppHandle, state: State<'_, Shared>, path: String, ne
             invalidate_subtrees(&st, std::slice::from_ref(&source));
             fs_changed(&app, &st, ops::parents(&[source]));
             st.deletes.lock().remove(&id);
+            release_job(&st, id);
         })
         .map_err(|e| e.to_string())?;
     Ok(id)
@@ -7240,7 +7247,22 @@ pub async fn run_custom_action(state: State<'_, Shared>, id: String, paths: Vec<
 /// is put to that window alone and not to every window that is open.
 #[tauri::command]
 pub fn claim_job(state: State<'_, Shared>, window: tauri::WebviewWindow, id: u64) {
-    state.job_owners.lock().insert(id, window.label().to_string());
+    let mut owners = state.job_owners.lock();
+    owners.insert(id, window.label().to_string());
+    if owners.len() > 128 {
+        let keep_floor = id.saturating_sub(64);
+        let transfers = state.transfers.lock();
+        let deletes = state.deletes.lock();
+        let elevated = state.elevated.lock();
+        owners.retain(|&jid, _| {
+            jid >= keep_floor || transfers.contains_key(&jid) || deletes.contains_key(&jid) || elevated.contains_key(&jid)
+        });
+    }
+}
+
+/// Drop ownership tracking once a job finishes or is abandoned so `job_owners` stays bounded.
+pub fn release_job(state: &Shared, id: u64) {
+    state.job_owners.lock().remove(&id);
 }
 
 /// A window that is closed leaves its jobs running. The main window (or the oldest one left) takes them over,

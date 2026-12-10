@@ -273,8 +273,9 @@ pub fn run() {
                 }
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                // A closed window no longer needs its folders watched.
+                // A closed window no longer needs its folders watched or thumb generation tracked.
                 let st = window.state::<state::Shared>().inner().clone();
+                st.thumb_gens.lock().remove(window.label());
                 let all: Vec<std::path::PathBuf> = {
                     let mut sets = st.watch_sets.lock();
                     sets.remove(window.label());

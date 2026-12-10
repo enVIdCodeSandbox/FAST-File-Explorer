@@ -597,6 +597,7 @@ fn start_download(app: &AppHandle, st: &Shared, latest: Latest) -> CmdResult<u64
                     }
                 }
                 st.deletes.lock().remove(&job.id);
+                crate::commands::release_job(&st, job.id);
                 BUSY.store(false, Ordering::SeqCst);
             }
         })

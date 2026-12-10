@@ -1072,6 +1072,7 @@ fn spawn_job(app: AppHandle, st: Shared, action: &'static str, method: String, s
             }
             st.deletes.lock().remove(&id);
             st.job_asks.lock().remove(&id);
+            crate::commands::release_job(&st, id);
         })
         .map_err(err)?;
     Ok(id)
