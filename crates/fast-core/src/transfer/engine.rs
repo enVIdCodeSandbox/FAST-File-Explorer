@@ -669,15 +669,26 @@ pub fn start_with(
     });
     let done = Arc::new(AtomicBool::new(false));
     let handle = TransferHandle { id, shared: shared.clone(), done: done.clone() };
-    std::thread::Builder::new()
-        .name(format!("transfer-{id}"))
-        .spawn(move || {
+    let spawned = {
+        let shared_run = shared.clone();
+        let done_run = done.clone();
+        std::thread::Builder::new().name(format!("transfer-{id}")).spawn(move || {
             // The slow drives this job touches are left alone by the app's own background reading until it is over.
             let _busy = crate::busy::hold(id, slow_places(&spec, &drives));
-            run(id, spec, budget, drives, predict, choose, &shared, &on_progress);
-            done.store(true, Ordering::Relaxed);
+            run(id, spec, budget, drives, predict, choose, &shared_run, &on_progress);
+            done_run.store(true, Ordering::Relaxed);
         })
-        .expect("spawn transfer thread");
+    };
+    if let Err(e) = spawned {
+        shared.error_count.fetch_add(1, Ordering::Relaxed);
+        shared.errors.lock().push(TransferError {
+            path: String::new(),
+            message: format!("Could not start the transfer worker thread: {e}"),
+            needs_elevation: false,
+            dest: None,
+        });
+        done.store(true, Ordering::Relaxed);
+    }
     handle
 }
 

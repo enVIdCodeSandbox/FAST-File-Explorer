@@ -225,7 +225,7 @@ mod imp {
     fn worker() -> &'static Sender<Req> {
         WORKER.get_or_init(|| {
             let (tx, rx) = unbounded::<Req>();
-            std::thread::Builder::new()
+            let _ = std::thread::Builder::new()
                 .name("shell-menu".into())
                 .spawn(move || {
                     // A single-threaded apartment, as shell extensions expect.
@@ -265,8 +265,7 @@ mod imp {
                             }
                         }
                     }
-                })
-                .expect("start the shell menu thread");
+                });
             tx
         })
     }
@@ -417,7 +416,8 @@ mod imp {
             if info.fType.0 & MFT_OWNERDRAW.0 != 0 && info.cch == 0 {
                 continue;
             }
-            let raw = String::from_utf16_lossy(&buf[..info.cch as usize]);
+            let len = (info.cch as usize).min(buf.len());
+            let raw = String::from_utf16_lossy(&buf[..len]);
             let label = raw.split('\t').next().unwrap_or("").replace('&', "");
             if label.is_empty() {
                 continue;

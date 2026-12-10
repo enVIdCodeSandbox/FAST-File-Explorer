@@ -127,6 +127,10 @@ mod imp {
     unsafe fn descriptors(data: &IDataObject) -> Result<Vec<(String, u32)>> {
         let fe = format(descriptor_format(), -1, TYMED_HGLOBAL.0);
         let mut medium: STGMEDIUM = data.GetData(&fe).map_err(|e| fail("the other program would not list its files", e))?;
+        if medium.tymed != TYMED_HGLOBAL.0 as u32 {
+            ReleaseStgMedium(&mut medium);
+            return Err(CoreError::Invalid("the other program returned an unsupported file list format".into()));
+        }
         let h: HGLOBAL = medium.u.hGlobal;
         let base = GlobalLock(h) as *const u8;
         let mut out = Vec::new();
@@ -197,7 +201,8 @@ mod imp {
                     if got == 0 {
                         return Ok(());
                     }
-                    file.write_all(&buf[..got as usize]).map_err(|e| CoreError::io(target, e))?;
+                    let n = (got as usize).min(buf.len());
+                    file.write_all(&buf[..n]).map_err(|e| CoreError::io(target, e))?;
                 }
             } else if medium.tymed == TYMED_HGLOBAL.0 as u32 {
                 let h = medium.u.hGlobal;

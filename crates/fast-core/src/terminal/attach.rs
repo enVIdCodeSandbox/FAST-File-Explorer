@@ -73,8 +73,8 @@ mod sys {
         }
     }
 
-    pub fn open() -> (Raw, Tty, Box<dyn Read + Send>) {
-        (Raw::enter(), Tty, Box::new(std::io::stdin()))
+    pub fn open() -> Option<(Raw, Tty, Box<dyn Read + Send>)> {
+        Some((Raw::enter(), Tty, Box::new(std::io::stdin())))
     }
 }
 
@@ -133,7 +133,7 @@ mod sys {
         }
     }
 
-    pub fn open() -> (Raw, Tty, Box<dyn Read + Send>) {
+    pub fn open() -> Option<(Raw, Tty, Box<dyn Read + Send>)> {
         // This program is a windowed one, so it has no console of its own: make one. Windows opens
         // it in whichever terminal app the person has chosen (Windows Terminal by default on 11).
         // SAFETY: plain Win32 calls.
@@ -142,8 +142,8 @@ mod sys {
                 AllocConsole();
             }
         }
-        let input = OpenOptions::new().read(true).write(true).open("CONIN$").expect("console input");
-        let output = OpenOptions::new().read(true).write(true).open("CONOUT$").expect("console output");
+        let input = OpenOptions::new().read(true).write(true).open("CONIN$").ok()?;
+        let output = OpenOptions::new().read(true).write(true).open("CONOUT$").ok()?;
         let (mut mi, mut mo) = (0u32, 0u32);
         // SAFETY: the handles come from the files just opened.
         let raw = unsafe {
@@ -158,7 +158,7 @@ mod sys {
                 saved_out: mo,
             }
         };
-        (raw, Tty { out: output }, Box::new(input))
+        Some((raw, Tty { out: output }, Box::new(input)))
     }
 }
 
@@ -173,14 +173,16 @@ mod sys {
             (80, 24)
         }
     }
-    pub fn open() -> (Raw, Tty, Box<dyn Read + Send>) {
-        (Raw, Tty, Box::new(std::io::empty()))
+    pub fn open() -> Option<(Raw, Tty, Box<dyn Read + Send>)> {
+        Some((Raw, Tty, Box::new(std::io::empty())))
     }
 }
 
 /// Attach to session `sid` of the host in `dir`. Returns the process exit code.
 pub fn run(dir: &Path, sid: &str) -> i32 {
-    let (raw, tty, mut input) = sys::open();
+    let Some((raw, tty, mut input)) = sys::open() else {
+        return 1;
+    };
     let tty = Arc::new(tty);
     let ended = Arc::new(AtomicBool::new(false));
     let (done_tx, done_rx) = channel::<i32>();
