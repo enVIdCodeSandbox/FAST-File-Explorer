@@ -28,7 +28,7 @@ import {
 import { applyFilter, isFiltering } from "../util/filter";
 import { adv } from "../settings/advanced";
 import { beginDrag, cancelPendingDrag, type DragPayload } from "../dnd";
-import { createDoublePressTracker } from "../util/doublePress";
+import { createDoublePressTracker, resolveFolderOpenClicks } from "../util/doublePress";
 import type { FileEntry } from "../api";
 import { extensionOf, typeLabel } from "../util/format";
 import { rankHits } from "../util/searchHits";
@@ -1033,7 +1033,17 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
                       ev.stopPropagation();
                       collapseOnClick.current = null;
                       if (ev.button !== 0) return;
-                      if (doublePress.onMouseDown(ev, h.path)) {
+                      const needClicks = h.isDir
+                        ? resolveFolderOpenClicks(
+                            settings.advanced["files.folderOpenClicks"],
+                            adv<boolean>(settings, "files.singleClickFolders"),
+                            adv<boolean>(settings, "files.singleClickOpen"),
+                            Object.prototype.hasOwnProperty.call(settings.advanced, "files.folderOpenClicks"),
+                          )
+                        : adv<boolean>(settings, "files.singleClickOpen")
+                          ? 1
+                          : 2;
+                      if (needClicks > 1 && doublePress.onMouseDown(ev, h.path, needClicks)) {
                         cancelPendingDrag();
                         ev.preventDefault();
                         open(h);
@@ -1046,13 +1056,34 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
                       } else select(i, ev);
                       scroller.current?.focus({ preventScroll: true });
                     }}
-                    onClick={() => {
+                    onClick={(ev) => {
                       if (collapseOnClick.current === h.path) {
                         collapseOnClick.current = null;
                         select(i, { ctrlKey: false, metaKey: false, shiftKey: false });
                       }
+                      const single = h.isDir
+                        ? resolveFolderOpenClicks(
+                            settings.advanced["files.folderOpenClicks"],
+                            adv<boolean>(settings, "files.singleClickFolders"),
+                            adv<boolean>(settings, "files.singleClickOpen"),
+                            Object.prototype.hasOwnProperty.call(settings.advanced, "files.folderOpenClicks"),
+                          ) === 1
+                        : adv<boolean>(settings, "files.singleClickOpen");
+                      if (single && ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey) open(h);
                     }}
-                    onDoubleClick={() => doublePress.shouldRunDoubleClick(h.path) && open(h)}
+                    onDoubleClick={() => {
+                      const needClicks = h.isDir
+                        ? resolveFolderOpenClicks(
+                            settings.advanced["files.folderOpenClicks"],
+                            adv<boolean>(settings, "files.singleClickFolders"),
+                            adv<boolean>(settings, "files.singleClickOpen"),
+                            Object.prototype.hasOwnProperty.call(settings.advanced, "files.folderOpenClicks"),
+                          )
+                        : adv<boolean>(settings, "files.singleClickOpen")
+                          ? 1
+                          : 2;
+                      if (needClicks === 2 && doublePress.shouldRunDoubleClick(h.path)) open(h);
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();

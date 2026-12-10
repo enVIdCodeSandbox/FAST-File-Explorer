@@ -11,7 +11,8 @@ import { formatDate, formatSize } from "../util/format";
 import { FileIcon, Icon } from "./Icons";
 import { Thumb } from "./Thumb";
 import { beginDrag, cancelPendingDrag } from "../dnd";
-import { createDoublePressTracker } from "../util/doublePress";
+import { createDoublePressTracker, resolveFolderOpenClicks } from "../util/doublePress";
+import { adv } from "../settings/advanced";
 import { PaneTabs } from "./PaneTabs";
 import { cyclePane, focusPane, navigatePane, otherPane, stepPane, useSplit } from "../split/state";
 import {
@@ -247,6 +248,16 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
 
 function Column({ path, chosen, focus, onPick, onOpen }: { path: string; chosen: string | null; focus: boolean; onPick: (e: FileEntry) => void; onOpen: (e: FileEntry) => void }) {
   const { entries, error, loading, disconnected } = useFolder(path);
+  const settings = useStore((s) => s.settings);
+  const folderClicks = settings
+    ? resolveFolderOpenClicks(
+        settings.advanced["files.folderOpenClicks"],
+        adv<boolean>(settings, "files.singleClickFolders"),
+        adv<boolean>(settings, "files.singleClickOpen"),
+        Object.prototype.hasOwnProperty.call(settings.advanced, "files.folderOpenClicks"),
+      )
+    : 2;
+  const clicksFor = (e: FileEntry) => (e.isDir ? folderClicks : settings && adv<boolean>(settings, "files.singleClickOpen") ? 1 : 2);
   const ref = useRef<HTMLDivElement>(null);
   const doublePress = useMemo(() => createDoublePressTracker(), []);
   useEffect(() => ref.current?.querySelector<HTMLElement>("[data-chosen]")?.scrollIntoView({ block: "nearest" }), [chosen, entries]);
@@ -271,13 +282,17 @@ function Column({ path, chosen, focus, onPick, onOpen }: { path: string; chosen:
           aria-selected={chosen === e.name}
           data-chosen={chosen === e.name || undefined}
           onMouseDown={(ev) => {
-            if (doublePress.onMouseDown(ev, `${path}\0${e.name}`)) {
+            const need = clicksFor(e);
+            if (need > 1 && doublePress.onMouseDown(ev, `${path}\0${e.name}`, need)) {
               ev.preventDefault();
               onOpen(e);
             }
           }}
-          onClick={() => onPick(e)}
-          onDoubleClick={() => doublePress.shouldRunDoubleClick(`${path}\0${e.name}`) && onOpen(e)}
+          onClick={() => {
+            onPick(e);
+            if (clicksFor(e) === 1) onOpen(e);
+          }}
+          onDoubleClick={() => clicksFor(e) === 2 && doublePress.shouldRunDoubleClick(`${path}\0${e.name}`) && onOpen(e)}
         >
           <FileIcon kind={e.isDir ? "folder" : "file"} name={e.name} size={16} />
           <span className="miller-name" title={e.name}>{e.name}</span>

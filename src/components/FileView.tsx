@@ -66,7 +66,7 @@ import { MacAccessHelp } from "./MacAccess";
 import { grantMobileConsent, isMobileConsented, isMobilePath, mobileDeviceRoot } from "../util/mobileConsent";
 import { commandsFor, keyFor } from "../settings/keys";
 import { beginDrag, cancelPendingDrag, type DragPayload } from "../dnd";
-import { createDoublePressTracker } from "../util/doublePress";
+import { createDoublePressTracker, resolveFolderOpenClicks, type ClickCount } from "../util/doublePress";
 import { analyzeLocation, archiveUrl, dirKey, insideArchive, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, baseName, joinPath, parentPath, remoteLabel, splitArchive } from "../util/path";
 import { classifyRemoteFile } from "../util/remoteFileKind";
 import { useTerminal } from "../terminal/state";
@@ -223,7 +223,14 @@ export function FileView({ path }: { path: string }) {
   const [liveWidths, setLiveWidths] = useState<Record<string, number>>({});
   const checks = adv<boolean>(settings, "files.checkboxes") && !mobile;
   const continuousSelect = adv<string>(settings, "files.selectionMode") === "continuous" && !checks && !mobile;
-  const singleOpen = (e: FileEntry) => adv<boolean>(settings, "files.singleClickOpen") || (adv<boolean>(settings, "files.singleClickFolders") && e.isDir);
+  const folderOpenClicks = resolveFolderOpenClicks(
+    settings.advanced["files.folderOpenClicks"],
+    adv<boolean>(settings, "files.singleClickFolders"),
+    adv<boolean>(settings, "files.singleClickOpen"),
+    Object.prototype.hasOwnProperty.call(settings.advanced, "files.folderOpenClicks"),
+  );
+  const clicksToOpen = (e: FileEntry): ClickCount => (e.isDir ? folderOpenClicks : adv<boolean>(settings, "files.singleClickOpen") ? 1 : 2);
+  const singleOpen = (e: FileEntry) => clicksToOpen(e) === 1;
   const anchor = useRef(0);
   const cursor = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
@@ -1629,7 +1636,8 @@ export function FileView({ path }: { path: string }) {
       toggleOffOnClick.current = null;
       const plain = ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey;
       const itemKey = `${key}\0${e.name}`;
-      if (!renaming && !singleOpen(e) && doublePress.onMouseDown(ev, itemKey)) {
+      const needClicks = clicksToOpen(e);
+      if (!renaming && needClicks > 1 && doublePress.onMouseDown(ev, itemKey, needClicks)) {
         cancelPendingDrag();
         ev.preventDefault();
         ev.stopPropagation();
@@ -1670,7 +1678,7 @@ export function FileView({ path }: { path: string }) {
     },
     onDoubleClick: () => {
       const itemKey = `${key}\0${e.name}`;
-      if (!singleOpen(e) && doublePress.shouldRunDoubleClick(itemKey)) open(e, true);
+      if (clicksToOpen(e) === 2 && doublePress.shouldRunDoubleClick(itemKey)) open(e, true);
     },
     onMouseEnter: () => onHover(e),
     onAuxClick: (ev: React.MouseEvent) => {
