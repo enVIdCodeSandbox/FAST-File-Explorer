@@ -306,12 +306,29 @@ mod imp {
     }
 
     unsafe fn build_menu(paths: &[PathBuf], background: bool) -> Result<(Vec<ShellItem>, Active)> {
+        struct PidlGuard(Vec<*mut ITEMIDLIST>);
+        impl Drop for PidlGuard {
+            fn drop(&mut self) {
+                for &p in &self.0 {
+                    unsafe { CoTaskMemFree(Some(p as *const _)) };
+                }
+            }
+        }
+        struct MenuGuard(Option<HMENU>);
+        impl Drop for MenuGuard {
+            fn drop(&mut self) {
+                if let Some(h) = self.0.take() {
+                    let _ = unsafe { DestroyMenu(h) };
+                }
+            }
+        }
+
         let first = paths.first().ok_or_else(|| Error::Invalid("nothing selected".into()))?;
-        let mut owned: Vec<*mut ITEMIDLIST> = Vec::new();
-        let result = (|| -> Result<(IContextMenu, Option<PathBuf>)> {
+        let mut owned = PidlGuard(Vec::new());
+        let (menu, dir) = (|| -> Result<(IContextMenu, Option<PathBuf>)> {
             if background {
                 let pidl = pidl_of(first)?;
-                owned.push(pidl);
+                owned.0.push(pidl);
                 let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
                 let parent: IShellFolder = SHBindToParent(pidl, Some(&mut child)).map_err(win_err)?;
                 let folder: IShellFolder = parent.BindToObject(child, None).map_err(win_err)?;
@@ -322,7 +339,7 @@ mod imp {
                 let mut parent: Option<IShellFolder> = None;
                 for p in paths {
                     let pidl = pidl_of(p)?;
-                    owned.push(pidl);
+                    owned.0.push(pidl);
                     let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
                     let folder: IShellFolder = SHBindToParent(pidl, Some(&mut child)).map_err(win_err)?;
                     children.push(child as *const _);
@@ -334,27 +351,17 @@ mod imp {
                 // not wherever this app happens to have been started.
                 Ok((menu, first.parent().map(Path::to_path_buf)))
             }
-        })();
-        let (menu, dir) = match result {
-            Ok(v) => v,
-            Err(e) => {
-                for p in owned {
-                    CoTaskMemFree(Some(p as *const _));
-                }
-                return Err(e);
-            }
-        };
+        })()?;
 
         let hmenu = CreatePopupMenu().map_err(win_err)?;
+        let mut hmenu_guard = MenuGuard(Some(hmenu));
         let flags = if background { CMF_NORMAL } else { CMF_NORMAL | CMF_CANRENAME };
         menu.QueryContextMenu(hmenu, 0, FIRST, LAST, flags).ok().map_err(win_err)?;
         let menu2: Option<IContextMenu2> = menu.cast().ok();
         let items = read_menu(hmenu, &menu, menu2.as_ref(), background, true);
+        let hmenu = hmenu_guard.0.take().expect("hmenu guard empty");
         // The ITEMIDLISTs must outlive the menu object's use of them only
-        // while it is built; the menu keeps its own references.
-        for p in owned {
-            CoTaskMemFree(Some(p as *const _));
-        }
+        // while it is built; `PidlGuard::drop` frees them here.
         Ok((items, Active { menu, hmenu, dir }))
     }
 

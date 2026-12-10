@@ -620,7 +620,7 @@ pub fn bounded_io<T: Send + 'static>(
         let _ = tx.send(Got::Done(f()));
     })?;
     let began = Instant::now();
-    let mut handle = None;
+    let mut handle: Option<Arc<os::ThreadHandle>> = None;
     let mut counted = false;
     let leave = |counted: bool| {
         if counted {
@@ -629,6 +629,9 @@ pub fn bounded_io<T: Send + 'static>(
     };
     loop {
         if cancelled() {
+            if let Some(h) = handle.as_ref() {
+                let _ = h.cancel_io();
+            }
             leave(counted);
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }

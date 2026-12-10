@@ -8,11 +8,11 @@
 use std::path::PathBuf;
 use windows::core::{implement, Ref, Result, BOOL, HRESULT};
 use windows::Win32::Foundation::{
-    DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL, HGLOBAL, OLE_E_ADVISENOTSUPPORTED, S_OK,
+    DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL, GlobalFree, HGLOBAL, OLE_E_ADVISENOTSUPPORTED, S_OK,
 };
 use windows::Win32::System::Com::{IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::{DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY};
+use windows::Win32::System::Ole::{DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
 
@@ -51,6 +51,7 @@ impl PathList {
             let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
             let dst = GlobalLock(h) as *mut u8;
             if dst.is_null() {
+                let _ = GlobalFree(Some(h));
                 return Err(windows::core::Error::from_hresult(HRESULT(0x8007000Eu32 as i32)));
             }
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
@@ -131,8 +132,16 @@ impl IDropSource_Impl for Source_Impl {
 /// Starts a drag of these paths from the calling thread (which must be the window's thread) and returns when it ends.
 /// `true` if the paths were dropped.
 pub fn drag_paths(paths: Vec<PathBuf>) -> std::result::Result<bool, String> {
+    struct OleGuard(bool);
+    impl Drop for OleGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { OleUninitialize() };
+            }
+        }
+    }
     unsafe {
-        let _ = OleInitialize(None);
+        let _ole = OleGuard(OleInitialize(None).is_ok());
         let data: IDataObject = PathList { paths }.into();
         let source: IDropSource = Source.into();
         let mut effect = DROPEFFECT::default();
