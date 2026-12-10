@@ -30,7 +30,7 @@ import { PerfPresetsPanel, ProfilesPanel, ResourcesPanel, UiPresetsPanel } from 
 import { shouldShowBatteryWarning, useBatteryStatus } from "../util/battery";
 import { ActivityLogPanel } from "./ActivityLogPanel";
 import { MetricsSettingsSection } from "./Metrics";
-import { FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, StoragePanel, ThemeGallery, ThumbBgDirsPanel } from "./SettingsPanels";
+import { DataLimitsPanel, FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, StoragePanel, ThemeGallery, ThumbBgDirsPanel } from "./SettingsPanels";
 
 function CacheEverythingWarning({ enabled }: { enabled: boolean }) {
   const [est, setEst] = useState<IndexMemoryEstimate | null>(() => getSettingsCache().indexMemoryEstimate);
@@ -208,6 +208,8 @@ function ControlFor({ def }: { def: SettingDef }) {
       return <FontSelect label={def.label} value={String(value ?? "")} onChange={set} fixedWidth={c.fixedWidth} defaultLabel={c.fixedWidth ? "Default fixed-width font" : "Same as the app"} />;
     case "methods":
       return <TransferMethodsPanel />;
+    case "dataLimits":
+      return <DataLimitsPanel />;
     case "metrics":
       return <MetricsSettingsSection />;
     case "thumbBgDirs":
@@ -299,6 +301,7 @@ const MOBILE_SECTION_GROUPS: MobileSectionGroup[] = [
       { id: "Thumbnails", icon: "camera", subtitle: "Image & video preview quality and cache" },
       { id: "Performance", icon: "cpu", subtitle: "Worker threads, memory caps & smoothness" },
       { id: "File transfers", icon: "forward", subtitle: "Copy speed, verification & conflicts" },
+      { id: "Data & speed limits", icon: "speed", subtitle: "Transfer speed caps, rolling data budget & SSD read limits" },
       { id: "Search", icon: "search", subtitle: "Search index & folder scope defaults" },
     ],
   },
@@ -637,7 +640,7 @@ export function SettingsView({ detached = false }: { detached?: boolean }) {
             <section key={name}>
               <h3>{t(name)}</h3>
               {defs.map((d) => {
-                const wide = ["css", "menuItems", "themes", "imports", "layout", "storage", "activityLog", "perfPresets", "uiPresets", "profiles", "resources", "locks", "deleteGuard", "macAccess", "methods", "metrics", "icons", "fontAreas", "thumbBgDirs", "updates", "featureRequest"].includes(d.control.type);
+                const wide = ["css", "menuItems", "themes", "imports", "layout", "storage", "activityLog", "perfPresets", "uiPresets", "profiles", "resources", "locks", "deleteGuard", "macAccess", "methods", "dataLimits", "metrics", "icons", "fontAreas", "thumbBgDirs", "updates", "featureRequest"].includes(d.control.type);
                 const lockable = PRESET_CONTROLLED_KEYS.has(d.key);
                 const locked = lockable && !!settings && isSettingLocked(settings, d.key);
                 return (

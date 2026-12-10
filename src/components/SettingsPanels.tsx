@@ -2205,3 +2205,101 @@ export function ThumbBgDirsPanel() {
     </div>
   );
 }
+
+export function DataLimitsPanel() {
+  const settings = useStore((s) => s.settings)!;
+  const { updateSettings, showToast } = useStore.getState();
+  const [status, setStatus] = useState<{
+    window: { enabled: boolean; capBytes: number; windowSecs: number; pauseWhenFull: boolean; usedBytes: number; remainingBytes: number };
+    maxSpeedKb: number;
+    targetSpeedKb: number;
+    bgReadLimitKb: number;
+  } | null>(null);
+
+  const load = useCallback(() => {
+    void api.getDataLimitsStatus().then(setStatus).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    load();
+    const timer = window.setInterval(load, 1500);
+    return () => window.clearInterval(timer);
+  }, [load, settings.transfer, settings.advanced]);
+
+  const w = status?.window;
+  const capMb = settings.transfer.periodCapMb ?? 0;
+  const maxKb = settings.transfer.maxSpeedKb ?? 0;
+  const bgKb = adv<number>(settings, "perf.bgReadLimitKb");
+  const pct = w && w.enabled && w.capBytes > 0 ? Math.min(100, Math.round((w.usedBytes / w.capBytes) * 100)) : 0;
+
+  const applyPreset = (patch: { maxSpeedKb: number; targetSpeedKb: number; periodCapMb: number; periodMinutes: number; bgReadLimitKb: number }, label: string) => {
+    updateSettings((s) => {
+      s.transfer.maxSpeedKb = patch.maxSpeedKb;
+      s.transfer.targetSpeedKb = patch.targetSpeedKb;
+      s.transfer.periodCapMb = patch.periodCapMb;
+      s.transfer.periodMinutes = patch.periodMinutes;
+      s.advanced = { ...s.advanced, "perf.bgReadLimitKb": patch.bgReadLimitKb };
+    });
+    showToast(`Applied data limit preset: ${label}`);
+  };
+
+  return (
+    <div className="storage-panel">
+      <div className="rendering-status-bar">
+        <span>
+          <strong>Rolling period usage:</strong>{" "}
+          {w?.enabled && w.capBytes > 0
+            ? `${formatSize(w.usedBytes)} / ${formatSize(w.capBytes)} (${pct}% used over ${Math.round(w.windowSecs / 60)} min)`
+            : `${formatSize(w?.usedBytes ?? 0)} tracked (unlimited)`}
+        </span>
+        <span className="muted">
+          Total speed: {maxKb > 0 ? `${formatSize(maxKb * 1024)}/s` : "Unlimited"} · Background SSD reads: {bgKb > 0 ? `${formatSize(bgKb * 1024)}/s` : "Unlimited"}
+        </span>
+      </div>
+      {w?.enabled && w.capBytes > 0 && (
+        <div className="meter" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+          <div className="meter-fill" style={{ width: `${pct}%` }} />
+        </div>
+      )}
+      <div className="button-row">
+        <button
+          type="button"
+          className="secondary"
+          disabled={capMb === 0 && maxKb === 0 && bgKb === 0}
+          onClick={() => applyPreset({ maxSpeedKb: 0, targetSpeedKb: 0, periodCapMb: 0, periodMinutes: 60, bgReadLimitKb: 0 }, "Unlimited")}
+        >
+          Unlimited (off)
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => applyPreset({ maxSpeedKb: 51200, targetSpeedKb: 0, periodCapMb: 10240, periodMinutes: 60, bgReadLimitKb: 16384 }, "50 MB/s · 10 GB/hr")}
+        >
+          Gentle (50 MB/s · 10 GB/hr)
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => applyPreset({ maxSpeedKb: 10240, targetSpeedKb: 0, periodCapMb: 2048, periodMinutes: 60, bgReadLimitKb: 4096 }, "10 MB/s · 2 GB/hr")}
+        >
+          Strict SSD guard (10 MB/s · 2 GB/hr)
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() =>
+            void api
+              .resetDataLimitWindow()
+              .then((win) => {
+                setStatus((cur) => (cur ? { ...cur, window: win } : cur));
+                showToast("Rolling transfer budget reset to 0.");
+              })
+              .catch(() => {})
+          }
+        >
+          Reset window counter
+        </button>
+      </div>
+    </div>
+  );
+}
