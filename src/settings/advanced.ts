@@ -385,6 +385,7 @@ export const ADVANCED: AdvDef[] = [
   // ---- Speed and memory ----
   num(70, "perf.prefetchDelayMs", "Speed and memory", "Pointer rest before preloading a folder", 0, 1000, "ms"),
   num(90, "perf.thumbDelayMs", "Speed and memory", "Wait before making a thumbnail", 0, 1000, "ms", "Scrolling fast skips the work."),
+  num(0, "perf.bgReadLimitKb", "Speed and memory", "Background read speed limit (SSD guard)", 0, 100_000_000, "KB/s", "Maximum rate for background thumbnail decoding and file inspection reads, in KB per second (1024 KB/s = 1 MB/s). 0 means unlimited."),
   num(10, "perf.overscanRows", "Speed and memory", "Extra rows drawn beyond the screen", 2, 200),
   num(100, "metrics.refreshMs", "Speed and memory", "Metrics and telemetry update interval", 10, 5000, "ms", "How often the on-demand Metrics monitor samples app & system telemetry (10 ms to 5000 ms, default 100 ms). Only active while Metrics is open.", 10),
   text("", "metrics.logDir", "Logs", "Metrics log and export folder", "Choose a folder inside Metrics or enter a path", "Folder where JSON/CSV snapshots and continuous JSONL telemetry logs are saved from the Metrics window."),

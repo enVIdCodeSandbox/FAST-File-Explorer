@@ -79,6 +79,7 @@ interface Level {
   thumbQuality?: "draft" | "normal" | "sharp";
   prewarmImages?: "auto" | "on" | "off";
   maxImageMb?: number;
+  bgReadLimitKb?: number;
 }
 
 const LEVELS: Level[] = [
@@ -89,7 +90,7 @@ const LEVELS: Level[] = [
     description: "Does the minimum: one worker thread, software rendering, almost no caching, no search index, no thumbnails, no folder sizes, stepped lightest animations when enabled, and nothing saved to disk. Search scans the folder you are in.",
     recommendedFor: "Very old or very small devices: a Raspberry Pi Zero, a PC with 2 GB of memory or less, a thin client, or a remote desktop session over a slow link.",
     minRamGb: 0, minCores: 1, cpu: 5, memory: 1,
-    renderBackend: "software", hwAccel: false, gpuRaster: false, zeroCopy: false, vsync: true, procPriority: "low", loadRefresh: "gentle", prefetchMs: 250, thumbMs: 250, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 16,
+    renderBackend: "software", hwAccel: false, gpuRaster: false, zeroCopy: false, vsync: true, procPriority: "low", loadRefresh: "gentle", prefetchMs: 250, thumbMs: 250, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 16, bgReadLimitKb: 2048,
   },
   {
     id: "feather", name: "Feather", threads: 1, cacheMb: 16, index: false, allDrives: false, listings: true, prefetch: false,
@@ -98,7 +99,7 @@ const LEVELS: Level[] = [
     description: "Very light. Remembers a few folder listings, still no index or thumbnails, and keeps its work on one thread.",
     recommendedFor: "Old netbooks, single-board computers such as a Raspberry Pi 3, and budget tablets with 2 to 3 GB of memory.",
     minRamGb: 2, minCores: 1, cpu: 10, memory: 2,
-    renderBackend: "auto", hwAccel: true, gpuRaster: false, zeroCopy: false, vsync: true, procPriority: "low", loadRefresh: "gentle", prefetchMs: 160, thumbMs: 180, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 24,
+    renderBackend: "auto", hwAccel: true, gpuRaster: false, zeroCopy: false, vsync: true, procPriority: "low", loadRefresh: "gentle", prefetchMs: 160, thumbMs: 180, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 24, bgReadLimitKb: 8192,
   },
   {
     id: "reduced", name: "Reduced", threads: 2, cacheMb: 48, index: false, allDrives: false, listings: true, prefetch: false,
@@ -107,7 +108,7 @@ const LEVELS: Level[] = [
     description: "Light. Small thumbnails and folder sizes come back, but there is still no background indexing, so nothing works while you are idle.",
     recommendedFor: "Older laptops and desktops with 3 to 4 GB of memory and two cores, or any machine you want kept quiet.",
     minRamGb: 3, minCores: 2, cpu: 20, memory: 4,
-    renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: false, vsync: true, procPriority: "normal", loadRefresh: "gentle", prefetchMs: 120, thumbMs: 140, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 32,
+    renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: false, vsync: true, procPriority: "normal", loadRefresh: "gentle", prefetchMs: 120, thumbMs: 140, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 32, bgReadLimitKb: 16384,
   },
   {
     id: "acceptable", name: "Acceptable", threads: 2, cacheMb: 128, index: true, allDrives: false, listings: true, prefetch: false,
@@ -116,7 +117,7 @@ const LEVELS: Level[] = [
     description: "Search becomes instant: your home folder is indexed in the background, using two threads. No preloading yet.",
     recommendedFor: "Basic laptops and mini PCs with 4 GB of memory, such as entry-level Chromebooks running Linux or older Celeron and Atom machines.",
     minRamGb: 4, minCores: 2, cpu: 35, memory: 8,
-    renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: false, vsync: true, procPriority: "normal", loadRefresh: "normal", prefetchMs: 90, thumbMs: 110, thumbQuality: "normal", prewarmImages: "off", maxImageMb: 48,
+    renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: false, vsync: true, procPriority: "normal", loadRefresh: "normal", prefetchMs: 90, thumbMs: 110, thumbQuality: "normal", prewarmImages: "off", maxImageMb: 48, bgReadLimitKb: 32768,
   },
   {
     id: "average", name: "Average", threads: 4, cacheMb: 256, index: true, allDrives: false, listings: true, prefetch: true,
@@ -125,7 +126,7 @@ const LEVELS: Level[] = [
     description: "A sensible middle: four threads, a 256 MB cache, preloading of folders you are likely to open, and smooth animations when enabled.",
     recommendedFor: "Typical office laptops and older desktops with 4 to 8 GB of memory and four cores.",
     minRamGb: 6, minCores: 4, cpu: 50, memory: 10,
-    renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: true, vsync: true, procPriority: "normal", loadRefresh: "normal", prefetchMs: 70, thumbMs: 90, thumbQuality: "normal", prewarmImages: "off", maxImageMb: 64,
+    renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: true, vsync: true, procPriority: "normal", loadRefresh: "normal", prefetchMs: 70, thumbMs: 90, thumbQuality: "normal", prewarmImages: "off", maxImageMb: 64, bgReadLimitKb: 65536,
   },
   {
     id: "satisfactory", name: "Satisfactory", threads: 4, cacheMb: 384, index: true, allDrives: false, listings: true, prefetch: true,
@@ -134,7 +135,7 @@ const LEVELS: Level[] = [
     description: "Like Average with a larger cache and a longer list of remembered folders, so going back and forth stays instant.",
     recommendedFor: "Mainstream laptops with 8 GB of memory, such as a 2018 to 2021 ultrabook.",
     minRamGb: 8, minCores: 4, cpu: 50, memory: 12,
-    renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: true, vsync: true, procPriority: "normal", loadRefresh: "normal", prefetchMs: 60, thumbMs: 75, thumbQuality: "normal", prewarmImages: "off", maxImageMb: 96,
+    renderBackend: "auto", hwAccel: true, gpuRaster: true, zeroCopy: true, vsync: true, procPriority: "normal", loadRefresh: "normal", prefetchMs: 60, thumbMs: 75, thumbQuality: "normal", prewarmImages: "off", maxImageMb: 96, bgReadLimitKb: 131072,
   },
   {
     id: "decent", name: "Decent", threads: 6, cacheMb: 512, index: true, allDrives: true, listings: true, prefetch: true,
@@ -235,6 +236,7 @@ function perfPatch(l: Level): Patch {
     "advanced.perf.overscanRows": l.overscan,
     "advanced.perf.prefetchDelayMs": l.prefetchMs ?? 70,
     "advanced.perf.thumbDelayMs": l.thumbMs ?? 90,
+    "advanced.perf.bgReadLimitKb": l.bgReadLimitKb ?? 0,
     "advanced.perf.loadRefresh": l.loadRefresh ?? "auto",
     "advanced.files.folderSizes": l.folderSizes,
     "advanced.files.sizeCache": l.sizeCache,
@@ -292,7 +294,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-essential", name: "Essential", threads: 1, cacheMb: 8, index: false, allDrives: false, listings: false, prefetch: false,
     thumbs: false, thumbPx: 48, overscan: 2, folderSizes: false, sizeCache: false, thumbDiskMb: 0, keepUsage: false,
-    keepHardware: false, batterySaver: true, compactIdle: true, thumbMs: 120, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 24,
+    keepHardware: false, batterySaver: true, compactIdle: true, thumbMs: 120, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 24, bgReadLimitKb: 2048,
     description: "The least it can do: one worker thread, nothing kept in memory or on storage, no thumbnails, no folder sizes and no search index. Search looks through the folder you are in.",
     recommendedFor: "Phones with 2 GB of memory or less: Android Go phones, phones from before about 2018, and very old tablets.",
     minRamGb: 0, minCores: 1, cpu: 8, memory: 2,
@@ -300,7 +302,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-light", name: "Light", threads: 1, cacheMb: 16, index: false, allDrives: false, listings: true, prefetch: false,
     thumbs: true, thumbPx: 48, overscan: 3, folderSizes: false, sizeCache: false, thumbDiskMb: 16, keepUsage: false,
-    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 65, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 32,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 65, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 32, bgReadLimitKb: 4096,
     description: "Still one thread. Remembers the last few folders so going back is instant, and shows small thumbnails. No folder sizes or search index.",
     recommendedFor: "Phones with 3 GB of memory: entry-level phones and older tablets.",
     minRamGb: 3, minCores: 4, cpu: 10, memory: 2,
@@ -308,7 +310,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-balanced", name: "Balanced", threads: 2, cacheMb: 32, index: false, allDrives: false, listings: true, prefetch: false,
     thumbs: true, thumbPx: 64, overscan: 4, folderSizes: false, sizeCache: true, thumbDiskMb: 48, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 45, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 48,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 45, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 48, bgReadLimitKb: 8192,
     description: "Two threads and a 32 MB cache. Thumbnails are kept on storage so picture folders open quickly. Folder sizes are shown only where they were measured before.",
     recommendedFor: "Phones with 4 GB of memory: most budget phones of the last few years.",
     minRamGb: 4, minCores: 6, cpu: 15, memory: 3,
@@ -316,7 +318,7 @@ const MOBILE_LEVELS: Level[] = [
   {
     id: "m-smooth", name: "Smooth", threads: 2, cacheMb: 64, index: false, allDrives: false, listings: true, prefetch: false,
     thumbs: true, thumbPx: 96, overscan: 6, folderSizes: true, sizeCache: true, thumbDiskMb: 96, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 30, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 64,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 30, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 64, bgReadLimitKb: 16384,
     description: "Sharper thumbnails and folder sizes measured in the background, still on two threads. No search index, so nothing runs while the app is idle.",
     recommendedFor: "Phones with 6 GB of memory: mid-range phones and most tablets.",
     minRamGb: 6, minCores: 8, cpu: 20, memory: 4,

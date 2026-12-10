@@ -647,6 +647,22 @@ export interface Asset {
 
 export type AssetKind = "font" | "css" | "image";
 
+export interface WindowBudgetSnapshot {
+  enabled: boolean;
+  capBytes: number;
+  windowSecs: number;
+  pauseWhenFull: boolean;
+  usedBytes: number;
+  remainingBytes: number;
+}
+
+export interface DataLimitsStatus {
+  window: WindowBudgetSnapshot;
+  maxSpeedKb: number;
+  targetSpeedKb: number;
+  bgReadLimitKb: number;
+}
+
 export interface Settings {
   general: {
     showHidden: boolean;
@@ -736,6 +752,9 @@ export interface Settings {
     targetSpeedKb: number;
     maxMinutes: number;
     onTimeLimit: "stop" | "pause";
+    periodCapMb: number;
+    periodMinutes: number;
+    onPeriodLimit: "pause" | "pace";
     defaultPriority: "low" | "normal" | "high";
     maxActive: number;
     sameDiskTurns: boolean;
@@ -1203,6 +1222,8 @@ export const api = {
   updateForgetFailure: () => invoke<void>("update_forget_failure"),
   transferAdjust: (id: number, what: "speed" | "priority" | "time" | "startNow" | "skipFolder", value?: string, stop?: boolean) =>
     invoke<void>("transfer_adjust", { id, what, value, stop }),
+  getDataLimitsStatus: () => invoke<DataLimitsStatus>("get_data_limits_status"),
+  resetDataLimitWindow: () => invoke<WindowBudgetSnapshot>("reset_data_limit_window"),
   transferControl: (id: number, action: "pause" | "resume" | "cancel") =>
     invoke<void>("transfer_control", { id, action }),
   checkAccess: (job: Job) => invoke<AccessCheck>("check_access", { job }),

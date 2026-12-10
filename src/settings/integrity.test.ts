@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { adv, ADVANCED } from "./advanced";
 import { KEY_COMMANDS, KEY_GROUPS } from "./keys";
+import { PERF_PRESETS } from "./presets";
 import { SECTIONS, SETTINGS } from "./schema";
 
 describe("global settings and keyboard schema integrity", () => {
@@ -26,5 +27,27 @@ describe("global settings and keyboard schema integrity", () => {
     for (const k of KEY_COMMANDS) {
       expect(groups.has(k.group), `${k.id} has unknown group ${k.group}`).toBe(true);
     }
+  });
+
+  it("exposes Data & speed limits controls and scales background read limits across performance tiers", () => {
+    expect(SECTIONS).toContain("Data & speed limits");
+    const limitKeys = SETTINGS.filter((s) => s.section === "Data & speed limits").map((s) => s.key);
+    expect(limitKeys).toEqual(
+      expect.arrayContaining([
+        "transfer.dataLimitsStatus",
+        "transfer.maxSpeedKb",
+        "transfer.targetSpeedKb",
+        "transfer.periodCapMb",
+        "transfer.periodMinutes",
+        "transfer.onPeriodLimit",
+        "transfer.maxMinutes",
+        "transfer.onTimeLimit",
+        "advanced.perf.bgReadLimitKb",
+      ]),
+    );
+
+    expect(PERF_PRESETS[0].patch["advanced.perf.bgReadLimitKb"]).toBe(2048);
+    expect(PERF_PRESETS.at(-1)!.patch["advanced.perf.bgReadLimitKb"]).toBe(0);
+    expect(adv<number>(null, "perf.bgReadLimitKb")).toBe(0);
   });
 });
