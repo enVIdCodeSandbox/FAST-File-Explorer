@@ -320,21 +320,38 @@ fn service_ports(remote: &str) -> &'static [u16] {
     }
 }
 
+fn mount_readable(mount: &str, wait: std::time::Duration) -> bool {
+    let path = mount.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(std::fs::read_dir(&path).is_ok());
+    });
+    rx.recv_timeout(wait).unwrap_or(false)
+}
+
 /// Mark each network drive that cannot be reached as offline: asked of the server, every time this is called, all at
 /// once (a drive that is mapped keeps looking fine for a while after its server has gone). Takes at most about two seconds.
 pub fn check_network(drives: &mut [Drive]) {
     let wait = std::time::Duration::from_millis(1500);
-    let jobs: Vec<(usize, String, &'static [u16])> = drives
+    let jobs: Vec<(usize, String, &'static [u16], String)> = drives
         .iter()
         .enumerate()
         .filter(|(_, d)| d.media == Media::Network && d.online)
         .filter_map(|(i, d)| {
             let share = parse_remote(d.remote.as_deref()?)?;
-            Some((i, share.server, service_ports(&share.remote)))
+            Some((i, share.server, service_ports(&share.remote), d.mount.clone()))
         })
         .collect();
     let answers: Vec<(usize, bool)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = jobs.iter().map(|(i, host, ports)| scope.spawn(move || (*i, can_connect(host, ports, wait)))).collect();
+        let handles: Vec<_> = jobs
+            .iter()
+            .map(|(i, host, ports, mount)| {
+                scope.spawn(move || {
+                    let ok = can_connect(host, ports, wait) || mount_readable(mount, wait);
+                    (*i, ok)
+                })
+            })
+            .collect();
         handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
     for (i, ok) in answers {
@@ -520,11 +537,15 @@ mod win {
                     let _ = name_tx.send((rc == 0).then(|| text(&buf)));
                 });
             }
+            let mount_probe = mount.clone();
             std::thread::spawn(move || {
                 let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-                let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) };
+                let mut ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } != 0;
+                if !ok && kind == DRIVE_REMOTE {
+                    ok = std::fs::read_dir(&mount_probe).is_ok();
+                }
                 let info = if kind == DRIVE_REMOTE { None } else { volume_info(&root) };
-                let _ = tx.send((ok != 0, total, avail, info));
+                let _ = tx.send((ok, total, avail, info));
             });
             pending.push((letter, mount, kind, rx, name_rx));
         }
@@ -591,11 +612,12 @@ mod win {
                 continue;
             }
             let wide: Vec<u16> = mount.encode_utf16().chain(std::iter::once(0)).collect();
+            let mount_probe = mount.clone();
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
                 let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-                let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-                let _ = tx.send((ok != 0, total, avail));
+                let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0 || std::fs::read_dir(&mount_probe).is_ok();
+                let _ = tx.send((ok, total, avail));
             });
             let (online, total, available) =
                 rx.recv_timeout(Duration::from_millis(1500)).unwrap_or((false, 0, 0));
