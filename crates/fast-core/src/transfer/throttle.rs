@@ -2,6 +2,8 @@
 //! app) and a queue that lets only so many transfers work at once, highest priority first.
 
 use parking_lot::Mutex;
+use serde::Serialize;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -54,6 +56,186 @@ impl Limiter {
 pub fn global_limiter() -> &'static Limiter {
     static G: OnceLock<Limiter> = OnceLock::new();
     G.get_or_init(Limiter::default)
+}
+
+/// Separate read-speed cap for background thumbnail / sniffing reads (bytes per second, 0 = unlimited).
+pub fn background_read_limiter() -> &'static Limiter {
+    static G: OnceLock<Limiter> = OnceLock::new();
+    G.get_or_init(Limiter::default)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowDecision {
+    Allow,
+    Wait(Duration),
+    Exhausted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowSnapshot {
+    pub enabled: bool,
+    pub cap_bytes: u64,
+    pub window_secs: u64,
+    pub pause_when_full: bool,
+    pub used_bytes: u64,
+    pub remaining_bytes: u64,
+}
+
+#[derive(Default)]
+struct WindowState {
+    buckets: VecDeque<(Instant, u64)>,
+    used: u64,
+}
+
+/// Rolling-window data transfer and read budget over a configurable duration (e.g. N MB per M minutes).
+pub struct WindowBudget {
+    cap_bytes: AtomicU64,
+    window_secs: AtomicU64,
+    pause_when_full: AtomicBool,
+    state: Mutex<WindowState>,
+}
+
+impl Default for WindowBudget {
+    fn default() -> Self {
+        Self {
+            cap_bytes: AtomicU64::new(0),
+            window_secs: AtomicU64::new(3600),
+            pause_when_full: AtomicBool::new(true),
+            state: Mutex::new(WindowState::default()),
+        }
+    }
+}
+
+impl WindowBudget {
+    pub fn configure(&self, cap_bytes: u64, window_secs: u64, pause_when_full: bool) {
+        self.cap_bytes.store(cap_bytes, Ordering::Relaxed);
+        self.window_secs.store(window_secs.max(1), Ordering::Relaxed);
+        self.pause_when_full.store(pause_when_full, Ordering::Relaxed);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.cap_bytes.load(Ordering::Relaxed) > 0 && self.window_secs.load(Ordering::Relaxed) > 0
+    }
+
+    pub fn reset(&self) {
+        let mut s = self.state.lock();
+        s.buckets.clear();
+        s.used = 0;
+    }
+
+    fn prune(s: &mut WindowState, now: Instant, window: Duration) {
+        while let Some(&(t, bytes)) = s.buckets.front() {
+            if now.saturating_duration_since(t) >= window {
+                s.buckets.pop_front();
+                s.used = s.used.saturating_sub(bytes);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn push_bucket(s: &mut WindowState, now: Instant, window_secs: u64, n: u64) {
+        let bucket_secs = (window_secs / 60).max(1);
+        let span = Duration::from_secs(bucket_secs);
+        if let Some(last) = s.buckets.back_mut() {
+            if now.saturating_duration_since(last.0) < span {
+                last.1 = last.1.saturating_add(n);
+                s.used = s.used.saturating_add(n);
+                return;
+            }
+        }
+        s.buckets.push_back((now, n));
+        s.used = s.used.saturating_add(n);
+    }
+
+    pub fn snapshot(&self) -> WindowSnapshot {
+        self.snapshot_at(Instant::now())
+    }
+
+    pub fn snapshot_at(&self, now: Instant) -> WindowSnapshot {
+        let cap = self.cap_bytes.load(Ordering::Relaxed);
+        let secs = self.window_secs.load(Ordering::Relaxed).max(1);
+        let pause_when_full = self.pause_when_full.load(Ordering::Relaxed);
+        let mut s = self.state.lock();
+        Self::prune(&mut s, now, Duration::from_secs(secs));
+        WindowSnapshot {
+            enabled: cap > 0,
+            cap_bytes: cap,
+            window_secs: secs,
+            pause_when_full,
+            used_bytes: s.used,
+            remaining_bytes: if cap > 0 { cap.saturating_sub(s.used) } else { u64::MAX },
+        }
+    }
+
+    pub fn reserve(&self, n: u64) -> WindowDecision {
+        self.reserve_at(n, Instant::now())
+    }
+
+    pub fn reserve_at(&self, n: u64, now: Instant) -> WindowDecision {
+        let cap = self.cap_bytes.load(Ordering::Relaxed);
+        if cap == 0 || n == 0 {
+            return WindowDecision::Allow;
+        }
+        let secs = self.window_secs.load(Ordering::Relaxed).max(1);
+        let window = Duration::from_secs(secs);
+        let mut s = self.state.lock();
+        Self::prune(&mut s, now, window);
+        // Allow one chunk when the window is empty even if chunk size exceeds a tiny cap so jobs never deadlock.
+        if s.used.saturating_add(n) <= cap || s.used == 0 {
+            Self::push_bucket(&mut s, now, secs, n);
+            return WindowDecision::Allow;
+        }
+        if self.pause_when_full.load(Ordering::Relaxed) {
+            return WindowDecision::Exhausted;
+        }
+        let need_to_free = s.used.saturating_add(n).saturating_sub(cap);
+        let mut freed = 0u64;
+        let mut until = Duration::from_millis(50);
+        for &(t, bytes) in &s.buckets {
+            freed = freed.saturating_add(bytes);
+            if freed >= need_to_free {
+                until = (t + window).saturating_duration_since(now).max(Duration::from_millis(10));
+                break;
+            }
+        }
+        WindowDecision::Wait(until)
+    }
+
+    /// Charge background SSD reads against the active rolling budget without blocking.
+    pub fn record_read(&self, n: u64) {
+        self.record_read_at(n, Instant::now());
+    }
+
+    pub fn record_read_at(&self, n: u64, now: Instant) {
+        let cap = self.cap_bytes.load(Ordering::Relaxed);
+        if cap == 0 || n == 0 {
+            return;
+        }
+        let secs = self.window_secs.load(Ordering::Relaxed).max(1);
+        let mut s = self.state.lock();
+        Self::prune(&mut s, now, Duration::from_secs(secs));
+        Self::push_bucket(&mut s, now, secs, n);
+    }
+}
+
+/// Global rolling-window transfer and SSD read budget configured by user settings.
+pub fn global_window_budget() -> &'static WindowBudget {
+    static G: OnceLock<WindowBudget> = OnceLock::new();
+    G.get_or_init(WindowBudget::default)
+}
+
+/// Throttle non-transfer disk reads (thumbnails, content sniffing) when a background read limit is set.
+pub fn pace_background_read(bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    let wait = background_read_limiter().reserve(bytes);
+    if !wait.is_zero() {
+        std::thread::sleep(wait.min(Duration::from_secs(2)));
+    }
+    global_window_budget().record_read(bytes);
 }
 
 /// The queue every transfer passes through before it starts working.
@@ -294,5 +476,41 @@ mod tests {
         g.join_on(3, p(NORMAL), f(), Vec::new()); // free, and there is room
         assert!(!g.try_enter(2));
         assert!(g.try_enter(3), "the one behind it is not stuck behind a disk wait");
+    }
+
+    #[test]
+    fn window_budget_enforces_rolling_cap_and_expires_old_usage() {
+        let b = WindowBudget::default();
+        let t0 = Instant::now();
+        b.configure(1_000, 60, true);
+        assert_eq!(b.reserve_at(600, t0), WindowDecision::Allow);
+        assert_eq!(b.reserve_at(400, t0 + Duration::from_secs(10)), WindowDecision::Allow);
+        assert_eq!(b.reserve_at(100, t0 + Duration::from_secs(20)), WindowDecision::Exhausted);
+
+        let snap = b.snapshot_at(t0 + Duration::from_secs(20));
+        assert_eq!(snap.used_bytes, 1_000);
+        assert_eq!(snap.remaining_bytes, 0);
+
+        // Once the first 600-byte bucket ages out after 60 seconds, capacity frees up.
+        assert_eq!(b.reserve_at(500, t0 + Duration::from_secs(61)), WindowDecision::Allow);
+        assert_eq!(b.snapshot_at(t0 + Duration::from_secs(61)).used_bytes, 900);
+
+        // Pace mode returns a Wait duration rather than Exhausted.
+        b.configure(1_000, 60, false);
+        match b.reserve_at(200, t0 + Duration::from_secs(62)) {
+            WindowDecision::Wait(d) => assert!(d >= Duration::from_secs(8) && d <= Duration::from_secs(9), "{d:?}"),
+            other => panic!("expected Wait, got {other:?}"),
+        }
+
+        b.reset();
+        assert_eq!(b.snapshot_at(t0 + Duration::from_secs(62)).used_bytes, 0);
+    }
+
+    #[test]
+    fn background_read_limiter_tracks_and_reserves_bytes() {
+        let l = Limiter::new(10_000);
+        assert_eq!(l.reserve(5_000), Duration::ZERO);
+        let wait = l.reserve(5_000);
+        assert!(wait > Duration::from_millis(400) && wait <= Duration::from_millis(500), "{wait:?}");
     }
 }
