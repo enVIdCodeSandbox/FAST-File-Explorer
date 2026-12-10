@@ -77,6 +77,7 @@ pub fn sniff_path(path: &Path) -> io::Result<Option<&'static str>> {
     }
     let mut head = Vec::with_capacity(HEAD);
     std::fs::File::open(path)?.take(HEAD as u64).read_to_end(&mut head)?;
+    crate::transfer::throttle::pace_background_read(head.len() as u64);
     let found = sniff_head(&ext, &head);
     let mut seen = SEEN.lock().unwrap();
     let map = seen.get_or_insert_with(HashMap::new);

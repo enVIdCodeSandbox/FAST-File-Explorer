@@ -206,8 +206,10 @@ pub fn thumbnail_with(path: &Path, px: u32, cache_dir: Option<&Path>, opts: &Opt
             let mut file = fs::File::open(path).map_err(|e| CoreError::io(path, e))?;
             let (orient, fast_thumb) = exif_thumb_and_orientation(&mut file, render_px);
             if let Some(exif_bytes) = fast_thumb {
+                crate::transfer::throttle::pace_background_read(exif_bytes.len() as u64);
                 exif_bytes
             } else {
+                crate::transfer::throttle::pace_background_read(meta.len());
                 let _ = file.seek(std::io::SeekFrom::Start(0));
                 let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
                     .with_guessed_format()
@@ -223,7 +225,10 @@ pub fn thumbnail_with(path: &Path, px: u32, cache_dir: Option<&Path>, opts: &Opt
                 encode(upright(img.thumbnail(render_px, render_px), orient))?
             }
         }
-        Kind::Document | Kind::Video => fit(&render::render(path, render_px, kind, opts)?, render_px)?,
+        Kind::Document | Kind::Video => {
+            crate::transfer::throttle::pace_background_read(meta.len().min(64 * 1024 * 1024));
+            fit(&render::render(path, render_px, kind, opts)?, render_px)?
+        }
     };
 
     // Best effort: a failed cache write only costs a re-render next time.
@@ -396,6 +401,7 @@ pub fn via_local_copy(path: &Path, px: u32, opts: &Options, head_bytes: u64, max
     let copy = dir.join(format!("t.{ext}"));
     let result = (|| {
         let copy_bytes = |limit: u64| -> Result<()> {
+            crate::transfer::throttle::pace_background_read(limit.min(size));
             let mut src = fs::File::open(path).map_err(|e| CoreError::io(path, e))?.take(limit);
             let mut dst = fs::File::create(&copy).map_err(|e| CoreError::io(&copy, e))?;
             std::io::copy(&mut src, &mut dst).map_err(|e| CoreError::io(path, e))?;
