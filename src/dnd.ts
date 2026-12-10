@@ -287,12 +287,14 @@ export function beginDrag(
   };
 
   let staging: Promise<string[] | null> | null = null;
+  let stagingToken = 0;
 
   // Items on a phone or server are not files here. At the edge of the window they are fetched, and the system drag
   // starts when they have arrived; the button stays held meanwhile. Coming back inside, or letting go, stops it.
   let fetchToken = 0;
   let fetching: { handle: DragFetch | null } | null = null;
   let handingOver = false;
+  let stagingWait = false;
   const stopFetching = () => {
     fetchToken++;
     const f = fetching;
@@ -333,7 +335,7 @@ export function beginDrag(
   const move = (e: PointerEvent) => {
     // The button is already up but the release never reached the page (it happened over another window, a menu, or
     // while the system took over): the drag must not stay stuck to the pointer. It ends where the button was let go.
-    if (e.buttons === 0 && e.pointerType === "mouse") return finish(payload !== null);
+    if (e.buttons === 0 && e.pointerType === "mouse") return finish(!stagingWait && payload !== null);
     last = { x: e.clientX, y: e.clientY };
     mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey };
     if (!payload) {
@@ -343,9 +345,11 @@ export function beginDrag(
       // Keep pointermove firing outside the window bounds (notably macOS WKWebView) until handoff to OS drag.
       if (pointerId !== null && captureEl && "setPointerCapture" in captureEl) {
         try {
+          captureEl.addEventListener("lostpointercapture", lost);
           captureEl.setPointerCapture(pointerId);
           captured = true;
         } catch {
+          captureEl.removeEventListener("lostpointercapture", lost);
           /* ignore synthetic or detached targets */
         }
       }
@@ -354,15 +358,23 @@ export function beginDrag(
       // Items inside an archive do not exist on disk. Unpack them now, while the pointer is
       // still crossing the window, so they are ready when it reaches the edge.
       if (payload.paths.length && payload.paths.every(isArchiveLoc)) {
-        staging = api.archiveStage(payload.paths).catch((err) => {
-          useStore.getState().showToast(String(err));
-          return null;
-        });
+        const token = ++stagingToken;
+        staging = api.archiveStage(payload.paths).then(
+          (res) => (token === stagingToken ? res : null),
+          (err) => {
+            useStore.getState().showToast(String(err));
+            return null;
+          },
+        );
       }
     }
     // Out past the edge of the window: hand over to the system's own drag, so
     // another program receives the files as if they were dropped from a file manager.
     const outside = e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth - 1 || e.clientY > window.innerHeight - 1;
+    if (!outside && stagingWait) {
+      stagingWait = false;
+      stagingToken++;
+    }
     if (payload.paths.length && !payload.section && payload.paths.every(isRemote)) {
       if (outside) {
         if (!fetching) beginFetching(payload.paths);
@@ -374,15 +386,29 @@ export function beginDrag(
     if (outside && payload.paths.length && !payload.section) {
       const paths = payload.paths;
       const pending = staging;
-      finish(false);
-      void (async () => {
-        const real = pending ? await pending : paths;
-        if (!real) return;
-        noteOwnDrag(real);
-        crumb(`drag out of the window: ${real.length} item(s)`);
+      if (!pending) {
+        finish(false);
+        noteOwnDrag(paths);
+        crumb(`drag out of the window: ${paths.length} item(s)`);
         flushTrail();
-        await api.dragOut(real).catch((err) => useStore.getState().showToast(String(err)));
-      })();
+        void api.dragOut(paths).catch((err) => useStore.getState().showToast(String(err)));
+        return;
+      }
+      if (!stagingWait) {
+        stagingWait = true;
+        const token = stagingToken;
+        void pending.then((real) => {
+          stagingWait = false;
+          if (!real || token !== stagingToken) return;
+          handingOver = true;
+          finish(false);
+          noteOwnDrag(real);
+          crumb(`drag out of the window: ${real.length} item(s)`);
+          flushTrail();
+          return api.dragOut(real).catch((err) => useStore.getState().showToast(String(err)));
+        });
+      }
+      setView({ x: last.x, y: last.y, label: payload.label, count: payload.paths.length, text: "Unpacking archive to hand over…", ok: true });
       return;
     }
     evaluate();
@@ -401,7 +427,10 @@ export function beginDrag(
 
   function finish(commit: boolean) {
     if (cancelActiveDrag === cancel) cancelActiveDrag = null;
+    stagingToken++;
+    stagingWait = false;
     if (!handingOver) stopFetching();
+    if (captureEl) captureEl.removeEventListener("lostpointercapture", lost);
     if (captured && pointerId !== null && captureEl && "releasePointerCapture" in captureEl) {
       captured = false;
       try {
@@ -434,6 +463,7 @@ export function beginDrag(
     if (commit && done.payload && done.verdict.ok) void drop(done.payload, done.hit, done.verdict, mods);
   }
   const cancel = () => finish(false);
+  cancelActiveDrag?.();
   cancelActiveDrag = cancel;
 
   window.addEventListener("pointermove", move);

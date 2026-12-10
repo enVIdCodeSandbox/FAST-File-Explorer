@@ -78,7 +78,7 @@ export async function listenForExternalDrops(): Promise<() => void> {
         view: {
           x: p.position.x / dpr,
           y: p.position.y / dpr,
-          label: paths ? baseName(paths[0]) : (prev?.label ?? ""),
+          label: paths?.length ? baseName(paths[0]) : (prev?.label ?? ""),
           count,
           ok: !!dest,
           text: dest ? (insideArchive(dest) ? `Add to ${baseName(insideArchive(dest) ?? "")}` : `Copy to ${baseName(dest) || dest}`) : "Open a folder to drop files here",
