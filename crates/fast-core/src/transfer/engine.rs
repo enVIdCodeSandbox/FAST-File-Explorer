@@ -318,9 +318,9 @@ thread_local! {
 }
 
 impl Shared {
-    /// Is any speed limit (this transfer's or the whole app's) in force?
+    /// Is any speed limit (this transfer's, the whole app's, or rolling period budget) in force?
     fn limited(&self) -> bool {
-        self.limiter.rate() > 0 || throttle::global_limiter().rate() > 0
+        self.limiter.rate() > 0 || throttle::global_limiter().rate() > 0 || throttle::global_window_budget().is_enabled()
     }
     /// A block size that keeps a limited copy smooth: about an eighth of a second of the limit.
     fn chunk_len(&self, buffer: usize) -> usize {
@@ -343,6 +343,24 @@ impl Shared {
             wait -= slice;
             if !self.checkpoint() {
                 return false;
+            }
+        }
+        loop {
+            match throttle::global_window_budget().reserve(n) {
+                throttle::WindowDecision::Allow => break,
+                throttle::WindowDecision::Wait(w) => {
+                    let slice = w.min(Duration::from_millis(50));
+                    std::thread::sleep(slice);
+                    if !self.checkpoint() {
+                        return false;
+                    }
+                }
+                throttle::WindowDecision::Exhausted => {
+                    let _ = self.control.compare_exchange(ST_RUN, ST_PAUSE, Ordering::Relaxed, Ordering::Relaxed);
+                    if !self.checkpoint() {
+                        return false;
+                    }
+                }
             }
         }
         self.checkpoint()
