@@ -5,8 +5,11 @@ import {
   clearRememberedDevices,
   didPathReconnect,
   disconnectedDeviceForPath,
+  isDriveOnline,
+  markPathLive,
   rememberDevicesAndDrives,
   summarizeDisconnectedPaths,
+  unmarkPathLive,
 } from "./deviceConnection";
 
 const phone = (overrides: Partial<Device> = {}): Device => ({
@@ -140,5 +143,39 @@ describe("deviceConnection", () => {
     const after = { devices: [phone()], drives: [drive()], os: "windows", devicesLoaded: true, drivesLoaded: true };
     expect(didPathReconnect("mtp://3f9a000011112222/Internal storage/DCIM/Camera", before, after)).toBe(true);
     expect(didPathReconnect("mtp://3f9a000011112222/Internal storage/DCIM/Camera", after, after)).toBe(false);
+  });
+
+  it("treats the media share and live-loaded network shares as online even when backend reports offline", () => {
+    const mediaShare = drive({
+      name: "media (\\\\192.168.100.1) (U:)",
+      mount: "U:\\",
+      fs: "network",
+      media: "network",
+      remote: "\\\\192.168.100.1\\media",
+      online: false,
+    });
+    const otherShare = drive({
+      name: "work (\\\\192.168.100.1) (W:)",
+      mount: "W:\\",
+      fs: "network",
+      media: "network",
+      remote: "\\\\192.168.100.1\\work",
+      online: false,
+    });
+    const snap = { devices: [], drives: [mediaShare, otherShare], os: "windows", devicesLoaded: true, drivesLoaded: true };
+
+    expect(isDriveOnline(mediaShare, "windows")).toBe(true);
+    expect(disconnectedDeviceForPath("U:\\Erick Tran", snap)).toBeNull();
+
+    // Non-media offline shares stay offline until a listing succeeds, then stay live unless a disconnect error occurs.
+    expect(isDriveOnline(otherShare, "windows")).toBe(false);
+    expect(disconnectedDeviceForPath("W:\\richard", snap)?.reason).toBe("offline");
+
+    markPathLive("W:\\richard", snap.drives, "windows");
+    expect(isDriveOnline(otherShare, "windows")).toBe(true);
+    expect(disconnectedDeviceForPath("W:\\richard", snap)).toBeNull();
+
+    unmarkPathLive("U:\\Erick Tran", snap.drives, "windows");
+    expect(isDriveOnline(mediaShare, "windows")).toBe(false);
   });
 });

@@ -83,6 +83,8 @@ import {
   disconnectedBannerCopy,
   disconnectedDeviceForPath,
   looksLikeDisconnectErrorText,
+  markPathLive,
+  unmarkPathLive,
 } from "../util/deviceConnection";
 import { usePulse } from "../util/pulse";
 import { COLUMN_MAX_WIDTH } from "../util/limits";
@@ -449,11 +451,15 @@ export function FileView({ path }: { path: string }) {
   }, [path, version, settings.general.showHidden, progressive]);
 
   // Apply background watcher & cache-revalidation pushes silently in-place without calling listDir again.
-  const seenPatchSeqRef = useRef<Record<string, number>>({});
+  const seenPatchSeqRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     if (!dirPatch || dirKey(dirPatch.listing.path) !== key) return;
-    if ((seenPatchSeqRef.current[key] ?? 0) >= dirPatch.seq) return;
-    seenPatchSeqRef.current[key] = dirPatch.seq;
+    if ((seenPatchSeqRef.current.get(key) ?? 0) >= dirPatch.seq) return;
+    seenPatchSeqRef.current.set(key, dirPatch.seq);
+    if (seenPatchSeqRef.current.size > 128) {
+      const oldest = seenPatchSeqRef.current.keys().next().value;
+      if (oldest !== undefined) seenPatchSeqRef.current.delete(oldest);
+    }
     partialStreamRef.current = false;
     applyReconciledListing(dirPatch.listing);
   }, [dirPatch, key, applyReconciledListing]);
@@ -1781,6 +1787,15 @@ export function FileView({ path }: { path: string }) {
   };
 
   // Drag a heading to another place in the row; Name stays first.
+  const stopHeaderDragRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      clearTimeout(hoverTimer.current);
+      clearTimeout(press.current.timer);
+      stopHeaderDragRef.current?.();
+    },
+    [],
+  );
   const dragHeader = (def: ColumnDef, ev: React.PointerEvent) => {
     if (def.id === "name" || ev.button !== 0) return;
     const startX = ev.clientX;
@@ -1802,10 +1817,17 @@ export function FileView({ path }: { path: string }) {
       moving = true;
       setDragCol({ id: def.id, to: dropIndex(m.clientX) });
     };
-    const up = (m: PointerEvent) => {
+    const cleanup = () => {
+      if (stopHeaderDragRef.current === cancel) stopHeaderDragRef.current = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
       setDragCol(null);
+    };
+    const cancel = () => cleanup();
+    const up = (m: PointerEvent) => {
+      cleanup();
       if (!moving) return;
       // The click that follows a drag is not a request to sort.
       justDragged.current = true;
@@ -1815,8 +1837,12 @@ export function FileView({ path }: { path: string }) {
       if (to > from) to -= 1;
       useStore.getState().setColumns(moveColumnTo(columnSet, def.id, to), "here");
     };
+    stopHeaderDragRef.current?.();
+    stopHeaderDragRef.current = cancel;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
   };
 
   const openColFilter = (def: ColumnDef, x: number, y: number) => setColFilterOpen({ id: def.id, x, y });
@@ -1946,8 +1972,18 @@ export function FileView({ path }: { path: string }) {
   const loadingDir = useStore((s) => (s.loadingDir?.path === path ? s.loadingDir : null));
   const loadingBanner = loadingDir ? loadingNotice(loadingDir, Date.now(), formatDuration) : null;
   const deviceSnap = { devices, drives, os: info?.os, devicesLoaded, drivesLoaded };
+  useEffect(() => {
+    if (!error && current && !loading && !partialStreamRef.current) {
+      markPathLive(path, drives, info?.os);
+    } else if (error && looksLikeDisconnectErrorText(error)) {
+      unmarkPathLive(path, drives, info?.os);
+    }
+  }, [error, current, loading, path, drives, info?.os]);
   const disconnectedDev = disconnectedDeviceForPath(path, deviceSnap);
-  const disconnectedBanner = disconnectedDev ? disconnectedBannerCopy(disconnectedDev) : null;
+  const disconnectedBanner =
+    disconnectedDev && (!current || !!error || disconnectedDev.kind === "mobile")
+      ? disconnectedBannerCopy(disconnectedDev)
+      : null;
   const attributedError = error ? attributeDeviceError(error, [path], deviceSnap, "open this folder") : null;
   const isDisconnectErr = !!error && (!!disconnectedDev || looksLikeDisconnectErrorText(error));
 

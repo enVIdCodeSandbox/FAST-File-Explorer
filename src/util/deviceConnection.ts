@@ -23,9 +23,28 @@ export interface DeviceSnapshot {
   drivesLoaded?: boolean;
 }
 
+const MAX_REMEMBERED = 64;
 const rememberedMtp = new Map<string, string>();
 const rememberedDrives = new Map<string, string>();
 const rememberedMountDevices = new Map<string, { name: string; root: string; kind: "mobile" | "drive" }>();
+const liveDriveRoots = new Set<string>();
+const failedDriveRoots = new Set<string>();
+
+function capMap<K, V>(map: Map<K, V>, key: K, val: V): void {
+  if (!map.has(key) && map.size >= MAX_REMEMBERED) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+}
+
+function capSet<T>(set: Set<T>, val: T): void {
+  if (!set.has(val) && set.size >= MAX_REMEMBERED) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(val);
+}
 
 export const mtpKeyOf = (path: string | null | undefined): string | null => {
   if (!path || !/^mtp:\/\//i.test(path)) return null;
@@ -35,6 +54,43 @@ export const mtpKeyOf = (path: string | null | undefined): string | null => {
 
 const normWin = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const normUnix = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+const driveKey = (mount: string, os?: string) =>
+  os === "windows" || /^[A-Za-z]:/.test(mount) ? normWin(mount) : normUnix(mount.replace(/\\/g, "/"));
+
+/** True for a mounted share representing a `media` share/folder so it is treated as a regular online share even if backend probes mark it offline. */
+export function isMediaShareDrive(d: Pick<Drive, "media" | "name" | "mount" | "remote">): boolean {
+  if (d.media !== "network") return false;
+  if (d.remote && /(?:^|[\\/])media$/i.test(d.remote.replace(/[\\/]+$/, ""))) return true;
+  if (/^media(?:\s*\(|$)/i.test(d.name.trim())) return true;
+  return /(?:^|\/)media$/i.test(d.mount.replace(/\\/g, "/").replace(/\/+$/, ""));
+}
+
+/** True when `drive` is reported online, recently listed without error, or a non-failing `media` share. */
+export function isDriveOnline(drive: Drive, os?: string): boolean {
+  if (drive.online) return true;
+  const key = driveKey(drive.mount, os);
+  if (failedDriveRoots.has(key)) return false;
+  if (liveDriveRoots.has(key)) return true;
+  return isMediaShareDrive(drive);
+}
+
+/** Record that a path on a drive loaded cleanly, overriding stale offline flags for that drive. */
+export function markPathLive(path: string, drives: Drive[], os?: string): void {
+  const drive = findMatchingDrive(path, drives, os);
+  if (!drive) return;
+  const key = driveKey(drive.mount, os);
+  failedDriveRoots.delete(key);
+  capSet(liveDriveRoots, key);
+}
+
+/** Record that an operation or listing on a drive failed with a disconnect error. */
+export function unmarkPathLive(path: string, drives: Drive[], os?: string): void {
+  const drive = findMatchingDrive(path, drives, os);
+  if (!drive) return;
+  const key = driveKey(drive.mount, os);
+  liveDriveRoots.delete(key);
+  capSet(failedDriveRoots, key);
+}
 
 function pathStartsUnder(path: string, root: string, caseInsensitive: boolean): boolean {
   const p = caseInsensitive ? normWin(path) : normUnix(path.replace(/\\/g, "/"));
@@ -60,9 +116,9 @@ function findMatchingDrive(path: string, drives: Drive[], os?: string): Drive | 
 export function rememberDevicesAndDrives(devices: Device[], drives: Drive[], os?: string): void {
   for (const d of devices) {
     const key = mtpKeyOf(d.path);
-    if (key && d.name) rememberedMtp.set(key, d.name);
+    if (key && d.name) capMap(rememberedMtp, key, d.name);
     if (d.path && !isRemote(d.path) && d.name) {
-      rememberedMountDevices.set(normUnix(d.path), {
+      capMap(rememberedMountDevices, normUnix(d.path), {
         name: d.name,
         root: normUnix(d.path),
         kind: "mobile",
@@ -71,15 +127,18 @@ export function rememberDevicesAndDrives(devices: Device[], drives: Drive[], os?
   }
   const ci = os === "windows";
   for (const dr of drives) {
+    if (dr.online) {
+      failedDriveRoots.delete(driveKey(dr.mount, os));
+    }
     if (dr.mount && dr.name) {
-      rememberedDrives.set(ci ? normWin(dr.mount) : normUnix(dr.mount), dr.name);
+      capMap(rememberedDrives, ci ? normWin(dr.mount) : normUnix(dr.mount), dr.name);
     }
     const isRemovableMount =
       dr.removable ||
       (os === "macos" && /^\/Volumes\//i.test(dr.mount)) ||
       (os === "linux" && /^\/(?:media|run\/media|mnt)\//i.test(dr.mount));
     if (isRemovableMount && dr.mount) {
-      rememberedMountDevices.set(normUnix(dr.mount), {
+      capMap(rememberedMountDevices, normUnix(dr.mount), {
         name: dr.name || baseName(dr.mount) || dr.mount,
         root: normUnix(dr.mount),
         kind: "drive",
@@ -92,6 +151,8 @@ export function clearRememberedDevices(): void {
   rememberedMtp.clear();
   rememberedDrives.clear();
   rememberedMountDevices.clear();
+  liveDriveRoots.clear();
+  failedDriveRoots.clear();
 }
 
 /**
@@ -127,7 +188,7 @@ export function disconnectedDeviceForPath(path: string | null | undefined, snap:
   // 2. Mounted drive known to the OS: check whether it is currently offline / no media.
   const drive = findMatchingDrive(target, snap.drives, snap.os);
   if (drive) {
-    if (drive.online) return null;
+    if (isDriveOnline(drive, snap.os)) return null;
     const letter = /^[A-Za-z]:/.test(drive.mount) ? ` (${drive.mount.slice(0, 2).toUpperCase()})` : "";
     const label = drive.name ? (letter && !drive.name.includes(letter) ? `${drive.name}${letter}` : drive.name) : drive.mount;
     return {

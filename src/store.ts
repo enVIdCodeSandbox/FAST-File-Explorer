@@ -69,6 +69,7 @@ import {
   didPathReconnect,
   disconnectedDeviceForPath,
   looksLikeDisconnectErrorText,
+  markPathLive,
   rememberDevicesAndDrives,
   type DeviceSnapshot,
 } from "./util/deviceConnection";
@@ -900,7 +901,8 @@ export const useStore = create<State>((set, get) => ({
           history[t.historyIndex] = location;
           return { ...t, location, history };
         }
-        const history = [...t.history.slice(0, t.historyIndex + 1), location];
+        const rawHistory = [...t.history.slice(0, t.historyIndex + 1), location];
+        const history = rawHistory.length > 100 ? rawHistory.slice(-100) : rawHistory;
         return { ...t, location, history, historyIndex: history.length - 1 };
       }),
       selection: id === activeTab ? [] : get().selection,
@@ -1509,11 +1511,23 @@ export const useStore = create<State>((set, get) => ({
     }
   },
   applyDirUpdate: (listing) => {
+    markPathLive(listing.path, get().drives, get().info?.os);
     putInstantListing(listing, get().settings?.general.showHidden ?? false);
     const key = dirKey(listing.path);
     const prev = get().dirPatch;
     const seq = (prev[key]?.seq ?? 0) + 1;
-    set({ dirPatch: { ...prev, [key]: { listing, seq } } });
+    const nextPatch = { ...prev, [key]: { listing, seq } };
+    const patchKeys = Object.keys(nextPatch);
+    if (patchKeys.length > 64) {
+      const open = new Set(get().tabs.map((t) => dirKey(t.location)));
+      for (const k of patchKeys) {
+        if (k !== key && !open.has(k)) {
+          delete nextPatch[k];
+          if (Object.keys(nextPatch).length <= 64) break;
+        }
+      }
+    }
+    set({ dirPatch: nextPatch });
   },
 
   refreshTab: () => {
@@ -1591,8 +1605,8 @@ export const useStore = create<State>((set, get) => ({
     }
     if (p.phase === "cancelled" && p.errorCount === 0) get().finishJob("transfer", p);
     if (p.phase === "done" && p.errorCount === 0) {
-      get().finishJob("transfer", p);
       const spec = get().specs[p.id];
+      get().finishJob("transfer", p);
       // The window that started the job reports it; the transfers window only displays.
       if (detachedView) return;
       if (spec) {
@@ -1769,14 +1783,22 @@ export const useStore = create<State>((set, get) => ({
 
   dismissTransfer: (id) => {
     const transfers = { ...get().transfers };
+    const specs = { ...get().specs };
+    const shown = { ...get().shown };
     delete transfers[id];
-    set({ transfers });
+    delete specs[id];
+    delete shown[id];
+    set({ transfers, specs, shown });
   },
 
   dismissDelete: (id) => {
     const deletes = { ...get().deletes };
+    const specs = { ...get().specs };
+    const shown = { ...get().shown };
     delete deletes[id];
-    set({ deletes });
+    delete specs[id];
+    delete shown[id];
+    set({ deletes, specs, shown });
   },
 
   finishJob: (kind, p) => {
@@ -2065,6 +2087,10 @@ export const useStore = create<State>((set, get) => ({
     for (const [k, v] of Object.entries(s.dirVersion)) {
       if (open.has(k)) nextDirVersion[k] = v;
     }
+    const nextDirForceVersion: Record<string, number> = {};
+    for (const [k, v] of Object.entries(s.dirForceVersion)) {
+      if (open.has(k)) nextDirForceVersion[k] = v;
+    }
     const nextDirPatch: Record<string, { listing: Listing; seq: number }> = {};
     for (const [k, v] of Object.entries(s.dirPatch)) {
       if (open.has(k)) nextDirPatch[k] = v;
@@ -2072,7 +2098,17 @@ export const useStore = create<State>((set, get) => ({
     const nextSeries: Record<number, Sample[]> = {};
     for (const [idStr, samples] of Object.entries(s.series)) {
       const id = Number(idStr);
-      if (id in s.transfers) nextSeries[id] = samples;
+      if (id in s.transfers || id in s.deletes) nextSeries[id] = samples;
+    }
+    const nextSpecs: Record<number, TransferSpec> = {};
+    for (const [idStr, spec] of Object.entries(s.specs)) {
+      const id = Number(idStr);
+      if (id in s.transfers || id in s.deletes) nextSpecs[id] = spec;
+    }
+    const nextShown: Record<number, number> = {};
+    for (const [idStr, pct] of Object.entries(s.shown)) {
+      const id = Number(idStr);
+      if (id in s.transfers || id in s.deletes) nextShown[id] = pct;
     }
     if (mode === "all") {
       const keys = Object.keys(s.finished);
@@ -2081,15 +2117,21 @@ export const useStore = create<State>((set, get) => ({
       for (const k of keepKeys) nextFinished[k] = s.finished[k];
       set({
         dirVersion: nextDirVersion,
+        dirForceVersion: nextDirForceVersion,
         dirPatch: nextDirPatch,
         series: nextSeries,
+        specs: nextSpecs,
+        shown: nextShown,
         finished: nextFinished,
       });
     } else {
       set({
         dirVersion: nextDirVersion,
+        dirForceVersion: nextDirForceVersion,
         dirPatch: nextDirPatch,
         series: nextSeries,
+        specs: nextSpecs,
+        shown: nextShown,
       });
     }
   },

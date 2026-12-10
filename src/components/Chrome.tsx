@@ -38,8 +38,8 @@ import {
   disconnectedBannerCopy,
   disconnectedDeviceForPath,
   isDeviceUnconnected,
+  isDriveOnline,
   RECONNECT_COPY_WARNING,
-  summarizeDisconnectedPaths,
 } from "../util/deviceConnection";
 import { isFiltering, toSearchQuery } from "../util/filter";
 import {
@@ -360,6 +360,8 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
   const { moveTab, moveGroup, detachTab } = useStore.getState();
   const [drag, setDrag] = useState<{ id: string; group?: string; targetGroup?: string | null; x: number; y: number; w: number; index: number; inside: boolean; split?: boolean } | null>(null);
   const suppressChipClick = useRef(false);
+  const stopDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDragRef.current?.(), []);
   const startDrag = (e: React.PointerEvent, id: string) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
     const [sx, sy] = [e.clientX, e.clientY];
@@ -427,8 +429,11 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
       }
     };
     const finish = (commit: boolean, ev?: PointerEvent) => {
+      if (stopDragRef.current === cancelOnCleanup) stopDragRef.current = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
       window.removeEventListener("keydown", key, true);
       setDrag(null);
       if (hovering) void api.tabHover(0, 0, w, false).catch(() => {});
@@ -444,10 +449,16 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
         void detachTab(id, ev.screenX, ev.screenY);
       }
     };
+    const cancelOnCleanup = () => finish(false);
     const up = (ev: PointerEvent) => finish(true, ev);
+    const cancel = () => finish(false);
     const key = (ev: KeyboardEvent) => ev.key === "Escape" && finish(false);
+    stopDragRef.current?.();
+    stopDragRef.current = cancelOnCleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
     window.addEventListener("keydown", key, true);
   };
 
@@ -482,8 +493,11 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
       setDrag({ id: "", group: groupId, x: ev.clientX, y: ev.clientY, w, ...where(ev) });
     };
     const finish = (commit: boolean, ev?: PointerEvent) => {
+      if (stopDragRef.current === cancelOnCleanup) stopDragRef.current = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
       window.removeEventListener("keydown", key, true);
       setDrag(null);
       if (!started) return;
@@ -493,10 +507,16 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
       const at = where(ev);
       if (at.inside) moveGroup(groupId, at.index);
     };
+    const cancelOnCleanup = () => finish(false);
     const up = (ev: PointerEvent) => finish(true, ev);
+    const cancel = () => finish(false);
     const key = (ev: KeyboardEvent) => ev.key === "Escape" && finish(false);
+    stopDragRef.current?.();
+    stopDragRef.current = cancelOnCleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
     window.addEventListener("keydown", key, true);
   };
 
@@ -2083,26 +2103,12 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
       tip: `${label}\n${maskAddresses(p)}\n${copy.title}. ${copy.detail}`,
     };
   };
-  const sectionWarning = (paths: string[]) => {
-    if (collapsed) return null;
-    const summary = summarizeDisconnectedPaths(paths, deviceSnap);
-    if (!summary) return null;
-    return (
-      <div key="device-warning" className="side-device-warning" role="status" title={summary.banner}>
-        <Icon name="warning" size={12} />
-        <span>{summary.banner}</span>
-      </div>
-    );
-  };
   const driveIcon = (d: Drive) => <Icon name={d.media === "network" ? "network" : "drive"} slot={driveSlot(d.mount)} />;
   const pinnedPaths = new Set(pins.map((p) => p.path));
   const frequentShown = frequent.filter((p) => !pinnedPaths.has(p)).slice(0, adv<number>(useStore.getState().settings, "files.frequentCount"));
 
   const shownDrives = visibleDrives(drives, appearance);
   const mainDevices = devices.filter(isMainDevice);
-  const offlineDriveNames = shownDrives.filter((d) => !d.online).map((d) => driveName(d, appearance));
-  const unconnectedDeviceNames = mainDevices.filter(isDeviceUnconnected).map((d) => d.name);
-  const disconnectedSectionNames = [...offlineDriveNames, ...unconnectedDeviceNames];
 
   const blocks: Record<string, React.ReactNode> = {
     frequent: (
@@ -2114,7 +2120,6 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           {!folded.has("frequent") && (frequentShown.length > 0 || where.frequent.length > 0) && section(
             "sidebar.frequentRows",
             [
-              sectionWarning(frequentShown),
               ...navRows("frequent"),
               ...frequentShown.map((p) => {
                 const label = baseName(p) || p;
@@ -2141,7 +2146,6 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           {!folded.has("recents") && (recentShown.length > 0 || where.recents.length > 0) && section(
             "sidebar.recentsRows",
             [
-              sectionWarning(recentShown.map((r) => r.path)),
               ...navRows("recents"),
               ...recentShown.map((r) => {
                 const label = baseName(r.path) || r.path;
@@ -2169,7 +2173,6 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           {!folded.has("pinned") && section(
             "sidebar.pinnedRows",
             [
-              sectionWarning(pins.map((p) => p.path)),
               ...navRows("pinned"),
               ...pins.map((p, i) =>
                 item(`pin-${p.path}`, p.label, p.path, <FileIcon kind={p.isFile ? "file" : "folder"} name={p.isFile ? p.label : places.some((pl) => pl.path === p.path) ? p.label : undefined} />, {
@@ -2195,31 +2198,22 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           {!folded.has("drives") && section(
             "sidebar.drivesRows",
             [
-              !collapsed && disconnectedSectionNames.length > 0 ? (
-                <div key="drives-device-warning" className="side-device-warning" role="status">
-                  <Icon name="warning" size={12} />
-                  <span>
-                    {disconnectedSectionNames.length === 1
-                      ? `${disconnectedSectionNames[0]} is not connected.`
-                      : `${disconnectedSectionNames.length} devices are not connected.`} {RECONNECT_COPY_WARNING}
-                  </span>
-                </div>
-              ) : null,
               ...navRows("drives"),
-              ...shownDrives.map((d) =>
-              item(`drive-${d.mount}`, driveName(d, appearance), d.mount, driveIcon(d), {
-                space: appearance.sidebarDriveSpace && d.online && d.total > 0 ? driveSpace(d, appearance.driveMetric) : undefined,
-                drop: d.online ? "folder" : undefined,
-                disconnected: !d.online,
-                sub: d.online ? undefined : d.removable ? "no media" : "offline",
-                tip: `${driveName(d, appearance)}\n${hidesAddress(d, appearance) ? maskAddresses(d.mount, true) : d.mount}${driveRemote(d, appearance) ? `\n${d.remote}` : ""}${!d.online ? `\nDisconnected — ${RECONNECT_COPY_WARNING}` : appearance.sidebarDriveSpace && d.total > 0 ? `\n${driveSpace(d, appearance.driveMetric).text} of ${formatSize(d.total)}` : ""}`,
-                menu: [
-                  { id: "open", label: "Open", run: () => navigate(d.mount), disabled: !d.online },
-                  ...driveMenuItems(d, { os: info?.os, drives, appearance }).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
-                  ...iconMenuItems(driveTarget(d.mount, driveName(d, appearance), d.media)).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
-                ],
+              ...shownDrives.map((d) => {
+                const online = isDriveOnline(d, info?.os);
+                return item(`drive-${d.mount}`, driveName(d, appearance), d.mount, driveIcon(d), {
+                  space: appearance.sidebarDriveSpace && online && d.total > 0 ? driveSpace(d, appearance.driveMetric) : undefined,
+                  drop: online ? "folder" : undefined,
+                  disconnected: !online,
+                  sub: online ? undefined : d.removable ? "no media" : "offline",
+                  tip: `${driveName(d, appearance)}\n${hidesAddress(d, appearance) ? maskAddresses(d.mount, true) : d.mount}${driveRemote(d, appearance) ? `\n${d.remote}` : ""}${!online ? `\nDisconnected — ${RECONNECT_COPY_WARNING}` : appearance.sidebarDriveSpace && d.total > 0 ? `\n${driveSpace(d, appearance.driveMetric).text} of ${formatSize(d.total)}` : ""}`,
+                  menu: [
+                    { id: "open", label: "Open", run: () => navigate(d.mount), disabled: !online && d.media !== "network" },
+                    ...driveMenuItems(d, { os: info?.os, drives, appearance }).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
+                    ...iconMenuItems(driveTarget(d.mount, driveName(d, appearance), d.media)).map((m, i) => (i === 0 ? { ...m, separatorBefore: true } : m)),
+                  ],
+                });
               }),
-            ),
             // Phones and cameras sit with the drives.
             ...mainDevices.map((d) => {
               const unconnected = isDeviceUnconnected(d);
