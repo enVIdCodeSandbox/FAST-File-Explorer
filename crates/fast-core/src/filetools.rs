@@ -288,8 +288,12 @@ pub fn decode_file(src: &Path, dest_dir: &Path) -> Res<Vec<PathBuf>> {
     if any {
         return Ok(written);
     }
+    let find_ascii_ci = |hay: &str, needle: &str| -> Option<usize> {
+        hay.char_indices()
+            .find_map(|(i, _)| hay.get(i..i + needle.len()).is_some_and(|s| s.eq_ignore_ascii_case(needle)).then_some(i))
+    };
     // MIME: every base64 part, or the whole file when it has no headers.
-    let boundary = lines.iter().find_map(|l| l.to_lowercase().find("boundary=").map(|p| l[p + 9..].trim().trim_matches(|c| c == '"' || c == ';').to_string()));
+    let boundary = lines.iter().find_map(|l| find_ascii_ci(l, "boundary=").map(|p| l[p + 9..].trim().trim_matches(|c| c == '"' || c == ';').to_string()));
     let sections: Vec<String> = match &boundary {
         Some(b) => text.split(&format!("--{b}")).skip(1).map(str::to_string).collect(),
         None => vec![text.to_string()],
@@ -309,8 +313,7 @@ pub fn decode_file(src: &Path, dest_dir: &Path) -> Res<Vec<PathBuf>> {
         let name = head
             .lines()
             .find_map(|l| {
-                let low = l.to_lowercase();
-                let at = low.find("filename=").map(|p| p + 9).or_else(|| low.find("name=").map(|p| p + 5))?;
+                let at = find_ascii_ci(l, "filename=").map(|p| p + 9).or_else(|| find_ascii_ci(l, "name=").map(|p| p + 5))?;
                 Some(l[at..].trim().trim_matches(';').trim_matches('"').split('"').next().unwrap_or("").to_string())
             })
             .unwrap_or_else(|| if sections.len() > 1 { format!("part{}.bin", n + 1) } else { format!("{}.bin", file_name(src).trim_end_matches(".b64").trim_end_matches(".txt")) });

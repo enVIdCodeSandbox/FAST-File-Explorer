@@ -1060,7 +1060,7 @@ pub fn run(task: &Task, env: &Env, now: i64) -> RunResult {
             }
             runner.report(false);
             // Right after waking, networks and drives take a moment: be more patient.
-            let mut tries = 1 + task.options.retries + if woke_at.is_some_and(|t| t.elapsed() < Duration::from_secs(90)) { 3 } else { 0 };
+            let mut tries = 1u32.saturating_add(task.options.retries).saturating_add(if woke_at.is_some_and(|t| t.elapsed() < Duration::from_secs(90)) { 3 } else { 0 });
             loop {
                 match exec(&mut runner, op) {
                     Ok(n) => {
@@ -1080,7 +1080,7 @@ pub fn run(task: &Task, env: &Env, now: i64) -> RunResult {
                             stop_result(&mut res, stop);
                             break 'all;
                         }
-                        tries -= 1;
+                        tries = tries.saturating_sub(1);
                         res.attempts += 1;
                         if tries > 0 && !e.denied {
                             let wait = Duration::from_secs(task.options.retry_delay_secs.max(1) as u64);

@@ -109,12 +109,14 @@ pub struct Location {
 
 /// Whether text is the address of something on a server.
 pub fn is_remote(s: &str) -> bool {
-    ["ftp://", "sftp://", "ssh://", "smb://", "dav://", "davs://", "mtp://"].iter().any(|p| s.len() >= p.len() && s[..p.len()].eq_ignore_ascii_case(p))
+    ["ftp://", "sftp://", "ssh://", "smb://", "dav://", "davs://", "mtp://"]
+        .iter()
+        .any(|p| s.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p)))
 }
 
 /// Whether text is the address of something on a plugged-in device (a phone or camera).
 pub fn is_device(s: &str) -> bool {
-    s.len() >= 6 && s[..6].eq_ignore_ascii_case("mtp://")
+    s.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("mtp://"))
 }
 
 impl Location {
@@ -315,9 +317,14 @@ pub trait Session: Send {
     /// Whether something exists at this path.
     fn exists(&mut self, path: &str) -> Result<bool> {
         let trimmed = path.trim_end_matches('/');
-        let cut = trimmed.rfind('/').unwrap_or(0);
-        let parent = if cut == 0 { "/" } else { &trimmed[..cut] };
-        let name = &trimmed[cut + 1..];
+        if trimmed.is_empty() {
+            return Ok(true);
+        }
+        let (parent, name) = match trimmed.rsplit_once('/') {
+            Some(("", n)) => ("/", n),
+            Some((p, n)) => (p, n),
+            None => ("/", trimmed),
+        };
         Ok(self.list(parent)?.iter().any(|e| e.name == name))
     }
 }
@@ -922,6 +929,25 @@ mod tests {
         assert_eq!(got.last().unwrap().1.done, 5);
         assert_eq!(got[0].1.total, 7);
         assert!(got.iter().all(|g| !g.1.restart));
+    }
+
+    #[test]
+    fn scheme_checks_and_session_exists_handle_utf8_and_roots() {
+        use super::{is_device, is_remote, Session};
+        assert!(!is_remote("éé://host"));
+        assert!(!is_remote("🦀ftp://host"));
+        assert!(is_remote("SFTP://user@host/dir"));
+        assert!(!is_device("éé://dev"));
+        assert!(is_device("MTP://phone"));
+
+        let mut mem = Memory::default();
+        mem.dirs.lock().unwrap().push("/é".into());
+        mem.files.lock().unwrap().insert("/é/f.txt".into(), vec![1]);
+        assert!(mem.exists("").unwrap());
+        assert!(mem.exists("/").unwrap());
+        assert!(mem.exists("/é").unwrap());
+        assert!(mem.exists("/é/f.txt").unwrap());
+        assert!(!mem.exists("/é/missing.txt").unwrap());
     }
 }
 

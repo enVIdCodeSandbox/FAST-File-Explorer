@@ -964,7 +964,7 @@ impl DiskIndexReader {
             let rname = self.read_name(&rn)?;
             let matched = if let Ok(rest) = path.strip_prefix(&rname) {
                 Some(rest.to_path_buf())
-            } else if cfg!(windows) && path_str.len() >= rname.len() && path_str[..rname.len()].eq_ignore_ascii_case(&rname) {
+            } else if cfg!(windows) && path_str.get(..rname.len()).is_some_and(|head| head.eq_ignore_ascii_case(&rname)) {
                 let tail = path_str[rname.len()..].trim_start_matches(['\\', '/']);
                 Some(PathBuf::from(tail))
             } else {
