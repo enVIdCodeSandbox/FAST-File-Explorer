@@ -7398,7 +7398,8 @@ pub async fn open_window(app: AppHandle, state: State<'_, Shared>, location: Str
     if let (Some(x), Some(y)) = (x, y) {
         builder = builder.position((x - 120.0).max(0.0), (y - 20.0).max(0.0));
     }
-    builder.build().map_err(err)?;
+    let win = builder.build().map_err(err)?;
+    crate::webview_perf::disable_browser_accelerators(&win);
     Ok(())
 }
 
@@ -7495,6 +7496,7 @@ fn open_detached(app: &AppHandle, kind: &'static str, title: &str, size: (f64, f
         .initialization_script(&format!("window.__VIEW__ = '{kind}';"))
         .build()
         .map_err(err)?;
+    crate::webview_perf::disable_browser_accelerators(&win);
     let handle = app.clone();
     win.on_window_event(move |e| {
         if matches!(e, tauri::WindowEvent::Destroyed) {
@@ -7558,7 +7560,8 @@ pub async fn open_terminal_window(app: AppHandle, sid: String, x: Option<f64>, y
     if let (Some(x), Some(y)) = (x, y) {
         builder = builder.position((x - 120.0).max(0.0), (y - 20.0).max(0.0));
     }
-    builder.build().map_err(err)?;
+    let win = builder.build().map_err(err)?;
+    crate::webview_perf::disable_browser_accelerators(&win);
     Ok(())
 }
 

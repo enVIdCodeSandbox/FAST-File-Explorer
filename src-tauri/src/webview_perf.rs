@@ -10,6 +10,27 @@ pub const BROWSER_ARGS: &str = "--disable-background-networking --disable-compon
 
 static BACKGROUND_UNLOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Disable built-in Edge/Chromium browser shortcut popups (F3 find bar, F7 caret browsing, Ctrl+P/S/U, F12, etc.).
+pub fn disable_browser_accelerators(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+        use windows_core::Interface;
+
+        let _ = win.with_webview(|wv| unsafe {
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(settings) = core.Settings() {
+                    if let Ok(s3) = settings.cast::<ICoreWebView2Settings3>() {
+                        let _ = s3.SetAreBrowserAcceleratorKeysEnabled(false);
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = win;
+}
+
 /// Hint the embedded webview to lower or restore its working-set / GPU / V8 memory target.
 pub fn set_memory_target(app: &AppHandle, low: bool) {
     if low {

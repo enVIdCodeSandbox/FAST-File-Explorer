@@ -219,6 +219,9 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
+                if let Some(w) = app.get_webview_window("main") {
+                    webview_perf::disable_browser_accelerators(&w);
+                }
                 launch::start(app.handle());
                 tray::sync_tray(app.handle(), state.settings.read().performance.keep_running_in_background);
             }
